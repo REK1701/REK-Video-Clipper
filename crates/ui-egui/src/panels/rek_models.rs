@@ -52,6 +52,33 @@ pub struct ModelsUi {
     net_rx: Option<Receiver<Net>>,
     net_busy: bool,
     confirm_delete: Option<String>,
+    /// The card chosen for editing and rendering (`None`: automatic), as saved.
+    video_choice: Option<String>,
+    video_loaded: bool,
+    /// Cards wgpu sees: (name, backends).
+    video_cards: Option<Vec<(String, String)>>,
+    video_rx: Option<Receiver<Vec<(String, String)>>>,
+}
+
+/// The cards the editor can draw with, once each, without the software rasterizer.
+fn editor_cards() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for c in filmcraft_gpu::adapter::list() {
+        if format!("{:?}", c.device_type) == "Cpu" {
+            continue;
+        }
+        let backend = format!("{:?}", c.backend);
+        match out.iter_mut().find(|(n, _)| *n == c.name) {
+            Some((_, b)) => {
+                if !b.split(", ").any(|x| x == backend) {
+                    b.push_str(", ");
+                    b.push_str(&backend);
+                }
+            }
+            None => out.push((c.name.clone(), backend)),
+        }
+    }
+    out
 }
 
 /// The saved choice of where to run the AI.
@@ -67,6 +94,17 @@ pub fn placement(app: &mut FilmcraftApp) -> Placement {
 /// Look at the graphics cards once (in the background).
 fn ensure_devices(app: &mut FilmcraftApp) {
     let m = &mut app.rek.ai.mdl;
+    if !m.video_loaded {
+        m.video_loaded = true;
+        m.video_choice = gpu::load_video_adapter();
+    }
+    if m.video_cards.is_none() && m.video_rx.is_none() {
+        let (tx, rx) = channel();
+        m.video_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(std::panic::catch_unwind(editor_cards).unwrap_or_default());
+        });
+    }
     if m.devices.is_some() || m.dev_rx.is_some() {
         return;
     }
@@ -95,6 +133,19 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
             Err(TryRecvError::Disconnected) => {
                 m.devices = Some(Vec::new());
                 m.dev_rx = None;
+            }
+        }
+    }
+    if let Some(rx) = &m.video_rx {
+        match rx.try_recv() {
+            Ok(c) => {
+                m.video_cards = Some(c);
+                m.video_rx = None;
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            Err(TryRecvError::Disconnected) => {
+                m.video_cards = Some(Vec::new());
+                m.video_rx = None;
             }
         }
     }
@@ -250,6 +301,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let mut do_search = false;
     let mut rescan = false;
     let mut cancel_dl = false;
+    let mut set_video: Option<Option<String>> = None;
 
     ui.horizontal(|ui| {
         let b = pill(ui, &t, "< Back to chat", Kind::Normal, true);
@@ -268,6 +320,47 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                 add(ui);
             });
         };
+
+        // ---- where editing and rendering run
+        let cards = app.rek.ai.mdl.video_cards.clone();
+        let video_choice = app.rek.ai.mdl.video_choice.clone();
+        let running = app.gpu.as_ref().map(|g| {
+            let i = g.render_state.adapter.get_info();
+            format!("{} ({:?})", i.name, i.backend)
+        });
+        let running_name = app.gpu.as_ref().map(|g| g.render_state.adapter.get_info().name);
+        card(ui, &mut |ui| {
+            ui.label(RichText::new("Video editing and rendering on").strong().size(12.5).color(t.text));
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::hover());
+            let picker = egui::Rect::from_min_size(row.min, vec2(row.width().max(120.0), 24.0));
+            let label = video_choice.clone().unwrap_or_else(|| "Automatic (Windows decides)".to_string());
+            let resp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::new("rek-video-card"));
+            app.auto.add("rek.models.videoCard", picker, "Graphics card for editing and rendering");
+            egui::Popup::menu(&resp).show(|ui| {
+                if ui.selectable_label(video_choice.is_none(), "Automatic (Windows decides)").clicked() {
+                    set_video = Some(None);
+                }
+                for (name, backends) in cards.clone().unwrap_or_default() {
+                    if ui.selectable_label(video_choice.as_deref() == Some(name.as_str()), format!("{name}  ({backends})")).clicked() {
+                        set_video = Some(Some(name));
+                    }
+                }
+            });
+            ui.add_space(2.0);
+            match &running {
+                Some(r) => ui.add(egui::Label::new(RichText::new(format!("In use now: {r}")).size(12.0).color(t.go_fill)).wrap()),
+                None => ui.add(egui::Label::new(RichText::new("The editor is drawing on the CPU right now.").size(12.0).color(t.text_dim)).wrap()),
+            };
+            // a change is saved at once, and used the next time the app starts
+            let wanted = video_choice.clone();
+            if wanted.is_some() && wanted != running_name {
+                let ready = cards.as_ref().is_some_and(|c| c.iter().any(|(n, _)| Some(n) == wanted.as_ref()));
+                let text = if ready { "Close and reopen the app to switch." } else { "That card was not found; the automatic choice is used." };
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.text_dim)).wrap());
+            } else if wanted.is_none() && cards.as_ref().is_some_and(|c| c.len() > 1) {
+                ui.add(egui::Label::new(RichText::new("More than one card is installed. Pick the one to edit and export with.").size(12.0).color(t.text_dim)).wrap());
+            }
+        });
 
         // ---- where the AI runs
         let devices = app.rek.ai.mdl.devices.clone();
@@ -488,6 +581,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     if rescan {
         m.devices = None;
+        m.video_cards = None;
+    }
+    if let Some(choice) = set_video && choice != m.video_choice {
+        gpu::save_video_adapter(choice.as_deref());
+        m.video_choice = choice;
     }
     if cancel_dl && let Some(d) = &m.dl {
         d.cancel.store(true, Ordering::Relaxed);

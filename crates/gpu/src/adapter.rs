@@ -17,6 +17,7 @@
 
 use std::cmp::Reverse;
 use std::fmt;
+use std::sync::OnceLock;
 
 use wgpu::{Adapter, Backend, DeviceType, PowerPreference, Surface};
 
@@ -122,11 +123,64 @@ fn wgpu_choice(candidates: &[Candidate], power: PowerPreference) -> Option<usize
 /// several expose as many). `None` without a usable adapter.
 pub fn choose(candidates: &[Candidate], power: PowerPreference) -> Option<usize> {
     let first = wgpu_choice(candidates, power)?;
+    Some(best_version(candidates, first))
+}
+
+/// `first`, or the entry exposing the most features among those that are the same GPU listed by
+/// the same driver.
+fn best_version(candidates: &[Candidate], first: usize) -> usize {
     let Some(preferred) = candidates.get(first) else {
-        return Some(first);
+        return first;
     };
     let versions = candidates.iter().enumerate().filter(|(_, c)| c.usable && same_gpu_and_driver(preferred, c));
-    versions.max_by_key(|(index, c)| (c.features, Reverse(*index))).map(|(index, _)| index).or(Some(first))
+    versions.max_by_key(|(index, c)| (c.features, Reverse(*index))).map(|(index, _)| index).unwrap_or(first)
+}
+
+/// The graphics card the user chose for editing and rendering, by name (`None`: automatic). Set
+/// once at start-up, before the window or the export renderer picks an adapter.
+static PREFERRED: OnceLock<Option<String>> = OnceLock::new();
+
+pub fn set_preferred(name: Option<String>) {
+    let _ = PREFERRED.set(name.filter(|n| !n.trim().is_empty()));
+}
+
+pub fn preferred() -> Option<&'static str> {
+    PREFERRED.get().and_then(|n| n.as_deref())
+}
+
+/// [`choose`], except that the first usable adapter called `name` is taken when there is one (a
+/// card that has been removed, or cannot draw to the window, leaves the automatic choice).
+pub fn choose_preferred(candidates: &[Candidate], power: PowerPreference, name: Option<&str>) -> Option<usize> {
+    if let Some(n) = name
+        && let Some(first) = candidates.iter().position(|c| c.usable && c.name == n)
+    {
+        return Some(best_version(candidates, first));
+    }
+    choose(candidates, power)
+}
+
+/// The adapters of this computer (no OpenGL, which can crash a driver), for the choice of card.
+/// Creates a wgpu instance, so call it off the UI thread.
+pub fn list() -> Vec<Candidate> {
+    if wgpu::Instance::enabled_backend_features().is_empty() {
+        return Vec::new();
+    }
+    let backends = wgpu::Backends::PRIMARY;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    pollster::block_on(instance.enumerate_adapters(backends)).iter().map(|a| Candidate::of(a, None)).collect()
+}
+
+/// The adapter for the export renderer: the chosen card when there is one and it is present.
+pub fn export_adapter(instance: &wgpu::Instance) -> Option<Adapter> {
+    export_adapter_named(instance, preferred()?)
+}
+
+fn export_adapter_named(instance: &wgpu::Instance, name: &str) -> Option<Adapter> {
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
+    let candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, None)).collect();
+    let index = candidates.iter().position(|c| c.name == name).map(|i| best_version(&candidates, i))?;
+    log::info!("export renderer adapter: {}", candidates.get(index)?);
+    adapters.get(index).cloned()
 }
 
 /// [`choose`] over enumerated adapters, as egui-wgpu's `native_adapter_selector` for the window
@@ -137,7 +191,13 @@ pub fn pick(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPre
         log::info!("graphics adapter available: {candidate}");
     }
     let listed = || candidates.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-    let index = choose(&candidates, power).ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
+    let wanted = preferred();
+    if let Some(n) = wanted
+        && !candidates.iter().any(|c| c.usable && c.name == n)
+    {
+        log::warn!("the graphics card chosen in the settings (\"{n}\") is not available; using the automatic choice");
+    }
+    let index = choose_preferred(&candidates, power, wanted).ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
     let (Some(chosen), Some(adapter)) = (candidates.get(index), adapters.get(index)) else {
         return Err(format!("graphics adapter {index} of {} is missing", adapters.len()));
     };
@@ -230,6 +290,26 @@ mod tests {
         let mut three = adapters.clone();
         three.insert(1, gpu("AMD Radeon RX 6800M", Vulkan, DiscreteGpu, AMD, RX_6800M, "", "AMD proprietary driver", "24.1.1", 64));
         assert_eq!(choose(&three, HighPerformance), Some(2));
+    }
+
+    #[test]
+    fn a_chosen_card_is_taken_when_present_and_usable() {
+        let list = g513qy();
+        // the integrated GPU, though a high-performance window would take the discrete one
+        assert_eq!(choose_preferred(&list, HighPerformance, Some("AMD Radeon(TM) Graphics")), Some(2));
+        // the discrete one by name: its newer driver entry, as without a choice
+        assert_eq!(choose_preferred(&list, HighPerformance, Some("AMD Radeon RX 6800M")), Some(1));
+        // no choice, or a card that is gone: the automatic choice
+        assert_eq!(choose_preferred(&list, HighPerformance, None), choose(&list, HighPerformance));
+        assert_eq!(choose_preferred(&list, HighPerformance, Some("Removed GPU")), choose(&list, HighPerformance));
+        // a card that cannot draw to the window (through either backend) is not taken
+        let mut unusable = list.clone();
+        for i in [2, 4] {
+            if let Some(c) = unusable.get_mut(i) {
+                c.usable = false;
+            }
+        }
+        assert_eq!(choose_preferred(&unusable, HighPerformance, Some("AMD Radeon(TM) Graphics")), choose(&unusable, HighPerformance));
     }
 
     #[test]
@@ -334,6 +414,20 @@ mod tests {
             offscreen,
             "\"AMD Radeon(TM) Graphics\" (Dx12, integrated GPU, driver 30.0.13002.13003, 36 features, bus 0000:08:00.0, cannot draw to the window)"
         );
+    }
+
+    /// The export renderer's adapter is the card asked for, on the machine running the tests.
+    #[test]
+    fn on_this_host_the_export_adapter_is_the_card_asked_for() {
+        if wgpu::Instance::enabled_backend_features().is_empty() {
+            return;
+        }
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        for c in list().into_iter().filter(|c| c.device_type != Cpu) {
+            let got = export_adapter_named(&instance, &c.name).map(|a| a.get_info().name);
+            assert_eq!(got.as_deref(), Some(c.name.as_str()));
+        }
+        assert!(export_adapter_named(&instance, "No Such Card").is_none());
     }
 
     /// Against the adapters of the machine running the tests: [`wgpu_choice`] is what wgpu's

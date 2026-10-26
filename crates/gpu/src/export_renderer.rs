@@ -112,7 +112,11 @@ impl ExportRenderer {
                     return None;
                 }
                 let instance = wgpu::Instance::default();
-                let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+                // the card chosen in the settings, else wgpu's own pick
+                let adapter = match crate::adapter::export_adapter(&instance) {
+                    Some(a) => a,
+                    None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?,
+                };
                 let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
                 // wgpu's default handler panics on a validation or out-of-memory error; log it and
                 // send the remaining frames to the CPU instead.

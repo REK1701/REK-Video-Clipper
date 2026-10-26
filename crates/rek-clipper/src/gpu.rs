@@ -155,6 +155,30 @@ pub fn save_placement(p: &Placement) {
     }
 }
 
+// ------------------------------------------------------------------ editing / rendering card
+
+fn video_file() -> std::path::PathBuf {
+    paths::app_data_dir().join("video-gpu.json")
+}
+
+/// The graphics card (by name) chosen for editing and rendering; `None` is automatic.
+pub fn load_video_adapter() -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(video_file()).ok()?).ok()?;
+    v.get("adapter").and_then(|a| a.as_str()).filter(|s| !s.trim().is_empty()).map(str::to_string)
+}
+
+pub fn save_video_adapter(name: Option<&str>) {
+    let path = video_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let v = match name {
+        Some(n) => serde_json::json!({ "adapter": n }),
+        None => serde_json::json!({}),
+    };
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

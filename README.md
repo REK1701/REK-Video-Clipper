@@ -39,3 +39,4 @@ The program finds ffmpeg / yt-dlp / llama-server in `Installer\payload\tools` wh
 
 ## AI models and graphics card
 AI Finder ▸ **Models and graphics card** chooses where the AI runs (Automatic, one of the detected graphics cards, or the CPU; saved in `%APPDATA%\REK Video Clipper\ai-settings.json`) and downloads models into `%APPDATA%\REK App Shared\LLM` from a recommended list or a Hugging Face search/link. Downloads resume and are checked against Hugging Face's SHA-256. Code: `rek-clipper` `gpu.rs` and `models.rs`, UI in `ui-egui/src/panels/rek_models.rs`.
+The same page also picks the graphics card for **video editing and rendering** (window, Program monitor effects, GPU export); it is saved in `video-gpu.json` and used the next time the app starts (`filmcraft_gpu::adapter::set_preferred`, read in `apps/filmcraft/src/main.rs`).

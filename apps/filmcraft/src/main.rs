@@ -112,6 +112,8 @@ fn main() -> eframe::Result {
             }
         }
     }
+    // the graphics card chosen for editing and rendering (AI Finder ▸ Models and graphics card)
+    filmcraft_gpu::adapter::set_preferred(rek_clipper::gpu::load_video_adapter());
     app_nap::disable();
     #[cfg(target_os = "linux")]
     dev_icon::ensure_dev_desktop_entry();
