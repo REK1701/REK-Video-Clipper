@@ -38,10 +38,9 @@ pub mod project_views;
 pub mod reference;
 pub mod rek;
 pub mod rek_ai;
-pub mod rek_models;
 pub mod rek_cc;
+pub mod rek_models;
 pub mod rek_transcript;
-pub mod titler;
 pub mod remix;
 pub mod scopes;
 pub mod sequence_settings;
@@ -54,6 +53,7 @@ pub mod timeline_automation;
 pub mod timeline_captions;
 pub mod timeline_hit;
 pub mod timeline_volume;
+pub mod titler;
 pub mod tools;
 pub mod transform_handles;
 pub mod transition_controls;
@@ -306,10 +306,16 @@ pub(crate) fn drag_payload_active(ui: &egui::Ui) -> bool {
 }
 
 /// The panel "≡" menu.
-pub fn panel_menu_popup(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    drag_ghost(app, ui);
-    // bins opened in new windows (Project panel)
-    project::floating(app, ui.ctx());
+pub(crate) fn panel_menu_popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, win: crate::dock_ui::WinId) {
+    if win == crate::dock_ui::WinId::Main {
+        drag_ghost(app, ui);
+        // bins opened in new windows (Project panel)
+        project::floating(app, ui.ctx());
+    }
+    // the menu is shown in the window whose tab opened it
+    if app.menu_win != win {
+        return;
+    }
     let id = egui::Id::new("panel-menu");
     let Some((p, pos)) = ui.ctx().data(|d| d.get_temp::<(PanelKind, egui::Pos2)>(id)) else { return };
     let mut close = false;
@@ -337,26 +343,31 @@ pub fn panel_menu_popup(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         let _ = crate::menus::invoke(app, ui.ctx(), "window.closePanel", serde_json::json!({"panel": p.id()}));
                         close = true;
                     }
+                    let popped = app.is_popped(p);
                     if p.can_pop_out() {
-                        let r = ui.button(tl!("Pop Out to Window"));
+                        let r = ui.button(if popped { tl!("Dock Panel in Main Window") } else { tl!("Pop Out to Window") });
                         app.auto.add(&format!("panel.menu.{}.popOut", p.id()), r.rect, "Pop Out to Window");
                         if r.clicked() {
                             let _ = crate::menus::invoke(app, ui.ctx(), "window.popOutPanel", serde_json::json!({"panel": p.id()}));
                             close = true;
                         }
                     }
-                    let undock = ui.button(tl!("Undock Panel"));
-                    app.auto.add_response(&format!("panel.menu.{}.undock", p.id()), &undock, "Undock Panel");
-                    if undock.clicked() {
-                        let _ = crate::menus::invoke(app, ui.ctx(), "window.floatPanel", serde_json::json!({"panel": p.id()}));
-                        close = true;
+                    if !popped {
+                        let undock = ui.button(tl!("Undock Panel"));
+                        app.auto.add_response(&format!("panel.menu.{}.undock", p.id()), &undock, "Undock Panel");
+                        if undock.clicked() {
+                            let _ = crate::menus::invoke(app, ui.ctx(), "window.floatPanel", serde_json::json!({"panel": p.id()}));
+                            close = true;
+                        }
                     }
                     let maximized = app.ui.keys.maximized.is_some_and(|q| app.ui.dock.contains(q) || app.ui.floating.iter().any(|g| g.panels.contains(&q)));
-                    let r = ui.button(if maximized { tl!("Restore Frame") } else { tl!("Maximize Frame") });
-                    app.auto.add(&format!("panel.menu.{}.maximize", p.id()), r.rect, if maximized { "Restore Frame" } else { "Maximize Frame" });
-                    if r.clicked() {
-                        keyboard::toggle_maximize(app, p);
-                        close = true;
+                    if !popped {
+                        let r = ui.button(if maximized { tl!("Restore Frame") } else { tl!("Maximize Frame") });
+                        app.auto.add(&format!("panel.menu.{}.maximize", p.id()), r.rect, if maximized { "Restore Frame" } else { "Maximize Frame" });
+                        if r.clicked() {
+                            keyboard::toggle_maximize(app, p);
+                            close = true;
+                        }
                     }
                     if ui.button(tl!("Restore Workspace")).clicked() {
                         let w = app.ui.workspace.clone();

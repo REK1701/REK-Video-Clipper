@@ -189,7 +189,8 @@ fn vsplit(size: SplitSize, a: DockNode, b: DockNode) -> DockNode {
 /// The workspace the app starts with: REK Video Clipper's own arrangement.
 pub const DEFAULT_WORKSPACE: &str = "REK Editing";
 
-pub const WORKSPACES: [&str; 10] = ["REK Editing", "Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Learning", "Review", "All Panels"];
+pub const WORKSPACES: [&str; 10] =
+    ["REK Editing", "Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
@@ -423,6 +424,12 @@ impl DockNode {
             }
             DockNode::Tabs { panels, .. } => out.extend(panels.iter().copied()),
         }
+    }
+    /// No panel in it at all (a window of its own whose last panel left).
+    pub fn is_empty(&self) -> bool {
+        let mut v = Vec::new();
+        self.panels(&mut v);
+        v.is_empty()
     }
     pub fn contains(&self, p: PanelKind) -> bool {
         let mut v = Vec::new();
@@ -785,7 +792,13 @@ pub fn draw_group_chrome_details(ui: &mut egui::Ui, g: &Group, seqs: &SeqTabs, t
             let label_w = galley.size().x;
             // REK pill: active = teal, others indigo, dark text on both
             let pill = Rect::from_min_max(pos2(tab_rect.min.x, text_y - 11.0), pos2(tab_rect.max.x, text_y + 11.0));
-            let fill = if is_active { if resp.hovered() { t.go_fill_hover } else { t.go_fill } } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill };
+            let fill = if is_active {
+                if resp.hovered() { t.go_fill_hover } else { t.go_fill }
+            } else if resp.hovered() {
+                t.btn_fill_hover
+            } else {
+                t.btn_fill
+            };
             painter.rect_filled(pill, 11.0, fill);
             let col = t.btn_text;
             painter.galley_with_override_text_color(pos2(label_x, text_y - galley.size().y / 2.0), galley, col);
@@ -968,10 +981,31 @@ mod tests {
         assert!(WORKSPACES.contains(&DEFAULT_WORKSPACE));
         let d = workspace(DEFAULT_WORKSPACE);
         // every panel the arrangement lists is there, and the ones that show first are visible
-        for p in [PanelKind::EffectControls, PanelKind::Source, PanelKind::AudioClipMixer, PanelKind::Metadata, PanelKind::Program, PanelKind::Timeline, PanelKind::Tools, PanelKind::AudioMeters] {
+        for p in [
+            PanelKind::EffectControls,
+            PanelKind::Source,
+            PanelKind::AudioClipMixer,
+            PanelKind::Metadata,
+            PanelKind::Program,
+            PanelKind::Timeline,
+            PanelKind::Tools,
+            PanelKind::AudioMeters,
+        ] {
             assert!(d.contains(p), "{p:?}");
         }
-        for p in [PanelKind::Project, PanelKind::Effects, PanelKind::Text, PanelKind::Downloader, PanelKind::Properties, PanelKind::EssentialGraphics, PanelKind::Markers, PanelKind::History, PanelKind::Libraries, PanelKind::Info, PanelKind::MediaBrowser] {
+        for p in [
+            PanelKind::Project,
+            PanelKind::Effects,
+            PanelKind::Text,
+            PanelKind::Downloader,
+            PanelKind::Properties,
+            PanelKind::EssentialGraphics,
+            PanelKind::Markers,
+            PanelKind::History,
+            PanelKind::Libraries,
+            PanelKind::Info,
+            PanelKind::MediaBrowser,
+        ] {
             assert!(d.contains(p), "{p:?}");
         }
         for p in [PanelKind::EffectControls, PanelKind::AudioClipMixer, PanelKind::Program, PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Timeline] {

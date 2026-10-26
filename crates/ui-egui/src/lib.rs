@@ -309,19 +309,21 @@ pub struct FilmcraftApp {
     control_rx: Option<Receiver<ControlRequest>>,
     /// One explicit panel reveal; consumed by the custom renderer, never repeated per frame.
     pub(crate) pending_panel_raise: Option<PanelKind>,
-    /// Panels that are in a window of their own instead of in the dock (their dock tab stays, so
-    /// docking them back puts them where they were).
-    pub popped_panels: Vec<PanelKind>,
-    /// Where (in screen points) a panel's window opens the first time: where it was dropped.
-    pub(crate) popped_at: std::collections::HashMap<PanelKind, egui::Pos2>,
-    /// Where each popped panel was in the layout, to put it back there when it is docked again.
+    /// Windows of their own besides the main one, each with a dock of its own (tab groups and
+    /// splits, arranged as in the main window). Front-most last.
+    pub(crate) windows: Vec<dock_ui::PoppedWindow>,
+    pub(crate) next_window: u32,
+    /// Where each popped panel was in the main layout, to put it back there when it is docked again.
     pub(crate) popped_home: std::collections::HashMap<PanelKind, craft_ui::docking::Location<PanelKind>>,
     /// How big each panel's body was when last drawn: the size its window opens with.
     pub(crate) panel_sizes: std::collections::HashMap<PanelKind, egui::Vec2>,
-    /// A popped panel whose window should come to the front (asked for from the Window menu).
+    /// A panel in a window of its own that should come to the front (asked for from the Window menu).
     pub(crate) popped_focus: Option<PanelKind>,
-    /// A popped panel's window being dragged by its title strip (towards the main window to dock).
-    pub(crate) popped_drag: Option<dock_ui::PoppedDrag>,
+    /// A panel (its tab) being dragged between windows, and where each window's drop places are.
+    pub(crate) tab_drag: Option<dock_ui::TabDrag>,
+    pub(crate) win_info: std::collections::HashMap<dock_ui::WinId, dock_ui::WinInfo>,
+    /// The window whose panel menu is open.
+    pub(crate) menu_win: dock_ui::WinId,
     /// Pointer events for the main window made by a drag that started in a popped panel's window
     /// (a clip dragged from a Project window onto the Timeline): the main window never sees that
     /// pointer itself, so the pointer's place over it is passed on here.
@@ -593,12 +595,14 @@ impl FilmcraftApp {
             thumb_used: HashMap::new(),
             control_rx: None,
             pending_panel_raise: None,
-            popped_panels: Vec::new(),
-            popped_at: std::collections::HashMap::new(),
+            windows: Vec::new(),
+            next_window: 1,
             popped_home: std::collections::HashMap::new(),
             panel_sizes: std::collections::HashMap::new(),
             popped_focus: None,
-            popped_drag: None,
+            tab_drag: None,
+            win_info: std::collections::HashMap::new(),
+            menu_win: dock_ui::WinId::Main,
             cross_events: Vec::new(),
             control_input_only: false,
             native_window_focused: None,
@@ -896,9 +900,9 @@ impl FilmcraftApp {
 
     pub fn set_workspace(&mut self, name: &str) {
         // a workspace is a whole layout: panels in windows of their own come back into it
-        self.popped_panels.clear();
+        self.windows.clear();
         self.popped_home.clear();
-        self.popped_at.clear();
+        self.tab_drag = None;
         self.ui.workspace = name.to_string();
         let layout = dock::saved_docking(&self.workspaces, name);
         self.ui.dock = layout.root;
@@ -919,7 +923,7 @@ impl FilmcraftApp {
 
     pub fn show_panel(&mut self, p: PanelKind) {
         // a panel in a window of its own: bring that window forward
-        if self.popped_panels.contains(&p) {
+        if self.is_popped(p) {
             self.popped_focus = Some(p);
             return;
         }
@@ -2256,7 +2260,8 @@ impl eframe::App for FilmcraftApp {
         }
         // panels that are in windows of their own
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show_popped_panels(ui.ctx()))).is_err() {
-            self.popped_panels.clear();
+            // the windows' panels go back into the main layout rather than being lost
+            self.dock_back_all();
         }
         self.error_window(ui.ctx());
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graphics_notice::show(self, ui.ctx()))).is_err() {
