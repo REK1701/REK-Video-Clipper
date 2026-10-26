@@ -54,7 +54,7 @@ pub struct AiUi {
     stick: bool,
 }
 
-/// Where model files are looked for: the shared REK folder (`%APPDATA%\REK App Shared\LLM's`),
+/// Where model files are looked for: the shared REK folder (`%APPDATA%\REK App Shared\LLM`),
 /// then an `LLM` folder beside the program or in the project's `Installer` folder (dev builds).
 pub fn model_folders() -> Vec<std::path::PathBuf> {
     let mut v = vec![paths::shared_llm_dir()];

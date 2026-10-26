@@ -32,7 +32,7 @@ pub fn shared_root() -> PathBuf {
 
 /// The folder every REK program looks in for local LLM files (.gguf).
 pub fn shared_llm_dir() -> PathBuf {
-    shared_root().join("LLM's")
+    shared_root().join("LLM")
 }
 
 /// Per-user settings folder for this app.
@@ -92,6 +92,6 @@ mod tests {
     }
     #[test]
     fn shared_dir_name() {
-        assert!(shared_llm_dir().ends_with("REK App Shared/LLM's") || shared_llm_dir().to_string_lossy().ends_with("LLM's"));
+        assert!(shared_llm_dir().ends_with("REK App Shared/LLM") || shared_llm_dir().to_string_lossy().ends_with("LLM"));
     }
 }
