@@ -36,3 +36,6 @@ The program finds ffmpeg / yt-dlp / llama-server in `Installer\payload\tools` wh
 - The installer scripts in `Installer\` (`REK_Video_Clipper.iss`, `build_installer.ps1`) and the payload
   `REK Video Clipper.exe` still belong to the Tauri prototype and need updating for this program before the next installer build.
 - Shared REK folder: `%APPDATA%\REK App Shared\LLM` (Roaming).
+
+## AI models and graphics card
+AI Finder ▸ **Models and graphics card** chooses where the AI runs (Automatic, one of the detected graphics cards, or the CPU; saved in `%APPDATA%\REK Video Clipper\ai-settings.json`) and downloads models into `%APPDATA%\REK App Shared\LLM` from a recommended list or a Hugging Face search/link. Downloads resume and are checked against Hugging Face's SHA-256. Code: `rek-clipper` `gpu.rs` and `models.rs`, UI in `ui-egui/src/panels/rek_models.rs`.

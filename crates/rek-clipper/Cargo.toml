@@ -16,3 +16,6 @@ thiserror = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
 ureq = { version = "2", default-features = false, features = ["json"] }
+ureq3 = { package = "ureq", version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls-rustcrypto = "0.0.2-alpha"
+sha2 = "0.10"

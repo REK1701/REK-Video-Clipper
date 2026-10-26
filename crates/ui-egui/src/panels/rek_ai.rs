@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{Color32, Margin, RichText, Stroke, vec2};
 use filmcraft_project::ItemId;
+use rek_clipper::gpu::{self, GpuDevice};
 use rek_clipper::llm::{self, LlmServer, Match, ModelFile};
 use rek_clipper::{paths, transcript as rt};
 use serde_json::json;
@@ -23,6 +24,7 @@ const CHUNK_CHARS: usize = 26_000;
 enum Msg {
     Progress(String),
     Server(Box<LlmServer>),
+    Devices(Vec<GpuDevice>),
     Done(Result<Option<(String, Vec<Match>)>, String>),
 }
 
@@ -45,13 +47,40 @@ struct Chat {
 pub struct AiUi {
     pub prompt: String,
     chat: Vec<Chat>,
-    models: Vec<ModelFile>,
+    pub(crate) models: Vec<ModelFile>,
     pub model: String,
     last_scan: Option<std::time::Instant>,
     server: Option<LlmServer>,
     job: Option<Job>,
     /// Scroll the chat to the newest message on the next frame.
     stick: bool,
+    /// The "Models and graphics card" page.
+    pub mdl: crate::panels::rek_models::ModelsUi,
+}
+
+impl AiUi {
+    /// Look at the model folders again now.
+    pub(crate) fn rescan(&mut self) {
+        scan_models(self);
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// What the loaded model runs on, when one is loaded.
+    pub(crate) fn server_info(&self) -> Option<String> {
+        self.server.as_ref().map(|s| s.device.clone())
+    }
+
+    pub(crate) fn selected_model(&self) -> Option<ModelFile> {
+        self.models.iter().find(|m| m.name == self.model).cloned()
+    }
+
+    /// Unload the model (it loads again, on the current choice of card, when it is next needed).
+    pub(crate) fn drop_server(&mut self) {
+        self.server = None;
+    }
 }
 
 /// Where model files are looked for: the shared REK folder (`%APPDATA%\REK App Shared\LLM`),
@@ -84,14 +113,17 @@ fn scan_models(ai: &mut AiUi) {
 
 /// Called every frame: collect the worker's messages.
 pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    crate::panels::rek_models::poll(app, ctx);
     let ai = &mut app.rek.ai;
     let Some(job) = ai.job.as_mut() else { return };
     let mut finished: Option<Result<Option<(String, Vec<Match>)>, String>> = None;
     let mut server = None;
+    let mut devices = None;
     loop {
         match job.rx.try_recv() {
             Ok(Msg::Progress(m)) => job.message = m,
             Ok(Msg::Server(s)) => server = Some(*s),
+            Ok(Msg::Devices(d)) => devices = Some(d),
             Ok(Msg::Done(r)) => finished = Some(r),
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
@@ -102,6 +134,9 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     if let Some(s) = server {
         ai.server = Some(s);
+    }
+    if let Some(d) = devices {
+        ai.mdl.devices = Some(d);
     }
     match finished {
         Some(r) => {
@@ -134,6 +169,7 @@ fn source_transcript(app: &FilmcraftApp) -> Option<(ItemId, rt::Transcript)> {
 
 /// Start the worker: load the model if it is not running, then (when `ask` is given) search.
 fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
+    let placement = crate::panels::rek_models::placement(app);
     let ai = &mut app.rek.ai;
     let Some(model) = ai.models.iter().find(|m| m.name == ai.model).cloned() else {
         ai.chat.push(Chat { from_user: false, text: format!("No AI model was found. Put a .gguf model file in:\n{}", paths::shared_llm_dir().display()), item: None, matches: vec![] });
@@ -144,6 +180,7 @@ fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
         ai.server = None;
     }
     let running = ai.server.as_ref().map(|s| (s.port, s.key.clone()));
+    let size_mb = model.size_mb;
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
@@ -158,7 +195,11 @@ fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
                     if let Some(d) = exe.parent() {
                         llm::sweep_orphans(d);
                     }
-                    let srv = LlmServer::start(&exe, Path::new(&model.path), CTX, &c2, |m| {
+                    // which card (or the CPU) it runs on, from the choice made on the models page
+                    let devices = gpu::list_devices(&exe);
+                    let place = gpu::resolve(&placement, &devices, size_mb);
+                    let _ = tx.send(Msg::Devices(devices));
+                    let srv = LlmServer::start(&exe, Path::new(&model.path), CTX, &place, &c2, |m| {
                         let _ = tx.send(Msg::Progress(m.to_string()));
                     })?;
                     let pk = (srv.port, srv.key.clone());
@@ -208,6 +249,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     if app.rek.ai.last_scan.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
         scan_models(&mut app.rek.ai);
     }
+    if app.rek.ai.mdl.open {
+        crate::panels::rek_models::show(app, ui, rect);
+        return;
+    }
     let busy = app.rek.ai.job.is_some();
     let loaded = app.rek.ai.server.is_some();
     let pad = 10.0;
@@ -255,8 +300,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             ui.add(egui::Label::new(RichText::new(format!("{msg} (a large model can take a minute)")).size(12.0).color(t.text_dim)).truncate());
         });
     } else {
-        let (status, col) = if loaded { ("Ready", t.go_fill) } else { ("Loads when you ask", t.text_dim) };
+        let (status, col) = if loaded { (format!("Ready - running on {}", app.rek.ai.server_info().unwrap_or_default()), t.go_fill) } else { ("Loads when you ask".to_string(), t.text_dim) };
         ui.add(egui::Label::new(RichText::new(status).size(12.0).color(col)).truncate());
+    }
+    let b = pill(ui, &t, "Models and graphics card", Kind::Normal, true);
+    app.auto.add("rek.ai.models", b.rect, "Get models and choose the graphics card");
+    if b.clicked() {
+        app.rek.ai.mdl.open = true;
     }
     ui.add_space(4.0);
 

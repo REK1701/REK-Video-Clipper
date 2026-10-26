@@ -38,6 +38,7 @@ pub mod project_views;
 pub mod reference;
 pub mod rek;
 pub mod rek_ai;
+pub mod rek_models;
 pub mod rek_cc;
 pub mod rek_transcript;
 pub mod titler;

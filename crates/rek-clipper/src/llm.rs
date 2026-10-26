@@ -3,6 +3,7 @@
 //!
 //! Timestamp safety: the model only ever sees numbered transcript lines and answers with LINE
 //! NUMBERS. Times always come from the transcript's own measured word times, never from the model.
+use crate::gpu::Resolved;
 use crate::transcript::Transcript;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -56,11 +57,20 @@ pub struct LlmServer {
     pub key: String,
     pub model: String,
     pub n_ctx: u32,
-    pub gpu: bool,
+    /// What it runs on: a card's name, or "CPU".
+    pub device: String,
 }
 
-pub fn server_args(model: &str, n_ctx: u32, port: u16, key: &str, gpu: bool) -> Vec<String> {
-    let mut a: Vec<String> = ["-m", model, "-ngl", if gpu { "99" } else { "0" }, "-np", "1", "-c"].map(String::from).to_vec();
+pub fn server_args(model: &str, n_ctx: u32, port: u16, key: &str, place: &Resolved) -> Vec<String> {
+    let mut a: Vec<String> = ["-m", model, "-ngl", if matches!(place, Resolved::Gpu(_)) { "auto" } else { "0" }].map(String::from).to_vec();
+    // name the one card to use (llama.cpp would otherwise spread the model over all of them); the
+    // CPU choice keeps every card out of it
+    a.push("--device".into());
+    a.push(match place {
+        Resolved::Gpu(d) => d.id.clone(),
+        Resolved::Cpu => "none".into(),
+    });
+    a.extend(["-np", "1", "-c"].map(String::from));
     a.push(n_ctx.to_string());
     a.extend(["--host", "127.0.0.1", "--port"].map(String::from));
     a.push(port.to_string());
@@ -89,8 +99,9 @@ fn healthy(port: u16) -> bool {
 }
 
 impl LlmServer {
-    /// Start the server and wait until it is healthy. Falls back to CPU if the GPU start fails.
-    pub fn start(server_exe: &Path, model: &Path, n_ctx: u32, cancel: &Arc<AtomicBool>, mut status: impl FnMut(&str)) -> Result<LlmServer, String> {
+    /// Start the server on `place` and wait until it is healthy. Falls back to the CPU if a card
+    /// fails to start it.
+    pub fn start(server_exe: &Path, model: &Path, n_ctx: u32, place: &Resolved, cancel: &Arc<AtomicBool>, mut status: impl FnMut(&str)) -> Result<LlmServer, String> {
         if !server_exe.is_file() {
             return Err("The built-in AI engine (llama-server) is missing from this installation.".into());
         }
@@ -99,16 +110,17 @@ impl LlmServer {
         }
         let dir = server_exe.parent().ok_or("bad server path")?;
         let mut last_err = String::new();
-        for gpu in [true, false] {
+        let attempts: Vec<Resolved> = if *place == Resolved::Cpu { vec![Resolved::Cpu] } else { vec![place.clone(), Resolved::Cpu] };
+        for attempt in attempts {
             let port = free_port()?;
             let key = random_key();
-            status(if gpu { "Starting the AI engine (GPU)..." } else { "Starting the AI engine (CPU)..." });
+            status(&format!("Starting the AI engine ({})...", attempt.label()));
             let mut c = Command::new(server_exe);
-            c.args(server_args(&model.to_string_lossy(), n_ctx, port, &key, gpu)).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.args(server_args(&model.to_string_lossy(), n_ctx, port, &key, &attempt)).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             #[cfg(windows)]
             c.creation_flags(0x0800_0000);
             let child = c.spawn().map_err(|e| format!("could not start llama-server: {e}"))?;
-            let mut srv = LlmServer { child: Some(child), port, key, model: model.to_string_lossy().into_owned(), n_ctx, gpu };
+            let mut srv = LlmServer { child: Some(child), port, key, model: model.to_string_lossy().into_owned(), n_ctx, device: attempt.label() };
             let t0 = Instant::now();
             loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -453,9 +465,12 @@ mod tests {
 
     #[test]
     fn server_args_bind_localhost_with_key() {
-        let a = server_args("m.gguf", 16384, 5555, "k", true);
+        let card = crate::gpu::GpuDevice { id: "Vulkan1".into(), name: "AMD".into(), total_mb: 16000, free_mb: 15000 };
+        let a = server_args("m.gguf", 16384, 5555, "k", &Resolved::Gpu(card));
+        assert!(a.join(" ").contains("--device Vulkan1") && a.join(" ").contains("-ngl auto"));
         let j = a.join(" ");
-        assert!(j.contains("--host 127.0.0.1") && j.contains("--api-key k") && j.contains("-ngl 99") && j.contains("-c 16384"));
-        assert!(server_args("m", 1, 1, "k", false).join(" ").contains("-ngl 0"));
+        assert!(j.contains("--host 127.0.0.1") && j.contains("--api-key k") && j.contains("-ngl auto") && j.contains("-c 16384"));
+        let cpu = server_args("m", 1, 1, "k", &Resolved::Cpu).join(" ");
+        assert!(cpu.contains("-ngl 0") && cpu.contains("--device none"), "{cpu}");
     }
 }
