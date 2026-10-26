@@ -12,7 +12,7 @@ It is built on **FilmCraft** (MIT / Apache-2.0, pure-Rust egui editor). The Film
 | Folder | What it is |
 | --- | --- |
 | `apps/filmcraft` | the program (window title "REK Video Clipper") |
-| `crates/` | the editor. REK's own parts: `rek-clipper` (YouTube, captions, subtitles, local AI), `engine/src/rek.rs` (the `rek.*` commands), `ui-egui/src/panels/rek*.rs` and `titler.rs` (project dialogs, Clip Transcript, AI Finder, CC button, Legacy Title Designer) |
+| `crates/` | the editor. REK's own parts: `rek-clipper` (YouTube, captions, subtitles, local AI), `engine/src/rek.rs` (the `rek.*` commands), `ui-egui/src/panels/rek*.rs` and `titler.rs` (project dialogs, Clip Transcript, AI Transcript Scanner, CC button, Legacy Title Designer) |
 | `Installer/` | everything the installer needs. `payload/tools` (ffmpeg, yt-dlp, llama-server), `LLM/` (the Gemma model, **not** bundled: the installer copies a `.gguf` found beside Setup.exe or in `LLM\` to `%APPDATA%\REK App Shared\LLM`) |
 | `tools/` | dev helpers: `agent-run.ps1` (build + run a test copy on control port 9877 without closing your open app), `fc-run.ps1` (rebuild and relaunch the main dev copy), `fcctl.mjs` (drive the app from the command line), `capped.ps1` (run builds capped to 8 cores) |
 | `_Archive - Tauri prototype (Oct 2026)` | the first version (Tauri + React). Reference only; safe to delete once nothing is needed from it |
@@ -38,7 +38,7 @@ The program finds ffmpeg / yt-dlp / llama-server in `Installer\payload\tools` wh
 - Shared REK folder: `%APPDATA%\REK App Shared\LLM` (Roaming).
 
 ## AI models and graphics card
-AI Finder ▸ **Models and graphics card** chooses where the AI runs (Automatic, one of the detected graphics cards, or the CPU; saved in `%APPDATA%\REK Video Clipper\ai-settings.json`) and downloads models into `%APPDATA%\REK App Shared\LLM` from a recommended list or a Hugging Face search/link. Downloads resume and are checked against Hugging Face's SHA-256. Code: `rek-clipper` `gpu.rs` and `models.rs`, UI in `ui-egui/src/panels/rek_models.rs`.
+AI Transcript Scanner ▸ **Models and graphics card** chooses where the AI runs (Automatic, one of the detected graphics cards, or the CPU; saved in `%APPDATA%\REK Video Clipper\ai-settings.json`) and downloads models into `%APPDATA%\REK App Shared\LLM` from a recommended list or a Hugging Face search/link. Downloads resume and are checked against Hugging Face's SHA-256. Code: `rek-clipper` `gpu.rs` and `models.rs`, UI in `ui-egui/src/panels/rek_models.rs`.
 The same page also picks the graphics card for **video editing and rendering** (window, Program monitor effects, GPU export); it is saved in `video-gpu.json` and used the next time the app starts (`filmcraft_gpu::adapter::set_preferred`, read in `apps/filmcraft/src/main.rs`).
 
 ## Branding

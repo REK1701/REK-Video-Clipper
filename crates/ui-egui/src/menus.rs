@@ -139,7 +139,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("rek.cc.source", "Embedded Captions in Source Monitor", ["View"], None),
     uic!("rek.cc.program", "Embedded Captions in Program Monitor", ["View"], None),
     uic!("rek.transcript.show", "Clip Transcript", ["Window"], None),
-    uic!("rek.ai.show", "AI Finder", ["Window"], None),
+    uic!("rek.ai.show", "AI Transcript Scanner", ["Window"], None),
     uic!("rek.audio.addVolumeKeyframe", "Add Volume Keyframe at Playhead", ["Clip", "Audio Options"], None),
     uic!("rek.titler.dialog", "Legacy Title Designer…", ["Graphics and Titles"], None),
     uic!("mode.import", "Import", [], None),
@@ -460,7 +460,7 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
             return Ok(Value::Null);
         }
         "rek.ai.show" => {
-            crate::panels::rek::show_text_tab(app, "AI Finder");
+            crate::panels::rek::show_text_tab(app, "AI Transcript Scanner");
             return Ok(Value::Null);
         }
         "rek.audio.addVolumeKeyframe" => {

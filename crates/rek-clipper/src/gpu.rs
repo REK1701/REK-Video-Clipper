@@ -1,5 +1,5 @@
 //! Which processor the local AI runs on: the graphics cards llama.cpp can see, and the choice of
-//! one of them (or the CPU) that the user makes in the AI Finder.
+//! one of them (or the CPU) that the user makes in the AI Transcript Scanner.
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::path::Path;

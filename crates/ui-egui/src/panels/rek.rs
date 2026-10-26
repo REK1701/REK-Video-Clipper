@@ -115,7 +115,7 @@ pub fn open_new_project(app: &mut FilmcraftApp) {
     r.new_open = true;
 }
 
-/// Bring up the Text panel on one of our tabs (Clip Transcript / AI Finder).
+/// Bring up the Text panel on one of our tabs (Clip Transcript / AI Transcript Scanner).
 pub fn show_text_tab(app: &mut FilmcraftApp, tab: &str) {
     app.ui.mode = crate::state::Mode::Edit;
     app.show_panel(crate::dock::PanelKind::Text);

@@ -1,4 +1,4 @@
-//! "Models and graphics card" page of the AI Finder: where the AI runs (a graphics card or the
+//! "Models and graphics card" page of the AI Transcript Scanner: where the AI runs (a graphics card or the
 //! CPU), the models already on the computer, and getting more (a short recommended list, or a
 //! search of Hugging Face) into the shared REK LLM folder.
 
