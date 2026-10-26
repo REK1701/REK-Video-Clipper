@@ -61,6 +61,32 @@ pub(crate) enum Kind {
     Stop,
 }
 
+/// The REK Video Clipper graphic as a texture: the 64 px picture for small uses (the header), the
+/// 256 px one for big ones. Decoded once; `None` only if the embedded picture were unreadable.
+pub(crate) fn logo(ctx: &egui::Context, big: bool) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new(("rek-logo", big));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let png: &[u8] = if big {
+        include_bytes!("../../../../assets/rek-brand/rek-video-clipper-256.png")
+    } else {
+        include_bytes!("../../../../assets/rek-brand/rek-video-clipper-64.png")
+    };
+    let icon = eframe::icon_data::from_png_bytes(png).ok()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    let tex = ctx.load_texture(if big { "rek-logo-256" } else { "rek-logo-64" }, image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// Draw the logo in `rect`.
+pub(crate) fn paint_logo(p: &egui::Painter, ctx: &egui::Context, rect: egui::Rect, big: bool) {
+    if let Some(tex) = logo(ctx, big) {
+        p.image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+}
+
 /// A REK pill button: indigo by default, teal for the main action, rose to stop.
 pub(crate) fn pill(ui: &mut egui::Ui, t: &crate::theme::Tokens, text: &str, kind: Kind, enabled: bool) -> egui::Response {
     let fill = match kind {

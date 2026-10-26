@@ -19,6 +19,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         t.text_dim,
     );
     let ctx = ui.ctx().clone();
+    // the REK Video Clipper graphic, top right when the window is wide enough to leave the cards alone
+    if rect.width() > 1300.0 {
+        let logo = Rect::from_min_size(pos2(rect.max.x - 150.0, rect.min.y + 12.0), vec2(120.0, 120.0));
+        crate::panels::rek::paint_logo(ui.painter(), &ctx, logo, true);
+    }
     // REK Video Clipper: a project is a self-contained folder; YouTube videos download into it.
     let cards = [
         (tl!("New REK project…"), "rek.newProject.dialog", tl!("Self-contained project folder"), crate::icons::Icon::NewItem, false),

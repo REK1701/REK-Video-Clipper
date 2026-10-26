@@ -13,7 +13,6 @@ Options:
                      64 random hex characters; see docs/control-protocol.md)
   --control-input-only  accept widget input only from the control server
                      (requires --control or FILMCRAFT_CONTROL_PORT)
-  --demo             open the demo project
   --empty            start with an empty project
   --recover          recover the newest unsaved changes without asking
   --no-recover       start without asking about unsaved changes
@@ -41,8 +40,7 @@ pub struct Launch {
     pub control_input_only: bool,
     /// A project and / or media files to open.
     pub files: Vec<String>,
-    pub demo: bool,
-    /// `--demo` / `--empty` given: skip Settings ▸ General ▸ At Startup.
+    /// `--empty` given: skip Settings ▸ General ▸ At Startup.
     pub startup_flag: bool,
     pub recover: Option<bool>,
     pub data_dir: Option<std::path::PathBuf>,
@@ -66,7 +64,6 @@ pub fn parse(env_control_port: Option<String>, args: impl IntoIterator<Item = Os
         control_port: None,
         control_input_only: false,
         files: Vec::new(),
-        demo: true,
         startup_flag: false,
         recover: None,
         data_dir: None,
@@ -84,9 +81,8 @@ pub fn parse(env_control_port: Option<String>, args: impl IntoIterator<Item = Os
                 let port = port.to_string_lossy();
                 l.control_port = Some(port.parse().map_err(|_| format!("--control needs a port number, got `{port}`"))?);
             }
-            "--demo" => (l.demo, l.startup_flag) = (true, true),
             "--control-input-only" => l.control_input_only = true,
-            "--empty" => (l.demo, l.startup_flag) = (false, true),
+            "--empty" => l.startup_flag = true,
             "--recover" => l.recover = Some(true),
             "--no-recover" => l.recover = Some(false),
             "--data-dir" => l.data_dir = Some(args.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
@@ -180,7 +176,7 @@ mod tests {
         assert_eq!(parse_args(&["--version"]), Ok(Cli::Version));
         assert_eq!(parse_args(&["--version", "--help"]), Ok(Cli::Help));
         assert_eq!(parse_args(&["a.mp4", "--version"]), Ok(Cli::Version));
-        for flag in ["--control", "--demo", "--empty", "--recover", "--no-recover", "--data-dir", "--version", "--help"] {
+        for flag in ["--control", "--empty", "--recover", "--no-recover", "--data-dir", "--version", "--help"] {
             assert!(USAGE.contains(flag), "usage lists {flag}");
         }
     }
@@ -231,7 +227,6 @@ mod tests {
                 control_port: None,
                 control_input_only: false,
                 files: vec![],
-                demo: true,
                 startup_flag: false,
                 recover: None,
                 data_dir: None,
@@ -240,10 +235,10 @@ mod tests {
         );
         let l = launch(&["--control", "9876", "--empty", "--no-recover", "--data-dir", "/tmp/fc", "cut.fcproj", "a.mp4"]);
         assert_eq!(l.control_port, Some(9876));
-        assert_eq!((l.demo, l.startup_flag, l.recover), (false, true, Some(false)));
+        assert_eq!((l.startup_flag, l.recover), (true, Some(false)));
         assert_eq!(l.data_dir, Some(std::path::PathBuf::from("/tmp/fc")));
         assert_eq!(l.files, ["cut.fcproj", "a.mp4"]);
-        assert_eq!((launch(&["--demo"]).demo, launch(&["--demo"]).startup_flag, launch(&["--recover"]).recover), (true, true, Some(true)));
+        assert_eq!((launch(&["--empty"]).startup_flag, launch(&["--recover"]).recover), (true, Some(true)));
         // `--` ends the options; a lone `-` and macOS' process serial number are not options
         assert_eq!(launch(&["--", "--odd name.mov", "-h"]).files, ["--odd name.mov", "-h"]);
         assert_eq!(launch(&["-", "-psn_0_12345"]).files, ["-"]);
