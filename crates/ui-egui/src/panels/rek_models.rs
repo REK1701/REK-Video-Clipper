@@ -664,3 +664,95 @@ fn search(app: &mut FilmcraftApp) {
         let _ = tx.send(Net::Hits(r));
     });
 }
+
+/// The choices of the GPU button in the top bar: which card the app (the editor and its renders)
+/// uses, and where the AI chat model runs. The same choices as the page of the AI Transcript Scanner.
+pub(crate) fn picker_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    poll(app, &ctx);
+    ensure_devices(app);
+    let placement_now = placement(app);
+    let t = app.tokens;
+    let (video_choice, cards, devices) = {
+        let m = &app.rek.ai.mdl;
+        (m.video_choice.clone(), m.video_cards.clone(), m.devices.clone())
+    };
+    let running_name = app.gpu.as_ref().map(|g| g.render_state.adapter.get_info().name);
+    let busy_model = app.rek.ai.is_busy();
+    let (mut set_video, mut set_placement): (Option<Option<String>>, Option<Placement>) = (None, None);
+    ui.set_min_width(320.0);
+
+    ui.label(RichText::new("App and rendering").strong().size(12.5).color(t.text));
+    let auto = ui.selectable_label(video_choice.is_none(), "Automatic (Windows decides)");
+    app.auto.add_response("topbar.gpu.app.auto", &auto, "Automatic");
+    if auto.clicked() {
+        set_video = Some(None);
+    }
+    for (n, (name, backends)) in cards.clone().unwrap_or_default().into_iter().enumerate() {
+        let r = ui.selectable_label(video_choice.as_deref() == Some(name.as_str()), format!("{name}  ({backends})"));
+        app.auto.add_response(&format!("topbar.gpu.app.{n}"), &r, &name);
+        if r.clicked() {
+            set_video = Some(Some(name));
+        }
+    }
+    if cards.is_none() {
+        ui.label(RichText::new("Looking for graphics cards...").size(12.0).color(t.text_dim));
+    }
+    match (&video_choice, &running_name) {
+        (Some(w), r) if r.as_deref() != Some(w.as_str()) => {
+            ui.label(RichText::new("Close and reopen the app to switch.").size(12.0).color(t.text_dim));
+        }
+        (_, Some(r)) => {
+            ui.label(RichText::new(format!("In use now: {r}")).size(12.0).color(t.go_fill));
+        }
+        _ => {}
+    }
+
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(2.0);
+    ui.label(RichText::new("AI chat model").strong().size(12.5).color(t.text));
+    ui.add_enabled_ui(!busy_model, |ui| {
+        let auto = ui.selectable_label(placement_now == Placement::Auto, placement_text(&Placement::Auto));
+        app.auto.add_response("topbar.gpu.ai.auto", &auto, "Automatic");
+        if auto.clicked() {
+            set_placement = Some(Placement::Auto);
+        }
+        for (n, d) in devices.clone().unwrap_or_default().iter().enumerate() {
+            let r = ui.selectable_label(placement_now == Placement::Device(d.name.clone()), card_text(d));
+            app.auto.add_response(&format!("topbar.gpu.ai.{n}"), &r, &d.name);
+            if r.clicked() {
+                set_placement = Some(Placement::Device(d.name.clone()));
+            }
+        }
+        let cpu = ui.selectable_label(placement_now == Placement::Cpu, placement_text(&Placement::Cpu));
+        app.auto.add_response("topbar.gpu.ai.cpu", &cpu, "CPU");
+        if cpu.clicked() {
+            set_placement = Some(Placement::Cpu);
+        }
+    });
+    if devices.is_none() {
+        ui.label(RichText::new("Looking for graphics cards...").size(12.0).color(t.text_dim));
+    } else if devices.as_ref().is_some_and(|d| d.is_empty()) {
+        ui.label(RichText::new("No card was found for the AI; it will run on the CPU.").size(12.0).color(t.text_dim));
+    }
+    if busy_model {
+        ui.label(RichText::new("The AI is working; change this when it is done.").size(12.0).color(t.text_dim));
+    }
+
+    let m = &mut app.rek.ai.mdl;
+    if let Some(choice) = set_video
+        && choice != m.video_choice
+    {
+        gpu::save_video_adapter(choice.as_deref());
+        m.video_choice = choice;
+    }
+    if let Some(p) = set_placement
+        && p != m.placement
+    {
+        m.placement = p;
+        gpu::save_placement(&m.placement);
+        // the loaded model keeps its old place until it is loaded again
+        app.rek.ai.drop_server();
+    }
+}

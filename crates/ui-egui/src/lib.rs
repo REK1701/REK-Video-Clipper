@@ -54,6 +54,7 @@ pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
+pub mod gpu_bar;
 mod render_dialog;
 mod rtl;
 pub mod scrub;
@@ -418,6 +419,8 @@ pub struct FilmcraftApp {
     watched_render: Option<(u64, Tick)>,
     /// The render job the Rendering window was last shown for, and the one it was hidden for.
     render_shown: Option<u64>,
+    /// Samples how busy each graphics card is, for the meter in the top bar.
+    pub(crate) gpu_meter: Option<Box<dyn gpu_bar::GpuMeter>>,
     render_hidden: Option<u64>,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).
     applied_prefs: Option<filmcraft_engine::autosave::Preferences>,
@@ -654,6 +657,7 @@ impl FilmcraftApp {
             gpu: None,
             watched_render: None,
             render_shown: None,
+            gpu_meter: None,
             render_hidden: None,
             applied_prefs: None,
             applied_ui_scale: None,
@@ -661,6 +665,11 @@ impl FilmcraftApp {
             workspaces,
             menu_workspaces: Default::default(),
         }
+    }
+
+    /// Where the top bar's graphics card meter gets its cards and their load from (desktop only).
+    pub fn set_gpu_meter(&mut self, meter: Box<dyn gpu_bar::GpuMeter>) {
+        self.gpu_meter = Some(meter);
     }
 
     pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {
@@ -1958,9 +1967,16 @@ impl FilmcraftApp {
         let t = self.tokens;
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, t.app_bg);
+        // Premiere's layout: the menus in a row of their own under the title bar (with the
+        // graphics cards' meter and choice at its right), then the Import / Edit / Export row
+        let menu_h = if self.ui.show_header { header::menu_row_height(self) } else { 0.0 };
         let header_h = if self.ui.show_header { 38.0 } else { 0.0 };
-        let header = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), header_h));
+        let menu_row = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), menu_h));
+        let header = egui::Rect::from_min_size(egui::pos2(full.min.x, full.min.y + menu_h), egui::vec2(full.width(), header_h));
         if self.ui.show_header {
+            if menu_h > 0.0 {
+                header::show_menu_row(self, ui, menu_row);
+            }
             header::show(self, ui, header);
         }
         let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };

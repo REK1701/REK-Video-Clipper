@@ -10,6 +10,31 @@ use crate::icons::{self, Icon};
 use crate::state::Mode;
 use crate::theme::Tokens;
 
+/// Height of the row of menus above the header (none where the menus are in the system menu bar
+/// or in the header beside the window buttons).
+pub const MENU_H: f32 = 26.0;
+
+pub fn menu_row_height(app: &FilmcraftApp) -> f32 {
+    if app.integrated_titlebar { 0.0 } else { MENU_H }
+}
+
+/// The row under the title bar: the menus on the left, the graphics cards' meter (and their choice,
+/// where there is more than one) on the right.
+pub fn show_menu_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    let t = app.tokens;
+    ui.painter().rect_filled(rect, 0.0, t.header_bg);
+    ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, t.panel_line));
+    if app.ui.show_menu_bar {
+        let menu_rect = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.min.y + 2.0), pos2(rect.max.x - 10.0, rect.max.y - 2.0));
+        let mut mu = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        mu.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        mu.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        mu.style_mut().visuals.override_text_color = Some(t.text_dim);
+        crate::menus::menu_bar(app, &mut mu);
+    }
+    crate::gpu_bar::show(app, ui, rect);
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let p = ui.painter().clone();
@@ -56,8 +81,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         x += gw + 32.0;
     }
     let mut left_end = x;
-    // In-window menus when there is no native menu bar.
-    if app.ui.show_menu_bar {
+    // In-window menus when there is no native menu bar (and none in the row above: see show_menu_row).
+    if app.ui.show_menu_bar && app.integrated_titlebar {
         let menu_rect = Rect::from_min_max(pos2(x + 6.0, rect.min.y + 7.0), pos2(x + 520.0, rect.max.y - 7.0));
         let mut mu = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         mu.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;

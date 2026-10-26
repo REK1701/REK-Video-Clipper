@@ -161,6 +161,19 @@ fn main() -> eframe::Result {
     started
 }
 
+/// The top bar's graphics card meter, from the operating system's counters.
+struct CardMeter(filmcraft_platform::gpu_usage::Monitor);
+
+impl filmcraft_ui_egui::gpu_bar::GpuMeter for CardMeter {
+    fn cards(&self) -> Vec<filmcraft_ui_egui::gpu_bar::GpuCard> {
+        filmcraft_platform::gpu_usage::adapters().iter().map(|a| filmcraft_ui_egui::gpu_bar::GpuCard { name: a.name.clone(), vram_mb: a.vram_mb }).collect()
+    }
+
+    fn loads(&self) -> Vec<(f32, u32)> {
+        self.0.latest().into_iter().map(|l| (l.utilization, l.vram_used_mb)).collect()
+    }
+}
+
 /// The main window's options; built for each start attempt (they hold a one-shot hook).
 fn native_options(agent: bool) -> eframe::NativeOptions {
     eframe::NativeOptions {
@@ -246,6 +259,9 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
             app.dialog = None;
         }
         app.integrated_titlebar = cfg!(target_os = "macos");
+        if !filmcraft_platform::gpu_usage::adapters().is_empty() {
+            app.set_gpu_meter(Box::new(CardMeter(filmcraft_platform::gpu_usage::Monitor::start())));
+        }
         if let Some(rs) = cc.wgpu_render_state.clone()
             && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
         {
