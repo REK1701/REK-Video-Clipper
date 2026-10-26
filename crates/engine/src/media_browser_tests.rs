@@ -327,3 +327,25 @@ fn ale_logs_are_not_offered_for_import() {
     assert!(!media_browser::extensions().contains(&"ale"));
     assert_eq!(media_browser::kind_of("cut.edl"), Some("project"));
 }
+
+/// File ▸ Import Folder (and the Project panel's menu) takes a folder path: it becomes a bin, its
+/// sub-folders bins inside it, into the bin asked for; undo takes it all back.
+#[test]
+fn import_folder_command_brings_a_folder_in_as_bins_and_undoes() {
+    let mut fs = FakeFs::new();
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
+    fs.dirs.extend(["/Shoot", "/Shoot/Day 1"].map(String::from));
+    for f in ["/Shoot/slate.wav", "/Shoot/Day 1/room.wav"] {
+        fs.files.get_mut().unwrap().insert(f.into(), wav.clone());
+    }
+    let mut s = Session::new(Arc::new(fs));
+    assert!(s.execute("file.importFolder", json!({})).is_err(), "needs a folder");
+    let r = s.execute("file.importFolder", json!({"path": "/Shoot"})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["bins"].as_array().unwrap().len(), 2, "the folder and its sub-folder: {r}");
+    assert!(s.project.root.children.iter().any(|c| matches!(c, filmcraft_project::BinEntry::Bin(b) if b.name == "Shoot")));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.items.is_empty(), "undo takes the imported items back");
+}

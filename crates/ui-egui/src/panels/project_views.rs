@@ -359,6 +359,10 @@ fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, actio
         actions.push(("file.newBin".into(), json!({"parent": bin, "panel": v.prefix})));
         ui.close();
     }
+    if ui.button(tl!("Import Folder…")).clicked() {
+        actions.push(("file.importFolder".into(), json!({"bin": bin})));
+        ui.close();
+    }
     ui.separator();
     if ui.button(tl!("Clear")).clicked() {
         actions.push(("project.delete".into(), json!({"items": [bin]})));
@@ -671,6 +675,7 @@ fn background_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: Opt
         (tl!("Find…"), "edit.find"),
         (tl!("Automate to Sequence…"), "clip.automateToSequence"),
         (tl!("Import…"), "file.import"),
+        (tl!("Import Folder…"), "file.importFolder"),
     ] {
         if ui.button(label).clicked() {
             let p = if cmd == "file.newBin" { json!({"parent": bin, "panel": v.prefix}) } else { json!({}) };
