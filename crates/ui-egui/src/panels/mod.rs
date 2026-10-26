@@ -281,9 +281,28 @@ pub fn drag_ghost(app: &FilmcraftApp, ui: &egui::Ui) {
             }
             Some(_) => {}
         }
-    } else if !ctx.input(|i| i.pointer.any_down()) {
+    } else if !ctx.input(|i| i.pointer.any_down()) && !cross_window_drag(ctx) {
         clear_drag(ui);
     }
+}
+
+fn cross_window_id() -> egui::Id {
+    egui::Id::new("filmcraft-cross-window-drag")
+}
+
+/// Whether a drag that began in another window of the app is over this one (its button is down
+/// there, which this window's pointer does not know).
+pub(crate) fn cross_window_drag(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(cross_window_id())).unwrap_or(false)
+}
+
+pub(crate) fn set_cross_window_drag(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(cross_window_id(), on));
+}
+
+/// Whether anything is being dragged from a panel (a project item, a bin, a template, an effect).
+pub(crate) fn drag_payload_active(ui: &egui::Ui) -> bool {
+    payload(ui).is_some()
 }
 
 /// The panel "≡" menu.

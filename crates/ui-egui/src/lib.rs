@@ -322,6 +322,10 @@ pub struct FilmcraftApp {
     pub(crate) popped_focus: Option<PanelKind>,
     /// A popped panel's window being dragged by its title strip (towards the main window to dock).
     pub(crate) popped_drag: Option<dock_ui::PoppedDrag>,
+    /// Pointer events for the main window made by a drag that started in a popped panel's window
+    /// (a clip dragged from a Project window onto the Timeline): the main window never sees that
+    /// pointer itself, so the pointer's place over it is passed on here.
+    pub(crate) cross_events: Vec<egui::Event>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Backend focus before synthetic input changes egui's effective focus for this frame.
@@ -595,6 +599,7 @@ impl FilmcraftApp {
             panel_sizes: std::collections::HashMap::new(),
             popped_focus: None,
             popped_drag: None,
+            cross_events: Vec::new(),
             control_input_only: false,
             native_window_focused: None,
             synthetic_modifiers: egui::Modifiers::NONE,
@@ -2132,6 +2137,9 @@ fn synthesize_mac_ctrl_click(armed: &mut bool, raw_input: &mut egui::RawInput) {
 
 impl eframe::App for FilmcraftApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if raw_input.viewport_id == egui::ViewportId::ROOT {
+            raw_input.events.append(&mut self.cross_events);
+        }
         self.native_window_focused = Some(raw_input.focused);
         #[cfg(target_os = "macos")]
         if !self.control_input_only {

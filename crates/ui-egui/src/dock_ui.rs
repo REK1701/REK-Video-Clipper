@@ -291,6 +291,7 @@ impl FilmcraftApp {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("popped-panel", panel.id())));
                     child.set_clip_rect(body);
                     panels::show(self, &mut child, panel, body);
+                    self.drag_across_windows(ui);
                 });
                 // shortcuts typed in this window (the main window's pass only sees its own keys)
                 self.handle_shortcuts(ctx);
@@ -298,6 +299,52 @@ impl FilmcraftApp {
                     self.dock_back_panel(ctx, panel);
                 }
             });
+        }
+    }
+
+    /// Something dragged out of a popped panel (a clip from the Project window) is dropped on the
+    /// main window, not on the one it started in. While the pointer is over the main window (and not
+    /// over this one) the main window is told where the pointer is, and the release is passed on, so
+    /// the Timeline, the monitors and the rest take the drop as for a drag that began in them.
+    fn drag_across_windows(&mut self, ui: &egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if !panels::drag_payload_active(ui) {
+            panels::set_cross_window_drag(&ctx, false);
+            return;
+        }
+        let (down, released, modifiers, local) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.modifiers, i.pointer.latest_pos()));
+        let own = ctx.input(|i| i.viewport().inner_rect);
+        let main = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().inner_rect);
+        let target = match (local, own, main) {
+            (Some(local), Some(own), Some(main)) => {
+                let cursor = own.min + local.to_vec2();
+                // outside this window and inside the main one
+                (!own.contains(cursor) && main.contains(cursor)).then(|| (cursor - main.min).to_pos2())
+            }
+            _ => None,
+        };
+        // the main window's pointer is not down while the button is held here: it must not take
+        // that for a drag that ended
+        panels::set_cross_window_drag(&ctx, down);
+        match target {
+            Some(pos) if down || released => {
+                self.cross_events.push(egui::Event::PointerMoved(pos));
+                if released {
+                    self.cross_events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers });
+                }
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            _ => {
+                // let go over neither window (the desktop): nothing is dropped
+                if released {
+                    panels::clear_drag(ui);
+                } else {
+                    panels::drag_ghost(self, ui);
+                    // keep the frames coming while the drag goes on: this window only repaints with the main one
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    ctx.request_repaint();
+                }
+            }
         }
     }
 

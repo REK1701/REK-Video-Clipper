@@ -115,7 +115,7 @@ impl PanelKind {
     /// Whether the panel can leave the main window for a window of its own (Program for now; the
     /// others are added here as they are checked to work outside the main window).
     pub fn can_pop_out(self) -> bool {
-        matches!(self, PanelKind::Program)
+        matches!(self, PanelKind::Program | PanelKind::Project)
     }
     pub fn from_name(s: &str) -> Option<PanelKind> {
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
