@@ -490,7 +490,7 @@ fn composition_mob(
                         .with(pid::DATA_DEFINITION, weak(path::DATA_DEFS, dd))
                         .data_prop(pid::LENGTH, n.to_le_bytes().to_vec())
                         .with(pid::OPERATION, weak(path::OPERATION_DEFS, op))
-                        .with(pid::COMPONENT_USER_COMMENTS, Value::StrongVec(vec![tagged("FilmCraft Effect", &x.effect)]));
+                        .with(pid::COMPONENT_USER_COMMENTS, Value::StrongVec(vec![tagged("REK Video Clipper Effect", &x.effect)]));
                     if op == def::VIDEO_DISSOLVE {
                         *uses_varying = true;
                         let pts = [(0, 0), (1, 1)]
@@ -552,8 +552,8 @@ fn composition_mob(
     mob.with(pid::SLOTS, Value::StrongVec(slots)).with(
         pid::MOB_USER_COMMENTS,
         Value::StrongVec(vec![
-            tagged("FilmCraft Frame Size", &format!("{}x{}", comp.width, comp.height)),
-            tagged("FilmCraft Audio Sample Rate", &comp.sample_rate.to_string()),
+            tagged("REK Video Clipper Frame Size", &format!("{}x{}", comp.width, comp.height)),
+            tagged("REK Video Clipper Audio Sample Rate", &comp.sample_rate.to_string()),
         ]),
     )
 }
