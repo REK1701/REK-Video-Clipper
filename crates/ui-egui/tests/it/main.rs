@@ -1,4 +1,5 @@
 mod open_project_ui;
+mod render_dialog_ui;
 mod audio51_ui;
 mod audio_fx_editor_ui;
 mod caption_copy_paste_ui;

@@ -73,9 +73,37 @@ pub enum RenderMode {
 type Memo = (Arc<Project>, ItemId, Arc<Vec<Segment>>);
 type AudioMemo = (Arc<Project>, ItemId, Arc<Vec<AudioSegment>>);
 
+/// What a running preview render is going to render: the stretches of the sequence, in the order
+/// they are rendered. The job's frame count says how far along it is.
+#[derive(Clone, Debug)]
+pub struct RenderPlan {
+    pub job: u64,
+    pub rate: FrameRate,
+    /// `(first sequence frame, frames)` of each preview file to make.
+    pub spans: Vec<(i64, i64)>,
+}
+
+impl RenderPlan {
+    /// Where the render has got to once `done` of its frames are made: each stretch with how many of
+    /// its frames are done and how many it has.
+    pub fn progress(&self, done: u64) -> Vec<(TimeRange, i64, i64)> {
+        let mut left = i64::try_from(done).unwrap_or(i64::MAX);
+        self.spans
+            .iter()
+            .map(|&(first, len)| {
+                let made = left.clamp(0, len.max(0));
+                left = left.saturating_sub(len.max(0));
+                (TimeRange::from_bounds(self.rate.tick_of(first), self.rate.tick_of(first.saturating_add(len.max(0)))), made, len.max(0))
+            })
+            .collect()
+    }
+}
+
 /// Preview files of one project, plus memoized segments for the latest project snapshots.
 #[derive(Default)]
 pub struct PreviewStore {
+    /// The preview render in progress, if any (for the timeline and the Rendering window).
+    plan: Mutex<Option<RenderPlan>>,
     dir: RwLock<Option<PathBuf>>,
     /// Where unsaved projects' previews go (Settings ▸ Media Cache); None = the system temp dir.
     temp_root: RwLock<Option<PathBuf>>,
@@ -169,6 +197,15 @@ fn audio_name(hash: &str) -> String {
 }
 
 impl PreviewStore {
+    /// The preview render in progress.
+    pub fn render_plan(&self) -> Option<RenderPlan> {
+        self.plan.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_plan(&self, plan: Option<RenderPlan>) {
+        *self.plan.lock().unwrap_or_else(|e| e.into_inner()) = plan;
+    }
+
     /// A store using a fresh per-process temp folder (unsaved projects).
     pub fn temp() -> Self {
         let s = Self::default();
@@ -648,6 +685,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
         result: Default::default(),
     };
     job.progress.total.store(frames.max(1) as u64, Ordering::Relaxed);
+    store.set_plan(Some(RenderPlan { job: id, rate, spans: todo.iter().map(|t| (t.seg.first_frame.saturating_add(t.off), t.len)).collect() }));
     let project = s.project.clone();
     // Previews are cached by content and reused with proxies on or off: always full resolution.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone());
@@ -701,6 +739,9 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
             }
         }
         let secs = t0.elapsed().as_secs_f64();
+        if store.render_plan().is_some_and(|p| p.job == id) {
+            store.set_plan(None);
+        }
         let r = outcome.map(|_| filmcraft_export::Report {
             path: dir.to_string_lossy().to_string(),
             frames: done_frames,

@@ -1732,6 +1732,25 @@ fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, seq: &Sequenc
             });
         }
     }
+    // a render in progress: where it is going to make previews, and how far it has got (the bar
+    // itself only turns green as each preview file is finished)
+    if let Some(plan) = app.session.previews.render_plan()
+        && let Some(job) = app.session.jobs.iter().find(|j| j.id == plan.job)
+    {
+        let done = job.progress.done.load(std::sync::atomic::Ordering::Relaxed);
+        let band = |a: f32, b: f32| Rect::from_min_max(pos2(a, ruler.max.y - 7.0), pos2(b, ruler.max.y - 3.0)).intersect(ruler);
+        for (range, made, len) in plan.progress(done) {
+            let (a, b) = (layout.x_of(range.start), layout.x_of(range.end()));
+            clip.rect_filled(band(a, b), 1.0, t.accent.gamma_multiply(0.35));
+            if made > 0 && len > 0 {
+                let front = a + (b - a) * (made as f32 / len as f32);
+                clip.rect_filled(band(a, front), 1.0, t.render_green);
+                if made < len {
+                    clip.rect_filled(band(front - 1.0, front + 1.0), 0.0, Color32::WHITE);
+                }
+            }
+        }
+    }
     // work area bar: between the markers row and the time labels, as dragged while a drag of it runs
     let shown = match app.tl.drag {
         Some(Drag::WorkArea { start, end, .. }) => Some(TimeRange::from_bounds(start, end)),

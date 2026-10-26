@@ -308,3 +308,16 @@ fn preview_files_are_streamed_not_read_whole() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_render_plan_says_how_far_each_stretch_has_got() {
+    use crate::previews::RenderPlan;
+    let rate = FrameRate::new(30, 1);
+    let plan = RenderPlan { job: 1, rate, spans: vec![(0, 30), (100, 60)] };
+    let at = |done| plan.progress(done).iter().map(|(_, made, len)| (*made, *len)).collect::<Vec<_>>();
+    assert_eq!(at(0), [(0, 30), (0, 60)]);
+    assert_eq!(at(45), [(30, 30), (15, 60)]);
+    assert_eq!(at(1000), [(30, 30), (60, 60)], "more than all is all");
+    let spans = plan.progress(0);
+    assert_eq!(spans[1].0.start, rate.tick_of(100));
+}

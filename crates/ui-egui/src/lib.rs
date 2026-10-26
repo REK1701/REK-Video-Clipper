@@ -54,6 +54,7 @@ pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
+mod render_dialog;
 mod rtl;
 pub mod scrub;
 mod shuttle;
@@ -415,6 +416,9 @@ pub struct FilmcraftApp {
     pub gpu: Option<GpuState>,
     /// Preview render job being watched (job id, where to start playing when it completes).
     watched_render: Option<(u64, Tick)>,
+    /// The render job the Rendering window was last shown for, and the one it was hidden for.
+    render_shown: Option<u64>,
+    render_hidden: Option<u64>,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).
     applied_prefs: Option<filmcraft_engine::autosave::Preferences>,
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
@@ -649,6 +653,8 @@ impl FilmcraftApp {
             stale_clipboard_media: None,
             gpu: None,
             watched_render: None,
+            render_shown: None,
+            render_hidden: None,
             applied_prefs: None,
             applied_ui_scale: None,
             workspace_restored: false,
@@ -2263,6 +2269,7 @@ impl eframe::App for FilmcraftApp {
             // the windows' panels go back into the main layout rather than being lost
             self.dock_back_all();
         }
+        self.render_dialog(ui.ctx());
         self.error_window(ui.ctx());
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graphics_notice::show(self, ui.ctx()))).is_err() {
             // a broken notice must not take the session down: drop it
