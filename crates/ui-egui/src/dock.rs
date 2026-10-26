@@ -181,7 +181,10 @@ fn vsplit(size: SplitSize, a: DockNode, b: DockNode) -> DockNode {
     DockNode::Split { vertical: true, size, a: Box::new(a), b: Box::new(b) }
 }
 
-pub const WORKSPACES: [&str; 9] = ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Learning", "Review", "All Panels"];
+/// The workspace the app starts with: REK Video Clipper's own arrangement.
+pub const DEFAULT_WORKSPACE: &str = "REK Editing";
+
+pub const WORKSPACES: [&str; 10] = ["REK Editing", "Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
@@ -317,6 +320,22 @@ pub fn workspace(name: &str) -> DockNode {
     use SplitSize::*;
     let bottom_editing = || hsplit(FixedA(64.0), tabs(&[Tools], 0), hsplit(FixedB(116.0), tabs(&[Timeline], 0), tabs(&[AudioMeters], 0)));
     match name {
+        // REK Editing (the default): Effect Controls on its own beside the Source group and the
+        // Program monitor, the Timeline under them, and a column at the right with the Project
+        // group above the Media Browser group.
+        "REK Editing" => hsplit(
+            Ratio(0.85),
+            vsplit(
+                Ratio(0.5),
+                hsplit(Ratio(0.23), tabs(&[EffectControls], 0), hsplit(Ratio(0.35), tabs(&[Source, AudioClipMixer, Metadata], 1), tabs(&[Program], 0))),
+                bottom_editing(),
+            ),
+            vsplit(
+                Ratio(0.5),
+                tabs(&[Project, Effects, Text, Downloader, Properties], 0),
+                tabs(&[EssentialGraphics, Markers, History, Libraries, Info, MediaBrowser], 5),
+            ),
+        ),
         "Assembly" => vsplit(
             Ratio(0.52),
             hsplit(
@@ -936,6 +955,25 @@ mod tests {
             assert!(d.contains(PanelKind::Timeline), "{w}");
             assert!(d.contains(PanelKind::Program), "{w}");
         }
+    }
+
+    #[test]
+    fn rek_editing_is_the_default_arrangement() {
+        assert_eq!(DEFAULT_WORKSPACE, "REK Editing");
+        assert!(WORKSPACES.contains(&DEFAULT_WORKSPACE));
+        let d = workspace(DEFAULT_WORKSPACE);
+        // every panel the arrangement lists is there, and the ones that show first are visible
+        for p in [PanelKind::EffectControls, PanelKind::Source, PanelKind::AudioClipMixer, PanelKind::Metadata, PanelKind::Program, PanelKind::Timeline, PanelKind::Tools, PanelKind::AudioMeters] {
+            assert!(d.contains(p), "{p:?}");
+        }
+        for p in [PanelKind::Project, PanelKind::Effects, PanelKind::Text, PanelKind::Downloader, PanelKind::Properties, PanelKind::EssentialGraphics, PanelKind::Markers, PanelKind::History, PanelKind::Libraries, PanelKind::Info, PanelKind::MediaBrowser] {
+            assert!(d.contains(p), "{p:?}");
+        }
+        for p in [PanelKind::EffectControls, PanelKind::AudioClipMixer, PanelKind::Program, PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Timeline] {
+            assert!(d.is_visible(p), "{p:?} shows first");
+        }
+        // the stock Editing workspace is still there, unchanged
+        assert!(workspace("Editing").is_visible(PanelKind::Source));
     }
 
     #[test]
