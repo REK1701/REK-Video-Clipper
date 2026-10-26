@@ -735,6 +735,10 @@ impl FilmcraftApp {
             return;
         }
         let (down, released, modifiers, local) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.modifiers, i.pointer.latest_pos()));
+        // only the window that holds the button follows the drag: the others' pointers are idle
+        if !down && !released {
+            return;
+        }
         let own = ctx.input(|i| i.viewport().inner_rect);
         let main = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().inner_rect);
         let target = match (local, own, main) {

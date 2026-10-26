@@ -112,10 +112,19 @@ impl PanelKind {
     pub fn id(self) -> String {
         format!("{self:?}")
     }
-    /// Whether the panel can leave the main window for a window of its own (Program for now; the
-    /// others are added here as they are checked to work outside the main window).
+    /// Whether the panel can leave the main window for a window of its own (the ones that are checked
+    /// to work outside the main window: the monitors, Project, Effects, Effect Controls, Text, YouTube).
     pub fn can_pop_out(self) -> bool {
-        matches!(self, PanelKind::Program | PanelKind::Project)
+        matches!(
+            self,
+            PanelKind::Program
+                | PanelKind::Project
+                | PanelKind::Effects
+                | PanelKind::EffectControls
+                | PanelKind::Text
+                | PanelKind::Downloader
+                | PanelKind::Source
+        )
     }
     pub fn from_name(s: &str) -> Option<PanelKind> {
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
