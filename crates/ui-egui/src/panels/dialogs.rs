@@ -35,8 +35,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut open = true;
     match d {
         Dialog::About => {
-            egui::Window::new(tl!("About FilmCraft"))
-                .id(egui::Id::new("About FilmCraft"))
+            egui::Window::new(tl!("About REK Video Clipper"))
+                .id(egui::Id::new("About REK Video Clipper"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -458,7 +458,7 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     ui.label(tlf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
     ui.label("Download YouTube videos, find the part you want with the transcript or the local AI, and edit it into finished clips.");
     ui.add_space(8.0);
-    ui.label(egui::RichText::new("Built on FilmCraft, an open-source (MIT / Apache-2.0) pure-Rust video editor.").color(t.text_dim));
+    ui.label(egui::RichText::new("Built on REK Video Clipper, an open-source (MIT / Apache-2.0) pure-Rust video editor.").color(t.text_dim));
     ui.add_space(10.0);
     ui.label(egui::RichText::new(tl!("MIT OR Apache-2.0. Fonts: Inter, Noto Serif and JetBrains Mono (SIL OFL 1.1).")).small().color(t.text_dim));
 }

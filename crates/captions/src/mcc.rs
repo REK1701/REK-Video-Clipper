@@ -561,7 +561,7 @@ pub fn write_with(doc: &Document, drop_frame: bool, cea608: bool, cea708: bool) 
         (h >> 20) & 0xfff,
         h.rotate_left(29) & 0xffff_ffff_ffff
     ));
-    out.push_str("Creation Program=FilmCraft\n");
+    out.push_str("Creation Program=REK Video Clipper\n");
     out.push_str(&format!("Time Code Rate={}\n\n", if drop_frame { "30DF" } else { "30" }));
     let first = f1.keys().next().copied().into_iter().chain(dtv.keys().next().copied()).min();
     let last = f1.keys().next_back().copied().into_iter().chain(dtv.keys().next_back().copied()).max();

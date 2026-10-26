@@ -124,7 +124,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         }),
         spec(
             "file.exportSelectionProject",
-            "Selection as FilmCraft Project…",
+            "Selection as REK Video Clipper Project…",
             &["File", "Export"],
             None,
             r#"{"path":str,"items":[id]?}"#,
@@ -336,7 +336,7 @@ fn only_one_project(_: &Session) -> std::result::Result<(), String> {
     Err("only one project is open".into())
 }
 
-const NO_CAPTIONS: &str = "the clip's media has no embedded captions FilmCraft can read (embedded CEA-608/708 caption streams are not supported yet)";
+const NO_CAPTIONS: &str = "the clip's media has no embedded captions REK Video Clipper can read (embedded CEA-608/708 caption streams are not supported yet)";
 
 fn no_embedded_captions(_: &Session) -> std::result::Result<(), String> {
     Err(NO_CAPTIONS.into())
@@ -888,12 +888,21 @@ fn pair_p(p: &Value, k: &str) -> Option<(f64, f64)> {
     Some((a.first()?.as_f64()?.clamp(0.0, 50.0), a.get(1)?.as_f64()?.clamp(0.0, 50.0)))
 }
 
-pub const RENDERER_GPU: &str = "FilmCraft GPU Acceleration (wgpu)";
-pub const RENDERER_SOFTWARE: &str = "FilmCraft Software Only (CPU)";
+pub const RENDERER_GPU: &str = "REK Video Clipper GPU Acceleration (wgpu)";
+pub const RENDERER_SOFTWARE: &str = "REK Video Clipper Software Only (CPU)";
+
+/// A renderer name saved by an older build (the app was FilmCraft then) as the current one.
+pub fn canonical_renderer(r: &str) -> &str {
+    match r {
+        "FilmCraft GPU Acceleration (wgpu)" => RENDERER_GPU,
+        "FilmCraft Software Only (CPU)" => RENDERER_SOFTWARE,
+        other => other,
+    }
+}
 
 fn general_json(st: &filmcraft_project::ProjectSettings) -> Value {
     json!({
-        "renderer": st.renderer,
+        "renderer": canonical_renderer(&st.renderer),
         "renderers": [RENDERER_GPU, RENDERER_SOFTWARE],
         "videoDisplay": st.video_display.label(),
         "audioDisplay": if st.audio_display_samples { "Audio Samples" } else { "Milliseconds" },
@@ -910,7 +919,7 @@ fn project_settings_general(s: &mut Session, p: &Value) -> Result<Value> {
         st.renderer = match r.to_ascii_lowercase().as_str() {
             "gpu" => RENDERER_GPU.into(),
             "software" | "cpu" => RENDERER_SOFTWARE.into(),
-            _ if r == RENDERER_GPU || r == RENDERER_SOFTWARE => r.into(),
+            _ if canonical_renderer(r) == RENDERER_GPU || canonical_renderer(r) == RENDERER_SOFTWARE => canonical_renderer(r).into(),
             _ => return Err(bad(cmd, "`renderer` is gpu or software")),
         };
     }
@@ -976,7 +985,7 @@ pub fn scratch_paths(s: &Session) -> Value {
 }
 
 /// Render previews folder of the open project: Scratch Disks ▸ Video Previews / `<project
-/// name>`, else `FilmCraft Previews/<project name>` next to the project (None while unsaved).
+/// name>`, else `Preview Files/<project name>` next to the project (None while unsaved).
 pub fn previews_dir(s: &Session) -> Option<std::path::PathBuf> {
     s.path.as_deref().map(|p| previews_dir_for(&s.project, p, &s.prefs.auto_save.scratch_folders))
 }
@@ -1169,7 +1178,7 @@ fn source_settings(s: &mut Session, p: &Value) -> Result<Value> {
         "codec": codec,
         "container": m.info.container,
         "settings": [],
-        "message": format!("{} has no source settings in FilmCraft. Source settings apply to camera raw formats (R3D, ARRIRAW, CinemaDNG, ProRes RAW…), which FilmCraft does not decode.", if codec.is_empty() { "This clip".to_string() } else { codec.to_uppercase() }),
+        "message": format!("{} has no source settings in REK Video Clipper. Source settings apply to camera raw formats (R3D, ARRIRAW, CinemaDNG, ProRes RAW…), which REK Video Clipper does not decode.", if codec.is_empty() { "This clip".to_string() } else { codec.to_uppercase() }),
     }))
 }
 
@@ -1191,7 +1200,7 @@ pub fn xmp_packet(it: &filmcraft_project::ProjectItem) -> String {
         }
     }
     format!(
-        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:xmpDM=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\" xmp:CreatorTool=\"FilmCraft\">\n{body}  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>\n"
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmlns:xmpDM=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\" xmp:CreatorTool=\"REK Video Clipper\">\n{body}  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>\n"
     )
 }
 
@@ -1210,7 +1219,11 @@ fn update_metadata(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(path) = media_of(&s.project, id).and_then(|(_, m)| file_path(m)) else { continue };
         let side = sidecar_path(path);
         if let Ok(old) = s.services.read_file(&side)
-            && !String::from_utf8_lossy(&old).contains("xmp:CreatorTool=\"FilmCraft\"")
+            && !{
+                let text = String::from_utf8_lossy(&old);
+                // sidecars written by this app, now or under its former name, may be rewritten
+                text.contains("xmp:CreatorTool=\"REK Video Clipper\"") || text.contains("xmp:CreatorTool=\"FilmCraft\"")
+            }
         {
             skipped.push(json!({"item": id.0, "path": side, "reason": "an XMP file written by another application exists"}));
             continue;
@@ -1396,7 +1409,7 @@ pub fn system_report() -> Value {
     let formats: Vec<Value> =
         filmcraft_export::Format::ALL.iter().map(|f| json!({"format": f.label(), "available": filmcraft_export::available(*f)})).collect();
     json!({
-        "app": format!("FilmCraft {}", env!("CARGO_PKG_VERSION")),
+        "app": format!("REK Video Clipper {}", env!("CARGO_PKG_VERSION")),
         "os": std::env::consts::OS,
         "family": std::env::consts::FAMILY,
         "arch": std::env::consts::ARCH,

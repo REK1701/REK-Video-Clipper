@@ -5,7 +5,7 @@
 # string table or product UI was consulted or copied; add entries the same way. Commands use the
 # base verb ("Simpan Sebagai…", "Tambah Penanda"), messages address the user as "Anda", and menu
 # labels keep the title case of the English source. Product, format and technology names
-# (FilmCraft, ArtCraft, Lumetri, ProRes, LUFS, EDL, AAF…) keep their spelling, and common loanwords
+# (REK Video Clipper, ArtCraft, Lumetri, ProRes, LUFS, EDL, AAF…) keep their spelling, and common loanwords
 # of the trade (render, preset, mixer, gain, ripple, roll, slip, slide, snap, scrub, offline) stay
 # as they are. Decimal fractions in descriptions use a comma (29,97 fps). This catalog has the same
 # entries as `es.tsv` plus the native macOS Settings menu; strings added later show in English until
@@ -21,7 +21,7 @@
 # thumbnail = gambar mini, voice-over = sulih suara, default = bawaan, preferences (also the native
 # macOS Settings menu) = Preferensi, settings = pengaturan.
 
-	About FilmCraft	Tentang FilmCraft
+	About REK Video Clipper	Tentang REK Video Clipper
 	Add Audio Submix Track	Tambah Trek Submix Audio
 	Add Caption at Playhead	Tambah Takarir di Kepala Putar
 	Add Chapter Marker…	Tambah Penanda Bab…
@@ -140,9 +140,9 @@
 	File	Berkas
 	File…	Berkas…
 	Fill frame	Isi bingkai
-	FilmCraft Help…	Bantuan FilmCraft…
-	FilmCraft on GitHub	FilmCraft di GitHub
-	FilmCraft on getartcraft.com	FilmCraft di getartcraft.com
+	REK Video Clipper Help…	Bantuan REK Video Clipper…
+	REK Video Clipper on GitHub	REK Video Clipper di GitHub
+	REK Video Clipper on getartcraft.com	REK Video Clipper di getartcraft.com
 	Find Next	Cari Berikutnya
 	Find…	Cari…
 	Fit	Pas
@@ -315,7 +315,7 @@
 	Select Previous Graphic	Pilih Grafis Sebelumnya
 	Select Previous Layer	Pilih Lapisan Sebelumnya
 	Selection Follows Playhead	Pilihan Mengikuti Kepala Putar
-	Selection as FilmCraft Project…	Pilihan sebagai Proyek FilmCraft…
+	Selection as REK Video Clipper Project…	Pilihan sebagai Proyek REK Video Clipper…
 	Selection…	Pilihan…
 	Send Backward	Kirim Mundur
 	Send to Back	Kirim ke Belakang
@@ -445,8 +445,8 @@
 	No background jobs.	Tidak ada tugas latar belakang.
 	Recover Unsaved Changes	Pulihkan Perubahan yang Belum Disimpan
 	Untitled	Tanpa Judul
-	FilmCraft was closed while “{name}” had unsaved changes.	FilmCraft ditutup saat “{name}” masih memiliki perubahan yang belum disimpan.
-	FilmCraft quit unexpectedly while “{name}” had unsaved changes.	FilmCraft keluar secara tak terduga saat “{name}” masih memiliki perubahan yang belum disimpan.
+	REK Video Clipper was closed while “{name}” had unsaved changes.	REK Video Clipper ditutup saat “{name}” masih memiliki perubahan yang belum disimpan.
+	REK Video Clipper quit unexpectedly while “{name}” had unsaved changes.	REK Video Clipper keluar secara tak terduga saat “{name}” masih memiliki perubahan yang belum disimpan.
 	Recover unsaved changes from {when}?	Pulihkan perubahan yang belum disimpan dari {when}?
 	The project had not been saved yet.	Proyek ini belum pernah disimpan.
 	{n} sessions have unsaved changes:	{n} sesi memiliki perubahan yang belum disimpan:
@@ -971,7 +971,7 @@
 	Font family	Keluarga font
 	Label Colors	Warna Label
 	Decoded frames held for the monitors and thumbnails: {used} of {budget}.	Bingkai terdekode yang disimpan untuk monitor dan gambar mini: {used} dari {budget}.
-	FilmCraft keeps the rest of the RAM free for other applications.	FilmCraft membiarkan sisa RAM bebas untuk aplikasi lain.
+	REK Video Clipper keeps the rest of the RAM free for other applications.	REK Video Clipper membiarkan sisa RAM bebas untuk aplikasi lain.
 	not available in this session	tidak tersedia di sesi ini
 	Currently: {loc} — {files} file(s), {size}	Saat ini: {loc} — {files} berkas, {size}
 	 ({ch} output channels)	 ({ch} kanal output)
@@ -1082,7 +1082,7 @@
 	Video Frame	Bingkai Video
 	Pin To	Sematkan ke
 	Pinned Edges	Tepi Tersemat
-	FilmCraft Graphics Template	Templat Grafis FilmCraft
+	REK Video Clipper Graphics Template	Templat Grafis REK Video Clipper
 	{n} Font	Font {n}
 	{n} Size	Ukuran {n}
 	{n} Color	Warna {n}
@@ -1092,7 +1092,7 @@
 	Export As Motion Graphics Template	Ekspor sebagai Templat Grafis Gerak
 	Category:	Kategori:
 	Editable properties:	Properti yang dapat diedit:
-	Saved as a FilmCraft graphics template (.fcgt) in your templates folder.	Disimpan sebagai templat grafis FilmCraft (.fcgt) di folder templat Anda.
+	Saved as a REK Video Clipper graphics template (.fcgt) in your templates folder.	Disimpan sebagai templat grafis REK Video Clipper (.fcgt) di folder templat Anda.
 	Exported graphics template to {path}	Templat grafis diekspor ke {path}
 	Replace Fonts in Projects	Ganti Font di Proyek
 	Fonts used in the project:	Font yang dipakai di proyek:
@@ -1463,7 +1463,7 @@
 	Center of Sphere	Pusat Bola
 	Cents	Sen
 	Change to Color	Ubah ke Warna
-	Changes are copied in the background a moment after each edit. If FilmCraft quits unexpectedly, they are offered the next time it starts.	Perubahan disalin di latar belakang sesaat setelah setiap edit. Jika FilmCraft keluar secara tak terduga, perubahan itu ditawarkan saat FilmCraft dimulai berikutnya.
+	Changes are copied in the background a moment after each edit. If REK Video Clipper quits unexpectedly, they are offered the next time it starts.	Perubahan disalin di latar belakang sesaat setelah setiap edit. Jika REK Video Clipper keluar secara tak terduga, perubahan itu ditawarkan saat REK Video Clipper dimulai berikutnya.
 	Channel	Kanal
 	Channel Blur	Buram Kanal
 	Channel Mix	Campuran Kanal
@@ -1836,7 +1836,7 @@
 	Hard Limiter	Limiter Keras
 	Hard Mix	Campuran Keras
 	Hardware decoding	Dekode perangkat keras
-	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Dekode perangkat keras: Otomatis menggunakan dekoder video sistem (VideoToolbox di macOS, Media Foundation di Windows, VA-API atau NVDEC untuk H.264 dan HEVC di Linux) untuk stream yang didukungnya, dan dekoder FilmCraft sendiri untuk yang lainnya atau jika perangkat keras gagal. Media yang sudah terbuka tetap memakai dekodernya sampai dibuka ulang.
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and REK Video Clipper's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	Dekode perangkat keras: Otomatis menggunakan dekoder video sistem (VideoToolbox di macOS, Media Foundation di Windows, VA-API atau NVDEC untuk H.264 dan HEVC di Linux) untuk stream yang didukungnya, dan dekoder REK Video Clipper sendiri untuk yang lainnya atau jika perangkat keras gagal. Media yang sudah terbuka tetap memakai dekodernya sampai dibuka ulang.
 	Head Size	Ukuran Kepala
 	Heart	Hati
 	Height	Tinggi
@@ -2111,7 +2111,7 @@
 	Night	Malam
 	No Motion	Tanpa Gerak
 	No Scroll	Tanpa Gulir
-	No plugins are installed. Changes will take effect the next time you start FilmCraft.	Tidak ada plugin yang terpasang. Perubahan akan berlaku saat Anda memulai FilmCraft berikutnya.
+	No plugins are installed. Changes will take effect the next time you start REK Video Clipper.	Tidak ada plugin yang terpasang. Perubahan akan berlaku saat Anda memulai REK Video Clipper berikutnya.
 	Noise	Derau
 	Noise & Grain	Derau & Butiran
 	Noise (Legacy)	Derau (Lama)
@@ -2542,7 +2542,7 @@
 	Template Properties	Properti Templat
 	Text Animator	Animator Teks
 	Text Color	Warna Teks
-	The media cache holds render previews of unsaved projects and other files FilmCraft can recreate. Deleting them is always safe; FilmCraft rebuilds them as needed.	Cache media menyimpan pratinjau render dari proyek yang belum disimpan dan berkas lain yang dapat dibuat ulang oleh FilmCraft. Menghapusnya selalu aman; FilmCraft membangunnya kembali bila diperlukan.
+	The media cache holds render previews of unsaved projects and other files REK Video Clipper can recreate. Deleting them is always safe; REK Video Clipper rebuilds them as needed.	Cache media menyimpan pratinjau render dari proyek yang belum disimpan dan berkas lain yang dapat dibuat ulang oleh REK Video Clipper. Menghapusnya selalu aman; REK Video Clipper membangunnya kembali bila diperlukan.
 	Thickness	Ketebalan
 	Tile Gradient	Gradien Ubin
 	Tilt	Miringkan
@@ -2752,7 +2752,7 @@
 	System Compatibility Report	Laporan Kompatibilitas Sistem
 	no GPU adapter: the CPU compositor is used	tidak ada adaptor GPU: kompositor CPU digunakan
 	Avid Log Exchange	Avid Log Exchange
-	FilmCraft Project	Proyek FilmCraft
+	REK Video Clipper Project	Proyek REK Video Clipper
 	{name} Selection.fcproj	{name} Pilihan.fcproj
 	{name} (Simplified)	{name} (Disederhanakan)
 	Find in:	Cari di:
@@ -2892,7 +2892,7 @@
 	Start Queue	Mulai Antrean
 	Stop	Berhenti
 	Clear Finished	Hapus yang Selesai
-	Not supported by FilmCraft's encoders yet	Belum didukung oleh enkoder FilmCraft
+	Not supported by REK Video Clipper's encoders yet	Belum didukung oleh enkoder REK Video Clipper
 	Sequence name	Nama sekuens
 	Folder	Folder
 	Preset	Preset
@@ -2982,7 +2982,7 @@
 	Drag a clip to slide it between its neighbours.	Seret klip untuk menggesernya di antara klip tetangganya.
 	Drag to scroll the timeline.	Seret untuk menggulir linimasa.
 	Click to zoom in; Opt-click to zoom out.	Klik untuk memperbesar; Opt-klik untuk memperkecil.
-	FilmCraft hit an error	FilmCraft mengalami galat
+	REK Video Clipper hit an error	REK Video Clipper mengalami galat
 	Details: {path}	Detail: {path}
 	Opened {url}	Membuka {url}
 	(empty)	(kosong)
@@ -3236,7 +3236,7 @@
 	QuickTime, ProRes 4444 (4:4:4) with alpha channel, 24-bit 48 kHz PCM	QuickTime, ProRes 4444 (4:4:4) dengan kanal alfa, PCM 24-bit 48 kHz
 	QuickTime, ProRes 4444 XQ (4:4:4), 24-bit 48 kHz PCM	QuickTime, ProRes 4444 XQ (4:4:4), PCM 24-bit 48 kHz
 	QuickTime, ProRes 422, 24-bit 48 kHz PCM	QuickTime, ProRes 422, PCM 24-bit 48 kHz
-	Quit FilmCraft	Keluar dari FilmCraft
+	Quit REK Video Clipper	Keluar dari REK Video Clipper
 	Rate Stretch Tool	Alat Regang Laju
 	Razor Tool	Alat Silet
 	Rectangle Tool	Alat Persegi Panjang
@@ -3536,8 +3536,8 @@
 	Composite in Linear Color	Komposit dalam Warna Linier
 	Auto Tone Map Media (HDR and log into SDR)	Pemetaan Nada Otomatis Media (HDR dan log ke SDR)
 	Configure…	Konfigurasi…
-	Not supported in FilmCraft yet	Belum didukung di FilmCraft
-	FilmCraft always composites in linear light	FilmCraft selalu mengomposit dalam cahaya linier
+	Not supported in REK Video Clipper yet	Belum didukung di REK Video Clipper
+	REK Video Clipper always composites in linear light	REK Video Clipper selalu mengomposit dalam cahaya linier
 	Loop marked range	Ulangi rentang yang ditandai
 	Play Source	Putar Sumber
 	Source Play/Stop	Putar/Berhenti Sumber

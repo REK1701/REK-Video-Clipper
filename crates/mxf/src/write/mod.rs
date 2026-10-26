@@ -350,8 +350,8 @@ impl WriterConfig {
             timecode: None,
             ids,
             first_track_id: 2,
-            company: "FilmCraft".into(),
-            product: "FilmCraft".into(),
+            company: "REK Video Clipper".into(),
+            product: "REK Video Clipper".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             modified: Timestamp::default(),
         }
