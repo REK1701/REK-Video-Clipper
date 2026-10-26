@@ -312,6 +312,8 @@ pub struct FilmcraftApp {
     /// Panels that are in a window of their own instead of in the dock (their dock tab stays, so
     /// docking them back puts them where they were).
     pub popped_panels: Vec<PanelKind>,
+    /// Where (in screen points) a panel's window opens the first time: where it was dropped.
+    pub(crate) popped_at: std::collections::HashMap<PanelKind, egui::Pos2>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Backend focus before synthetic input changes egui's effective focus for this frame.
@@ -580,6 +582,7 @@ impl FilmcraftApp {
             control_rx: None,
             pending_panel_raise: None,
             popped_panels: Vec::new(),
+            popped_at: std::collections::HashMap::new(),
             control_input_only: false,
             native_window_focused: None,
             synthetic_modifiers: egui::Modifiers::NONE,

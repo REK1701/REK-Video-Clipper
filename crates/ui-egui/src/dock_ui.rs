@@ -165,7 +165,10 @@ impl FilmcraftApp {
     /// panel back in the dock.
     pub(crate) fn show_popped_panels(&mut self, ctx: &egui::Context) {
         for panel in self.popped_panels.clone() {
-            let builder = egui::ViewportBuilder::default().with_title(panel.title()).with_inner_size([1000.0, 640.0]).with_min_inner_size([360.0, 240.0]);
+            let mut builder = egui::ViewportBuilder::default().with_title(panel.title()).with_inner_size([1000.0, 640.0]).with_min_inner_size([360.0, 240.0]);
+            if let Some(at) = self.popped_at.get(&panel) {
+                builder = builder.with_position(*at);
+            }
             ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("rek-panel-window", panel.id())), builder, |vui, class| {
                 let ctx = vui.ctx().clone();
                 let ctx = &ctx;
@@ -199,6 +202,7 @@ impl FilmcraftApp {
                 self.handle_shortcuts(ctx);
                 if dock_back || ctx.input(|i| i.viewport().close_requested()) {
                     self.popped_panels.retain(|p| *p != panel);
+                    self.popped_at.remove(&panel);
                 }
             });
         }
@@ -416,6 +420,13 @@ impl FilmcraftApp {
             if delta != egui::Vec2::ZERO {
                 next = Rect::from_min_size(next.min, (next.size() + delta).max(vec2(160.0, 100.0)));
             }
+            if response.drag_stopped()
+                && panel.can_pop_out()
+                && let Some(pos) = ctx.pointer_latest_pos().filter(|p| !ctx.content_rect().contains(*p))
+            {
+                self.pop_out_at(ctx, panel, pos);
+                return;
+            }
             if next != rect {
                 let _ = self.dock_command(ctx, Action::MoveFloating { panel, rect: [next.min.x, next.min.y, next.width(), next.height()] });
             }
@@ -423,6 +434,18 @@ impl FilmcraftApp {
             output = target(&group, chrome.tabs, false);
         });
         output
+    }
+
+    /// A panel that was let go outside the main window leaves it: it opens in a window of its own
+    /// where the pointer is (Premiere does the same). `pos` is in the main window's points.
+    fn pop_out_at(&mut self, ctx: &egui::Context, panel: PanelKind, pos: egui::Pos2) {
+        let origin = ctx.input(|i| i.viewport().inner_rect).map(|r| r.min).unwrap_or(egui::Pos2::ZERO);
+        self.popped_at.insert(panel, origin + pos.to_vec2() - vec2(60.0, 14.0));
+        log::info!("pop out {}: pointer {pos:?}, window origin {origin:?}, opens at {:?}, pixels per point {}", panel.title(), self.popped_at.get(&panel), ctx.pixels_per_point());
+        if !self.popped_panels.contains(&panel) {
+            self.popped_panels.push(panel);
+        }
+        self.ui.focused = panel;
     }
 
     fn panel_drag(&mut self, ctx: &egui::Context, body: Rect, targets: &[DropTarget<PanelKind>]) {
@@ -458,6 +481,10 @@ impl FilmcraftApp {
         ctx.request_repaint();
         if ctx.input(|input| input.pointer.primary_released()) {
             ctx.data_mut(|data| data.remove::<PanelKind>(drag_id()));
+            if panel.can_pop_out() && !ctx.content_rect().contains(pos) {
+                self.pop_out_at(ctx, panel, pos);
+                return;
+            }
             if let Some((_, zone, _)) = edge {
                 if crate::menus::invoke(self, ctx, "window.dockPanel", json!({"panel": panel.id(), "zone": zone})).is_ok() {
                     self.ui.focused = panel;
