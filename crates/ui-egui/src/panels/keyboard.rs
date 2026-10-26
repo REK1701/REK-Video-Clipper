@@ -74,6 +74,8 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("playback.inToOutPreroll", "Play In to Out with Preroll/Postroll", [], Some("Shift+Space")),
     uic!("playback.toOut", "Play from Playhead to Out Point", [], Some("Ctrl+Space")),
     uic!("timeline.expandAllTracks", "Expand All Tracks", [], Some("Shift+=")),
+    uic!("mixer.showHideTracks", "Show/Hide Tracks…", [], None),
+    uic!("mixer.meterInputOnly", "Meter Input(s) Only", [], None),
     uic!("timeline.minimizeAllTracks", "Minimize All Tracks", [], Some("Shift+-")),
     uic!("timeline.increaseVideoHeight", "Increase Video Tracks Height", [], None),
     uic!("timeline.decreaseVideoHeight", "Decrease Video Tracks Height", [], None),
@@ -192,6 +194,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 play_range(app, false)
             }
         }
+        "mixer.showHideTracks" => Ok(crate::panels::mixer::open_show_hide_tracks(app, ctx)),
+        "mixer.meterInputOnly" => crate::panels::mixer::set_meter_input_only(app, params),
         "timeline.expandAllTracks" | "timeline.minimizeAllTracks" => Ok(all_heights(app, id == "timeline.expandAllTracks")),
         "timeline.increaseVideoHeight" | "timeline.decreaseVideoHeight" | "timeline.increaseAudioHeight" | "timeline.decreaseAudioHeight" => {
             let d = if id.contains("increase") { HEIGHT_STEP } else { -HEIGHT_STEP };

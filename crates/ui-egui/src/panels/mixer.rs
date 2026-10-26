@@ -211,6 +211,27 @@ fn targets(seq: &Sequence, id: TrackId) -> Vec<&Track> {
 
 // ------------------------------------------------------------------------------------- track mixer
 
+/// Egui memory key of the open Show/Hide Tracks dialog.
+const SHOW_HIDE_TRACKS_OPEN: &str = "mixer-show-hide-open";
+
+/// Show/Hide Tracks… (`mixer.showHideTracks`): shows the Audio Track Mixer and opens its dialog.
+pub(crate) fn open_show_hide_tracks(app: &mut FilmcraftApp, ctx: &egui::Context) -> Value {
+    app.show_panel(crate::dock::PanelKind::AudioTrackMixer);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(SHOW_HIDE_TRACKS_OPEN), true));
+    json!({"dialog": "showHideTracks"})
+}
+
+/// Meter Input(s) Only (`mixer.meterInputOnly`, `{"on":bool?}`): sets the option, or toggles it
+/// without `on`.
+pub(crate) fn set_meter_input_only(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
+    let on = match params.get("on") {
+        None | Some(Value::Null) => !app.ui.mixer_meter_input_only,
+        Some(v) => v.as_bool().ok_or("`on` must be true or false")?,
+    };
+    app.ui.mixer_meter_input_only = on;
+    Ok(json!({"meterInputOnly": on}))
+}
+
 pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     // Keep the immutable project snapshot alive while UI commands mutate the session.
@@ -237,7 +258,7 @@ pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mresp = ui.interact(menu_r, egui::Id::new("mixer-menu"), Sense::click()).on_hover_text(tl!("Audio Track Mixer menu"));
     icons::paint(ui.painter(), menu_r.shrink(2.0), Icon::Hamburger, if mresp.hovered() { t.tab_text_active } else { t.icon });
     app.auto.add("mixer.menu", menu_r, "Audio Track Mixer menu");
-    let show_hide_id = egui::Id::new("mixer-show-hide-open");
+    let show_hide_id = egui::Id::new(SHOW_HIDE_TRACKS_OPEN);
     let mut show_hide: bool = ui.data(|d| d.get_temp(show_hide_id)).unwrap_or(false);
     egui::Popup::menu(&mresp).show(|ui| {
         let r = ui.button(tl!("Show/Hide Tracks…"));
