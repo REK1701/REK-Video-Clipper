@@ -112,6 +112,11 @@ impl PanelKind {
     pub fn id(self) -> String {
         format!("{self:?}")
     }
+    /// Whether the panel can leave the main window for a window of its own (Program for now; the
+    /// others are added here as they are checked to work outside the main window).
+    pub fn can_pop_out(self) -> bool {
+        matches!(self, PanelKind::Program)
+    }
     pub fn from_name(s: &str) -> Option<PanelKind> {
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
         Self::ALL.iter().copied().find(|p| format!("{p:?}").to_ascii_lowercase() == n || p.title().to_ascii_lowercase().replace(' ', "") == n)

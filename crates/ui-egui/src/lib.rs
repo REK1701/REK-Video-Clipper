@@ -309,6 +309,9 @@ pub struct FilmcraftApp {
     control_rx: Option<Receiver<ControlRequest>>,
     /// One explicit panel reveal; consumed by the custom renderer, never repeated per frame.
     pub(crate) pending_panel_raise: Option<PanelKind>,
+    /// Panels that are in a window of their own instead of in the dock (their dock tab stays, so
+    /// docking them back puts them where they were).
+    pub popped_panels: Vec<PanelKind>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Backend focus before synthetic input changes egui's effective focus for this frame.
@@ -576,6 +579,7 @@ impl FilmcraftApp {
             thumb_used: HashMap::new(),
             control_rx: None,
             pending_panel_raise: None,
+            popped_panels: Vec::new(),
             control_input_only: false,
             native_window_focused: None,
             synthetic_modifiers: egui::Modifiers::NONE,
@@ -1557,7 +1561,7 @@ impl FilmcraftApp {
             .any(|e| e.response_id == Some(focused) && (e.id.starts_with("dock.gutter.") || (e.id.starts_with("panel.float.") && e.id.ends_with(".resize"))))
     }
 
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+    pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let workspaces = (dock::names(&self.workspaces), self.ui.workspace.clone());
         if self.bindings_rev != self.session.shortcuts.revision || workspaces != self.menu_workspaces {
             self.menu_workspaces = workspaces;
@@ -2217,6 +2221,10 @@ impl eframe::App for FilmcraftApp {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))).is_err() {
             self.ui_error = Some(crash::take_last().unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
+        }
+        // panels that are in windows of their own
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show_popped_panels(ui.ctx()))).is_err() {
+            self.popped_panels.clear();
         }
         self.error_window(ui.ctx());
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graphics_notice::show(self, ui.ctx()))).is_err() {

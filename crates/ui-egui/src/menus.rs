@@ -25,6 +25,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.dockAction", "Docking Action", [], None),
     uic!("window.dockPanel", "Dock Panel", [], None),
     uic!("window.floatPanel", "Undock Panel", [], None),
+    // a panel in a window of its own, on this or another screen (see `FilmcraftApp::show_popped_panels`)
+    uic!("window.popOutPanel", "Pop Out Panel to Window", [], None),
+    uic!("window.popOutProgram", "Program Monitor in Its Own Window", ["Window"], None),
     uic!("window.closePanel", "Close Panel", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
@@ -142,7 +145,6 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("rek.ai.show", "AI Transcript Scanner", ["Window"], None),
     uic!("rek.audio.addVolumeKeyframe", "Add Volume Keyframe at Playhead", ["Clip", "Audio Options"], None),
     uic!("rek.titler.dialog", "Legacy Title Designer…", ["Graphics and Titles"], None),
-    uic!("rek.titler.popout", "Pop Out the Legacy Title Designer", ["Graphics and Titles"], None),
     uic!("mode.import", "Import", [], None),
     uic!("mode.edit", "Edit", [], None),
     uic!("mode.export", "Export", ["File", "Export"], Some("Cmd+M")),
@@ -475,16 +477,6 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
         "rek.titler.dialog" => {
             crate::panels::titler::open(app);
             return Ok(Value::Null);
-        }
-        "rek.titler.popout" => {
-            // opens the designer if needed, then toggles whether it is a window of its own
-            if !app.rek.titler.open {
-                crate::panels::titler::open(app);
-            }
-            if app.rek.titler.open {
-                app.rek.titler.popped = !app.rek.titler.popped;
-            }
-            return Ok(json!({"popped": app.rek.titler.popped}));
         }
         "rek.youtube.dialog" => {
             crate::panels::rek::open_youtube(app);

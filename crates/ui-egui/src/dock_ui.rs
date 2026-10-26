@@ -30,6 +30,25 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             Ok(Value::Null)
         })());
     }
+    if id == "window.popOutPanel" || id == "window.popOutProgram" {
+        return Some((|| {
+            let panel = match params.get("panel") {
+                None if id == "window.popOutProgram" => PanelKind::Program,
+                None => app.ui.focused,
+                Some(value) => value.as_str().and_then(PanelKind::from_name).ok_or("unknown panel")?,
+            };
+            if !panel.can_pop_out() {
+                return Err(format!("{} cannot be moved to a window of its own", panel.title()));
+            }
+            // asked for in so many words, else toggled
+            let want = params.get("popped").and_then(Value::as_bool).unwrap_or(!app.popped_panels.contains(&panel));
+            app.popped_panels.retain(|p| *p != panel);
+            if want {
+                app.popped_panels.push(panel);
+            }
+            Ok(json!({"panel": panel.id(), "popped": want}))
+        })());
+    }
     if !matches!(id, "window.dockPanel" | "window.floatPanel" | "window.closePanel") {
         return None;
     }
@@ -141,7 +160,64 @@ impl FilmcraftApp {
         Ok(())
     }
 
+    /// Panels in windows of their own: one OS window each, holding the panel itself (the dock's tab
+    /// shows a note and a button while it is out). Closing the window, or its Dock button, puts the
+    /// panel back in the dock.
+    pub(crate) fn show_popped_panels(&mut self, ctx: &egui::Context) {
+        for panel in self.popped_panels.clone() {
+            let builder = egui::ViewportBuilder::default().with_title(panel.title()).with_inner_size([1000.0, 640.0]).with_min_inner_size([360.0, 240.0]);
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("rek-panel-window", panel.id())), builder, |vui, class| {
+                let ctx = vui.ctx().clone();
+                let ctx = &ctx;
+                if class == egui::ViewportClass::EmbeddedWindow {
+                    // no windows of its own here: the panel stays in the dock
+                    self.popped_panels.retain(|p| *p != panel);
+                    return;
+                }
+                let mut dock_back = false;
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(self.tokens.panel_bg)).show(vui, |ui| {
+                    let full = ui.max_rect();
+                    let t = self.tokens;
+                    let head = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
+                    ui.painter().text(pos2(head.min.x + 12.0, head.center().y), egui::Align2::LEFT_CENTER, panel.title(), crate::theme::Tokens::semibold(13.0), t.text);
+                    let button = Rect::from_min_size(pos2(head.max.x - 150.0, head.min.y + 3.0), vec2(140.0, 28.0));
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(button));
+                    let b = panels::rek::pill(&mut c, &t, "Dock in main window", panels::rek::Kind::Normal, true);
+                    self.auto.add(&format!("panel.{}.dock", panel.id()), b.rect, "Dock in main window");
+                    dock_back = b.clicked();
+                    let body = Rect::from_min_max(pos2(full.min.x, head.max.y), full.max);
+                    self.auto.add(&format!("panel.{}", panel.id()), body, panel.title());
+                    // a click in this window makes the panel the focused one, as in the dock
+                    if ctx.input(|i| i.pointer.any_pressed()) && ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| body.contains(p)) {
+                        self.ui.focused = panel;
+                    }
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("popped-panel", panel.id())));
+                    child.set_clip_rect(body);
+                    panels::show(self, &mut child, panel, body);
+                });
+                // shortcuts typed in this window (the main window's pass only sees its own keys)
+                self.handle_shortcuts(ctx);
+                if dock_back || ctx.input(|i| i.viewport().close_requested()) {
+                    self.popped_panels.retain(|p| *p != panel);
+                }
+            });
+        }
+    }
+
     fn panel_body(&mut self, ui: &mut egui::Ui, panel: PanelKind, content: Rect) {
+        if self.popped_panels.contains(&panel) {
+            // the panel is in a window of its own: say so, and offer the way back
+            let t = self.tokens;
+            ui.painter().text(content.center() - vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, format!("{} is in its own window", panel.title()), crate::theme::Tokens::ui(13.0), t.text_dim);
+            let r = Rect::from_center_size(content.center() + vec2(0.0, 12.0), vec2(170.0, 28.0));
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            let b = panels::rek::pill(&mut c, &t, "Dock in main window", panels::rek::Kind::Normal, true);
+            self.auto.add(&format!("panel.{}.dockHere", panel.id()), b.rect, "Dock in main window");
+            if b.clicked() {
+                self.popped_panels.retain(|p| *p != panel);
+            }
+            return;
+        }
         self.auto.add(&format!("panel.{}", panel.id()), content, panel.title());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).id_salt(("panel", panel.id())));
         child.set_clip_rect(content.intersect(ui.clip_rect()));

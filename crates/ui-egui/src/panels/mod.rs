@@ -318,6 +318,16 @@ pub fn panel_menu_popup(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         let _ = crate::menus::invoke(app, ui.ctx(), "window.closePanel", serde_json::json!({"panel": p.id()}));
                         close = true;
                     }
+                    if p.can_pop_out() {
+                        let popped = app.popped_panels.contains(&p);
+                        let label = if popped { tl!("Dock Panel in Main Window") } else { tl!("Pop Out to Window") };
+                        let r = ui.button(label);
+                        app.auto.add(&format!("panel.menu.{}.popOut", p.id()), r.rect, "Pop Out to Window");
+                        if r.clicked() {
+                            let _ = crate::menus::invoke(app, ui.ctx(), "window.popOutPanel", serde_json::json!({"panel": p.id()}));
+                            close = true;
+                        }
+                    }
                     let undock = ui.button(tl!("Undock Panel"));
                     app.auto.add_response(&format!("panel.menu.{}.undock", p.id()), &undock, "Undock Panel");
                     if undock.clicked() {
