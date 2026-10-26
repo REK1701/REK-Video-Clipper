@@ -638,6 +638,10 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
     if let Err(e) = &r {
         app.ui.status = e.clone();
     }
+    if r.is_ok() && id == "file.open" {
+        // File ▸ Open Recent, or a project opened by path: show it, not Import's Recent list
+        app.ui.mode = Mode::Edit;
+    }
     if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
         crate::panels::timeline::reveal_playhead(app, ctx);
     }

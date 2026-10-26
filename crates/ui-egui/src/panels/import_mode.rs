@@ -24,7 +24,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         (tl!("New REK project…"), "rek.newProject.dialog", tl!("Self-contained project folder"), crate::icons::Icon::NewItem, false),
         (tl!("Download from YouTube"), "rek.youtube.dialog", tl!("Original MP4 plus captions"), crate::icons::Icon::Import, false),
         (tl!("Browse files…"), "file.import", tl!("Movies, audio and stills from disk"), crate::icons::Icon::Folder, true),
-        (tl!("Open project…"), "file.open", tl!("Open a .fcproj project from any drive"), crate::icons::Icon::Sequence, true),
+        (tl!("Open project…"), "file.open", tl!("Open a .fcproj project from any drive"), crate::icons::Icon::Sequence, false),
     ];
     let cw = 260.0;
     for (i, (title, cmd, sub, icon, to_edit)) in cards.iter().enumerate() {
