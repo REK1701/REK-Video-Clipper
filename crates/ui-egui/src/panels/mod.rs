@@ -319,9 +319,7 @@ pub fn panel_menu_popup(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         close = true;
                     }
                     if p.can_pop_out() {
-                        let popped = app.popped_panels.contains(&p);
-                        let label = if popped { tl!("Dock Panel in Main Window") } else { tl!("Pop Out to Window") };
-                        let r = ui.button(label);
+                        let r = ui.button(tl!("Pop Out to Window"));
                         app.auto.add(&format!("panel.menu.{}.popOut", p.id()), r.rect, "Pop Out to Window");
                         if r.clicked() {
                             let _ = crate::menus::invoke(app, ui.ctx(), "window.popOutPanel", serde_json::json!({"panel": p.id()}));

@@ -17,6 +17,21 @@ fn floating_rect(group: &dock::Floating, screen: Rect) -> Rect {
     ))
 }
 
+/// A popped panel's window being carried by its title strip. While the pointer is over the main
+/// window the dock shows where it would land, and letting go there docks it (as dragging a tab does).
+#[derive(Clone, Debug)]
+pub(crate) struct PoppedDrag {
+    pub panel: PanelKind,
+    /// Where in the window the strip was taken hold of.
+    grab: egui::Vec2,
+    /// The window's size before it shrank to a strip over the main window.
+    size: egui::Vec2,
+    small: bool,
+    /// The pointer in the main window's points, while it is over the main window.
+    main_pos: Option<egui::Pos2>,
+    released: bool,
+}
+
 fn drag_id() -> egui::Id {
     egui::Id::new("dock-panel-drag")
 }
@@ -42,9 +57,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             }
             // asked for in so many words, else toggled
             let want = params.get("popped").and_then(Value::as_bool).unwrap_or(!app.popped_panels.contains(&panel));
-            app.popped_panels.retain(|p| *p != panel);
             if want {
-                app.popped_panels.push(panel);
+                app.pop_out_panel(ctx, panel, None)?;
+            } else {
+                app.dock_back_panel(ctx, panel);
             }
             Ok(json!({"panel": panel.id(), "popped": want}))
         })());
@@ -160,21 +176,69 @@ impl FilmcraftApp {
         Ok(())
     }
 
-    /// Panels in windows of their own: one OS window each, holding the panel itself (the dock's tab
-    /// shows a note and a button while it is out). Closing the window, or its Dock button, puts the
-    /// panel back in the dock.
+    /// Take `panel` out of the layout into a window of its own, as Premiere does: the panels beside
+    /// it grow into the space it leaves, and nothing holds its place. Where it was is remembered
+    /// only so that the Dock button can put it back there. `at` is where the window opens, on
+    /// whatever screen (None: the system's choice).
+    pub(crate) fn pop_out_panel(&mut self, ctx: &egui::Context, panel: PanelKind, at: Option<egui::Pos2>) -> Result<(), String> {
+        if !panel.can_pop_out() || self.popped_panels.contains(&panel) {
+            return Ok(());
+        }
+        let in_layout = self.ui.dock.contains(panel) || self.ui.floating.iter().any(|g| g.panels.contains(&panel));
+        if in_layout {
+            let home = crate::dock_shared::encode(&self.ui.dock, &self.ui.floating).ok().and_then(|layout| layout.location(&panel).ok());
+            self.dock_command(ctx, Action::Close { panel })?;
+            if let Some(home) = home {
+                self.popped_home.insert(panel, home);
+            }
+        }
+        match at {
+            Some(at) => self.popped_at.insert(panel, at),
+            None => self.popped_at.remove(&panel),
+        };
+        self.popped_panels.push(panel);
+        self.ui.focused = PanelKind::Timeline;
+        Ok(())
+    }
+
+    /// The panel's window closes and the panel returns to where it came from in the layout (a tab of
+    /// its old group, or its old place in the splits); if that place is gone, beside the Project panel.
+    pub(crate) fn dock_back_panel(&mut self, ctx: &egui::Context, panel: PanelKind) {
+        let _ = ctx;
+        self.popped_panels.retain(|p| *p != panel);
+        self.popped_at.remove(&panel);
+        let restored = match self.popped_home.remove(&panel) {
+            Some(home) => self.commit_dock(|layout| layout.restore(panel, &home).map_err(|e| e.to_string())).is_ok(),
+            None => false,
+        };
+        if !restored && !self.ui.dock.contains(panel) && !self.ui.floating.iter().any(|g| g.panels.contains(&panel)) {
+            self.ui.dock.open_near(panel, PanelKind::Project);
+        }
+        self.ui.focused = panel;
+        self.pending_panel_raise = Some(panel);
+    }
+
+    /// Panels in windows of their own: one OS window each, holding the panel itself. Closing the
+    /// window, or its Dock button, docks the panel again.
     pub(crate) fn show_popped_panels(&mut self, ctx: &egui::Context) {
         for panel in self.popped_panels.clone() {
-            let mut builder = egui::ViewportBuilder::default().with_title(panel.title()).with_inner_size([1000.0, 640.0]).with_min_inner_size([360.0, 240.0]);
+            // the window opens as big as the panel was, with room for its title strip
+            let size = self.panel_sizes.get(&panel).map_or(vec2(1000.0, 640.0), |s| (*s + vec2(0.0, 34.0)).max(vec2(480.0, 320.0)));
+            let mut builder = egui::ViewportBuilder::default().with_title(panel.title()).with_inner_size([size.x, size.y]).with_min_inner_size([360.0, 240.0]);
             if let Some(at) = self.popped_at.get(&panel) {
                 builder = builder.with_position(*at);
             }
-            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("rek-panel-window", panel.id())), builder, |vui, class| {
+            let viewport = egui::ViewportId::from_hash_of(("rek-panel-window", panel.id()));
+            if self.popped_focus == Some(panel) {
+                self.popped_focus = None;
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            }
+            ctx.show_viewport_immediate(viewport, builder, |vui, class| {
                 let ctx = vui.ctx().clone();
                 let ctx = &ctx;
                 if class == egui::ViewportClass::EmbeddedWindow {
-                    // no windows of its own here: the panel stays in the dock
-                    self.popped_panels.retain(|p| *p != panel);
+                    // no windows of its own here: the panel goes back in the layout
+                    self.dock_back_panel(ctx, panel);
                     return;
                 }
                 let mut dock_back = false;
@@ -183,7 +247,37 @@ impl FilmcraftApp {
                     let t = self.tokens;
                     let head = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
                     ui.painter().text(pos2(head.min.x + 12.0, head.center().y), egui::Align2::LEFT_CENTER, panel.title(), crate::theme::Tokens::semibold(13.0), t.text);
+                    ui.painter().text(
+                        pos2(head.min.x + 90.0, head.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "drag this strip into the main window to dock it",
+                        crate::theme::Tokens::ui(11.0),
+                        t.text_faint,
+                    );
                     let button = Rect::from_min_size(pos2(head.max.x - 150.0, head.min.y + 3.0), vec2(140.0, 28.0));
+                    let strip = Rect::from_min_max(head.min, pos2(button.min.x - 6.0, head.max.y));
+                    let grab = ui.interact(strip, egui::Id::new(("popped-strip", panel.id())), Sense::drag());
+                    self.auto.add(&format!("panel.{}.strip", panel.id()), strip, "Drag to dock");
+                    if grab.hovered() || grab.dragged() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                    if grab.drag_started() {
+                        let local = ctx.pointer_latest_pos().unwrap_or(head.min);
+                        self.popped_drag = Some(PoppedDrag { panel, grab: local - full.min, size: full.size(), small: false, main_pos: None, released: false });
+                    }
+                    if grab.dragged() {
+                        self.carry_popped_window(ctx, panel);
+                    }
+                    if grab.drag_stopped()
+                        && let Some(d) = self.popped_drag.as_mut().filter(|d| d.panel == panel)
+                    {
+                        d.released = true;
+                        // a drop that docks closes this window; one that does not leaves it whole
+                        if d.small {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(d.size));
+                        }
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    }
                     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(button));
                     let b = panels::rek::pill(&mut c, &t, "Dock in main window", panels::rek::Kind::Normal, true);
                     self.auto.add(&format!("panel.{}.dock", panel.id()), b.rect, "Dock in main window");
@@ -201,28 +295,39 @@ impl FilmcraftApp {
                 // shortcuts typed in this window (the main window's pass only sees its own keys)
                 self.handle_shortcuts(ctx);
                 if dock_back || ctx.input(|i| i.viewport().close_requested()) {
-                    self.popped_panels.retain(|p| *p != panel);
-                    self.popped_at.remove(&panel);
+                    self.dock_back_panel(ctx, panel);
                 }
             });
         }
     }
 
-    fn panel_body(&mut self, ui: &mut egui::Ui, panel: PanelKind, content: Rect) {
-        if self.popped_panels.contains(&panel) {
-            // the panel is in a window of its own: say so, and offer the way back
-            let t = self.tokens;
-            ui.painter().text(content.center() - vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, format!("{} is in its own window", panel.title()), crate::theme::Tokens::ui(13.0), t.text_dim);
-            let r = Rect::from_center_size(content.center() + vec2(0.0, 12.0), vec2(170.0, 28.0));
-            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            let b = panels::rek::pill(&mut c, &t, "Dock in main window", panels::rek::Kind::Normal, true);
-            self.auto.add(&format!("panel.{}.dockHere", panel.id()), b.rect, "Dock in main window");
-            if b.clicked() {
-                self.popped_panels.retain(|p| *p != panel);
-            }
-            return;
+    /// Move a popped panel's window with the pointer, and tell the main window where the pointer is
+    /// over it. Over the main window the window shrinks to its strip, so the places the panel could
+    /// dock to stay in view.
+    fn carry_popped_window(&mut self, ctx: &egui::Context, panel: PanelKind) {
+        let Some(local) = ctx.pointer_latest_pos() else { return };
+        let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
+        let (Some(inner), Some(outer)) = (inner, outer) else { return };
+        let Some(d) = self.popped_drag.as_mut().filter(|d| d.panel == panel) else { return };
+        let cursor = inner.min + local.to_vec2();
+        let main = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().inner_rect);
+        d.main_pos = main.filter(|r| r.contains(cursor)).map(|r| (cursor - r.min).to_pos2());
+        let small = d.main_pos.is_some();
+        if small != d.small {
+            d.small = small;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(if small { vec2(260.0, 40.0) } else { d.size }));
+            // keep the grip point inside the strip
+            d.grab = vec2(d.grab.x.min(130.0), d.grab.y.min(30.0));
         }
+        // the window follows the pointer, so the point that was taken hold of stays under it
+        let inner_min = cursor - d.grab;
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(inner_min - (inner.min - outer.min)));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+
+    fn panel_body(&mut self, ui: &mut egui::Ui, panel: PanelKind, content: Rect) {
         self.auto.add(&format!("panel.{}", panel.id()), content, panel.title());
+        self.panel_sizes.insert(panel, content.size());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).id_salt(("panel", panel.id())));
         child.set_clip_rect(content.intersect(ui.clip_rect()));
         panels::show(self, &mut child, panel, content);
@@ -440,23 +545,37 @@ impl FilmcraftApp {
     /// where the pointer is (Premiere does the same). `pos` is in the main window's points.
     fn pop_out_at(&mut self, ctx: &egui::Context, panel: PanelKind, pos: egui::Pos2) {
         let origin = ctx.input(|i| i.viewport().inner_rect).map(|r| r.min).unwrap_or(egui::Pos2::ZERO);
-        self.popped_at.insert(panel, origin + pos.to_vec2() - vec2(60.0, 14.0));
-        log::info!("pop out {}: pointer {pos:?}, window origin {origin:?}, opens at {:?}, pixels per point {}", panel.title(), self.popped_at.get(&panel), ctx.pixels_per_point());
-        if !self.popped_panels.contains(&panel) {
-            self.popped_panels.push(panel);
+        if let Err(e) = self.pop_out_panel(ctx, panel, Some(origin + pos.to_vec2() - vec2(60.0, 14.0))) {
+            self.ui.status = e;
         }
-        self.ui.focused = panel;
     }
 
     fn panel_drag(&mut self, ctx: &egui::Context, body: Rect, targets: &[DropTarget<PanelKind>]) {
-        let Some(panel) = ctx.data(|data| data.get_temp::<PanelKind>(drag_id())) else { return };
-        let canceled =
-            ctx.input(|input| input.key_pressed(egui::Key::Escape) || !input.focused || (!input.pointer.primary_down() && !input.pointer.primary_released()));
-        if canceled || (!self.ui.dock.contains(panel) && !self.ui.floating.iter().any(|group| group.panels.contains(&panel))) {
-            ctx.data_mut(|data| data.remove::<PanelKind>(drag_id()));
-            return;
+        // a popped panel's window being carried over this one: the same drop rules as a tab
+        let external = self.popped_drag.clone().filter(|d| self.popped_panels.contains(&d.panel));
+        if external.is_none() {
+            self.popped_drag = None;
         }
-        let Some(pos) = ctx.pointer_latest_pos() else { return };
+        let (panel, pos, released) = if let Some(d) = &external {
+            let Some(pos) = d.main_pos else {
+                if d.released {
+                    self.popped_drag = None;
+                }
+                return;
+            };
+            (d.panel, pos, d.released)
+        } else {
+            let Some(panel) = ctx.data(|data| data.get_temp::<PanelKind>(drag_id())) else { return };
+            let canceled =
+                ctx.input(|input| input.key_pressed(egui::Key::Escape) || !input.focused || (!input.pointer.primary_down() && !input.pointer.primary_released()));
+            if canceled || (!self.ui.dock.contains(panel) && !self.ui.floating.iter().any(|group| group.panels.contains(&panel))) {
+                ctx.data_mut(|data| data.remove::<PanelKind>(drag_id()));
+                return;
+            }
+            let Some(pos) = ctx.pointer_latest_pos() else { return };
+            (panel, pos, ctx.input(|input| input.pointer.primary_released()))
+        };
+        let from_window = external.is_some();
         let force_float = ctx.input(|input| input.modifiers.command);
         let edge = (!force_float).then(|| workspace_edge(body, pos, targets)).flatten();
         let proposal = (!force_float && edge.is_none()).then(|| resolve_drop(&panel, pos, targets)).flatten();
@@ -479,9 +598,18 @@ impl FilmcraftApp {
         painter.galley(ghost.min + vec2(8.0, 4.0), title, Color32::WHITE);
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         ctx.request_repaint();
-        if ctx.input(|input| input.pointer.primary_released()) {
+        if released {
             ctx.data_mut(|data| data.remove::<PanelKind>(drag_id()));
-            if panel.can_pop_out() && !ctx.content_rect().contains(pos) {
+            if from_window {
+                // the window comes back into the layout where it is dropped; a drop on no place
+                // that takes it leaves it a window
+                self.popped_drag = None;
+                let takes = edge.is_some() || proposal.is_some();
+                if !takes {
+                    return;
+                }
+                self.dock_back_panel(ctx, panel);
+            } else if panel.can_pop_out() && !ctx.content_rect().contains(pos) {
                 self.pop_out_at(ctx, panel, pos);
                 return;
             }

@@ -314,6 +314,14 @@ pub struct FilmcraftApp {
     pub popped_panels: Vec<PanelKind>,
     /// Where (in screen points) a panel's window opens the first time: where it was dropped.
     pub(crate) popped_at: std::collections::HashMap<PanelKind, egui::Pos2>,
+    /// Where each popped panel was in the layout, to put it back there when it is docked again.
+    pub(crate) popped_home: std::collections::HashMap<PanelKind, craft_ui::docking::Location<PanelKind>>,
+    /// How big each panel's body was when last drawn: the size its window opens with.
+    pub(crate) panel_sizes: std::collections::HashMap<PanelKind, egui::Vec2>,
+    /// A popped panel whose window should come to the front (asked for from the Window menu).
+    pub(crate) popped_focus: Option<PanelKind>,
+    /// A popped panel's window being dragged by its title strip (towards the main window to dock).
+    pub(crate) popped_drag: Option<dock_ui::PoppedDrag>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Backend focus before synthetic input changes egui's effective focus for this frame.
@@ -583,6 +591,10 @@ impl FilmcraftApp {
             pending_panel_raise: None,
             popped_panels: Vec::new(),
             popped_at: std::collections::HashMap::new(),
+            popped_home: std::collections::HashMap::new(),
+            panel_sizes: std::collections::HashMap::new(),
+            popped_focus: None,
+            popped_drag: None,
             control_input_only: false,
             native_window_focused: None,
             synthetic_modifiers: egui::Modifiers::NONE,
@@ -878,6 +890,10 @@ impl FilmcraftApp {
     }
 
     pub fn set_workspace(&mut self, name: &str) {
+        // a workspace is a whole layout: panels in windows of their own come back into it
+        self.popped_panels.clear();
+        self.popped_home.clear();
+        self.popped_at.clear();
         self.ui.workspace = name.to_string();
         let layout = dock::saved_docking(&self.workspaces, name);
         self.ui.dock = layout.root;
@@ -897,6 +913,11 @@ impl FilmcraftApp {
     }
 
     pub fn show_panel(&mut self, p: PanelKind) {
+        // a panel in a window of its own: bring that window forward
+        if self.popped_panels.contains(&p) {
+            self.popped_focus = Some(p);
+            return;
+        }
         // closed while floating: it floats again where it was (#1985); taken before the Timeline's
         // own restore below docks it
         let open = self.ui.dock.contains(p) || self.ui.floating.iter().any(|group| group.panels.contains(&p));
