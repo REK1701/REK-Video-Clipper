@@ -949,7 +949,7 @@ fn shown() -> bool {
 }
 
 fn captions_tab() -> String {
-    "Captions".into()
+    "Clip Transcript".into()
 }
 
 fn yes() -> bool {

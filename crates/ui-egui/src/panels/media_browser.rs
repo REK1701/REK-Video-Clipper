@@ -322,7 +322,7 @@ fn node(
         ui.painter(),
         Rect::from_center_size(pos2(x + 19.0, r.center().y), vec2(13.0, 13.0)),
         icon,
-        if icon == Icon::Folder { Color32::from_rgb(237, 150, 58) } else { t.icon },
+        if icon == Icon::Folder { Color32::from_rgb(0x34, 0xd8, 0xc4) } else { t.icon },
     );
     ui.painter().with_clip_rect(r).text(pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, name, Tokens::ui(11.5), t.text);
     let id = if depth == 0 { format!("mediaBrowser.tree.{section}.{name}") } else { format!("mediaBrowser.tree.dir.{path}") };
@@ -553,7 +553,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], c
                         "caption" => Icon::Captions,
                         _ => Icon::Sequence,
                     };
-                    let col = if e.is_dir { Color32::from_rgb(237, 150, 58) } else { t.icon };
+                    let col = if e.is_dir { Color32::from_rgb(0x34, 0xd8, 0xc4) } else { t.icon };
                     icons::paint(&p, Rect::from_center_size(pos2(cr.min.x + 9.0, cr.center().y), vec2(14.0, 14.0)), icon, col);
                     p.text(pos2(cr.min.x + 22.0, cr.center().y), Align2::LEFT_CENTER, &e.name, Tokens::ui(12.0), t.text);
                 } else {
@@ -667,7 +667,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Ent
                         ui.painter(),
                         Rect::from_center_size(tr.center(), vec2(th_h * 0.6, th_h * 0.6)),
                         Icon::Folder,
-                        Color32::from_rgb(237, 150, 58),
+                        Color32::from_rgb(0x34, 0xd8, 0xc4),
                     );
                 } else {
                     let visible = ui.is_rect_visible(tr);

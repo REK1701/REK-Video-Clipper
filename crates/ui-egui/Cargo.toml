@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 craft-ui = { workspace = true }
 filmcraft-time = { workspace = true }
+rek-clipper = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }

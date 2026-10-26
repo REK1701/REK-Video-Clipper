@@ -40,10 +40,12 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    /// REK: the YouTube downloader (Window ▸ YouTube), tabbed beside Project.
+    Downloader,
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 28] = [
+    pub const ALL: [PanelKind; 29] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -72,6 +74,7 @@ impl PanelKind {
         PanelKind::ReferenceMonitor,
         PanelKind::Timecode,
         PanelKind::ProjectNotes,
+        PanelKind::Downloader,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -103,6 +106,7 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::Downloader => "YouTube",
         }
     }
     pub fn id(self) -> String {
@@ -317,7 +321,7 @@ pub fn workspace(name: &str) -> DockNode {
             Ratio(0.52),
             hsplit(
                 Ratio(0.46),
-                tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0),
+                tabs(&[Project, Downloader, MediaBrowser, Libraries, Info, Effects, Markers, History], 0),
                 hsplit(Ratio(0.5), tabs(&[Source, EffectControls, AudioClipMixer, Metadata], 0), tabs(&[Program], 0)),
             ),
             bottom_editing(),
@@ -354,7 +358,7 @@ pub fn workspace(name: &str) -> DockNode {
             vsplit(
                 Ratio(0.5),
                 hsplit(Ratio(0.4), tabs(&[Text, Source, EffectControls], 0), tabs(&[Program], 0)),
-                hsplit(Ratio(0.3), tabs(&[Project, MediaBrowser, Libraries], 0), bottom_editing()),
+                hsplit(Ratio(0.3), tabs(&[Project, Downloader, MediaBrowser, Libraries], 0), bottom_editing()),
             ),
             tabs(&[EssentialGraphics, Properties], 0),
         ),
@@ -365,7 +369,7 @@ pub fn workspace(name: &str) -> DockNode {
                 tabs(&[Source, EffectControls, AudioClipMixer, Metadata, LumetriScopes, Text], 0),
                 hsplit(Ratio(0.6), tabs(&[Program], 0), tabs(&[LumetriColor, EssentialGraphics, EssentialSound, TextToSpeech, Properties, AudioTrackMixer], 0)),
             ),
-            hsplit(Ratio(0.26), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
+            hsplit(Ratio(0.26), tabs(&[Project, Downloader, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
         ),
         // Editing (default), Learning, Review — Premiere 26 factory layout:
         // top: Source group | Program | Properties; bottom: Project group | Tools | Timeline | Meters.
@@ -378,7 +382,7 @@ pub fn workspace(name: &str) -> DockNode {
             ),
             hsplit(
                 Ratio(0.29),
-                tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0),
+                tabs(&[Project, Downloader, MediaBrowser, Libraries, Info, Effects, Markers, History], 0),
                 hsplit(FixedA(64.0), tabs(&[Tools], 0), hsplit(FixedB(116.0), tabs(&[Timeline], 0), tabs(&[AudioMeters], 0))),
             ),
         ),
@@ -596,7 +600,7 @@ pub fn draw_group_chrome_details(ui: &mut egui::Ui, g: &Group, seqs: &SeqTabs, t
     let mut actions = Vec::new();
     let mut tab_rects: Vec<(PanelKind, Rect)> = Vec::new();
     let painter = ui.painter().clone();
-    painter.rect_filled(g.rect, t.radius, t.panel_bg);
+    crate::theme::paint_chamfered(&painter, g.rect, t.chamfer, t.panel_bg, Stroke::new(1.0, t.panel_line));
     let active_panel = g.panels.get(g.active).copied();
     let compact = g.panels.len() == 1 && g.panels[0].compact();
     // A narrow header grip moves the entire panel, including Timeline panels whose tabs
@@ -755,7 +759,11 @@ pub fn draw_group_chrome_details(ui: &mut egui::Ui, g: &Group, seqs: &SeqTabs, t
             }
             let label_x = tab_rect.min.x + 8.0 + close_w;
             let label_w = galley.size().x;
-            let col = if is_active || resp.hovered() { t.tab_text_active } else { t.tab_text };
+            // REK pill: active = teal, others indigo, dark text on both
+            let pill = Rect::from_min_max(pos2(tab_rect.min.x, text_y - 11.0), pos2(tab_rect.max.x, text_y + 11.0));
+            let fill = if is_active { if resp.hovered() { t.go_fill_hover } else { t.go_fill } } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill };
+            painter.rect_filled(pill, 11.0, fill);
+            let col = t.btn_text;
             painter.galley_with_override_text_color(pos2(label_x, text_y - galley.size().y / 2.0), galley, col);
             let mut closed = false;
             if let Some(id) = tab.seq.filter(|_| is_active) {
@@ -764,7 +772,7 @@ pub fn draw_group_chrome_details(ui: &mut egui::Ui, g: &Group, seqs: &SeqTabs, t
                 let cresp = ui.interact(cr.expand(4.0), egui::Id::new(("tab-close", g.path.clone(), id)), Sense::click());
                 cresp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, cresp.enabled(), "close sequence"));
                 reg.add_response(&format!("timeline.tab.{id}.close"), &cresp, "close sequence");
-                let cc = if cresp.hovered() { t.tab_text_active } else { t.tab_text };
+                let cc = t.btn_text;
                 painter.line_segment([cr.left_top(), cr.right_bottom()], Stroke::new(1.2, cc));
                 painter.line_segment([cr.right_top(), cr.left_bottom()], Stroke::new(1.2, cc));
                 paint_widget_focus(&painter, &cresp, t);
@@ -778,11 +786,9 @@ pub fn draw_group_chrome_details(ui: &mut egui::Ui, g: &Group, seqs: &SeqTabs, t
                 let mresp = ui.interact(mr.expand(3.0), egui::Id::new(("tab-menu", g.path.clone())), Sense::click());
                 mresp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, mresp.enabled(), "panel menu"));
                 reg.add_response(&format!("panel.menu.{}", p.id()), &mresp, "panel menu");
-                let mc = if mresp.hovered() { t.tab_text_active } else { t.tab_text };
+                let mc = t.btn_text;
                 icons::paint(&painter, Rect::from_center_size(mr.center(), vec2(16.0, 16.0)), Icon::Hamburger, mc);
                 // 1 pt underline spanning label + ≡, 23 pt below the frame top
-                let uy = strip.min.y + 23.0;
-                painter.line_segment([pos2(label_x, uy), pos2(mr.max.x, uy)], Stroke::new(1.0, t.tab_text_active));
                 paint_widget_focus(&painter, &mresp, t);
                 if mresp.clicked() {
                     actions.push(DockAction::PanelMenu(*p, mr.left_bottom()));
@@ -879,7 +885,9 @@ pub fn draw_group_chrome_details(ui: &mut egui::Ui, g: &Group, seqs: &SeqTabs, t
 /// Paint once after the group's contents so child backgrounds cannot hide its focus (#1075).
 pub(crate) fn paint_group_focus(ui: &egui::Ui, group: &Group, focused: PanelKind, tokens: &Tokens) {
     if group.panels.get(group.active).copied() == Some(focused) {
-        ui.painter().rect_stroke(group.rect, 0.0, Stroke::new(1.0, tokens.focus), StrokeKind::Inside);
+        let pts = crate::theme::chamfer_points(group.rect.shrink(0.5), tokens.chamfer);
+        ui.painter().add(egui::Shape::closed_line(pts, Stroke::new(1.5, tokens.focus)));
+        let _ = StrokeKind::Inside;
     }
 }
 

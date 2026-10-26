@@ -153,6 +153,12 @@ fn sync_sequence(app: &mut FilmcraftApp) {
         app.ui.export.file_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
         app.ui.export.for_sequence = Some(seq.0);
     }
+    // another project: its own Finished Videos folder, not the last project's
+    let project = app.session.path.clone().unwrap_or_default();
+    if app.rek.export_for != project {
+        app.rek.export_for = project;
+        app.ui.export.location.clear();
+    }
     if app.ui.export.location.is_empty() {
         app.ui.export.location = filmcraft_engine::export_tools::default_export_dir(&app.session).to_string_lossy().to_string();
     }

@@ -282,7 +282,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 if crate::panels::audio_fx_editor::has_editor(&e.effect) {
                     custom_setup_row(app, bui, body, &lane, clip, idx, &e.effect);
                 }
-                for pd in &def.params {
+                // Channel Volume has a level for each channel the clip plays: one (Mono), Left / Right, or all six of 5.1
+                let channels = clip_channel_count(app, clip);
+                for def_param in &def.params {
+                    let mut local = def_param.clone();
+                    if e.effect == "channel_volume" {
+                        match (channels, local.id) {
+                            (1, "right" | "center" | "lfe" | "left_surround" | "right_surround") | (2, "center" | "lfe" | "left_surround" | "right_surround") => continue,
+                            (1, "left") => local.label = "Mono",
+                            _ => {}
+                        }
+                    }
+                    let pd = &local;
                     param_row(app, bui, body, clip, idx, e, None, pd, mt_now, &mut actions, &lane, &lx, it, &mut keys);
                     if app.ui.expanded_fx.contains(&graph_key(clip, idx, pd.id))
                         && let Some(param) = e.params.get(pd.id)
@@ -368,6 +379,22 @@ pub(crate) fn fit_to_row(ui: &mut egui::Ui) {
 }
 
 /// Premiere's "Custom Setup ▸ Edit…" row: opens the effect's Clip Fx Editor window.
+/// How many channels the audio clip plays, which is how many Channel Volume levels it has: 6 on a 5.1
+/// track, 1 for a mono clip (its one channel plays on both sides), else 2.
+fn clip_channel_count(app: &FilmcraftApp, clip: ClipId) -> usize {
+    let Some(q) = app.session.active_sequence() else { return 2 };
+    let Some((track, it)) = q.audio_tracks.iter().find_map(|t| t.item(clip).map(|it| (t, it))) else { return 2 };
+    if track.channels == filmcraft_project::AudioChannels::Surround51 {
+        return 6;
+    }
+    let file = app.session.project.resolve_media(it.item).and_then(|(_, m, _)| m.info.audio_streams.get(it.audio_stream).map(|a| a.channels as usize));
+    match (it.source_channels.len(), file) {
+        (1, _) => 1,
+        (0, Some(c)) if c < 2 => 1,
+        _ => 2,
+    }
+}
+
 fn custom_setup_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: Rect, lane: &Rect, clip: ClipId, idx: usize, effect: &str) {
     let t = app.tokens;
     let (r, _) = ui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::hover());

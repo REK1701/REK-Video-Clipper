@@ -368,9 +368,15 @@ pub fn range_param(s: &Session, project: &Project, seq: ItemId, v: Option<&Value
     Ok(Some(range))
 }
 
-/// Where exports go when no path is given: next to the saved project, else ~/Movies, else the
+/// Where exports go when no path is given: the Finished Videos folder of a REK project, else next to the saved project, else ~/Movies, else the
 /// home directory, else the temporary directory.
 pub fn default_export_dir(s: &Session) -> PathBuf {
+    // a REK project folder: exports go to its Finished Videos folder
+    if let Some(root) = s.path.as_deref().and_then(|p| rek_clipper::projectfs::root_of(Path::new(p))) {
+        let d = rek_clipper::projectfs::finished_dir(&root);
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
     if let Some(d) = s.path.as_deref().and_then(|p| Path::new(p).parent()).filter(|d| !d.as_os_str().is_empty()) {
         return d.to_path_buf();
     }

@@ -173,6 +173,40 @@ pub fn drag(app: &mut FilmcraftApp, ui: &egui::Ui, seq: &Sequence, layout: &Layo
     d
 }
 
+/// The pointer is over `clip`'s Volume line at `pos`: show where a keyframe would go (a ghost
+/// diamond on the line) and how to add one. `adding`: the Pen tool or Ctrl is down.
+pub fn hover(ui: &egui::Ui, seq: &Sequence, layout: &Layout, clip: ClipId, pos: Pos2, adding: bool) {
+    let Some((r, it)) = find(seq, layout, clip) else { return };
+    let b = body(layout, r, it);
+    let y = y_of(b, level_at(it, t_at(it, b, pos.x)));
+    let p = ui.painter().with_clip_rect(b.intersect(layout.content));
+    let c = pos2(pos.x, y);
+    p.add(egui::Shape::line(line(it, b, b.min.x, b.max.x).into_iter().map(|q| q + vec2(0.0, 0.0)).collect(), Stroke::new(2.0, Color32::from_rgb(0x34, 0xd8, 0xc4))));
+    icons::paint(&p, Rect::from_center_size(c, vec2(11.0, 11.0)), Icon::Keyframe, if adding { Color32::WHITE } else { Color32::from_white_alpha(150) });
+    let db = level_at(it, t_at(it, b, pos.x));
+    let text = format!("Volume {db:+.1} dB\nDrag: change the level\nDouble-click or Ctrl+click: add a keyframe");
+    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::new("tl-volume-hint"), egui::PopupAnchor::Pointer).show(|ui| {
+        ui.add(egui::Label::new(egui::RichText::new(text).size(11.5)).wrap_mode(egui::TextWrapMode::Extend));
+    });
+}
+
+/// A keyframe on the Volume of every selected audio clip under `time` (Clip ▸ Audio Options ▸ Add
+/// Volume Keyframe at Playhead). Returns how many clips got one.
+pub fn add_keyframes_at(app: &mut FilmcraftApp, time: Tick) -> usize {
+    let ids: Vec<ClipId> = match app.session.active_sequence() {
+        Some(q) => {
+            let sel = &app.session.state.selection;
+            q.audio_tracks.iter().filter(|t| !t.locked).flat_map(|t| t.items.iter()).filter(|it| sel.contains(&it.id) && time >= it.start && time < it.end()).map(|it| it.id).collect()
+        }
+        None => Vec::new(),
+    };
+    let n = ids.len();
+    for id in ids {
+        run(app, vec![("effects.addKeyframe", json!({"clip": id.0, "effect": "volume", "param": "level", "time": time.0}))]);
+    }
+    n
+}
+
 /// The Pen tool or a Cmd/Ctrl-click on `clip`'s line at `x`: a keyframe there.
 pub fn add_keyframe(app: &mut FilmcraftApp, seq: &Sequence, layout: &Layout, clip: ClipId, x: f32) {
     let Some((r, it)) = find(seq, layout, clip) else { return };

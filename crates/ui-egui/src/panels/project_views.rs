@@ -15,7 +15,7 @@ use crate::panels::project::{Actions, Hover, Inst, View, commit_rename, font, op
 use crate::theme::Tokens;
 
 const OFFLINE: Color32 = Color32::from_rgb(0xe8, 0x5c, 0x5c);
-const BIN_COLOR: Color32 = Color32::from_rgb(237, 150, 58);
+const BIN_COLOR: Color32 = Color32::from_rgb(0x34, 0xd8, 0xc4);
 /// Width of the label chip lead-in before the Name column.
 const LEAD: f32 = 26.0;
 
@@ -255,6 +255,15 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         let h = app.ui.project_panel.hover.filter(|h| h.item == id.0);
         actions.push(("project.select".into(), sel()));
         actions.push(("clip.setPosterFrame".into(), h.map(|h| json!({"item": id.0, "time": h.time})).unwrap_or(json!({}))));
+        ui.close();
+    }
+    if ui.button(tl!("Fast Scrub Proxy")).on_hover_text(tl!("Make a small copy of this video for smooth scrubbing (export still uses the original)")).clicked() {
+        actions.push(("rek.proxy.make".into(), json!({"items": [id.0]})));
+        ui.close();
+    }
+    if ui.button(tl!("Audio Channels…")).clicked() {
+        actions.push(("project.select".into(), sel()));
+        actions.push(("clip.audioChannels".into(), json!({})));
         ui.close();
     }
     if ui.button(tl!("Interpret Footage…")).clicked() {

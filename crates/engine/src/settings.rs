@@ -64,7 +64,7 @@ impl Default for GeneralPrefs {
     fn default() -> Self {
         Self {
             interface_language: "system".into(),
-            at_startup: "showHome".into(),
+            at_startup: "emptyProject".into(),
             when_opening_project: "showOpenDialog".into(),
             bins_double_click: "openInPlace".into(),
             bins_cmd_double_click: "openNewTab".into(),
@@ -178,7 +178,7 @@ impl AppearancePrefs {
     }
 }
 
-pub const DEFAULT_HIGHLIGHT: &str = "#2f6bdf";
+pub const DEFAULT_HIGHLIGHT: &str = "#5b5fe0";
 
 /// Settings ▸ Audio Hardware (the cpal output on desktop).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

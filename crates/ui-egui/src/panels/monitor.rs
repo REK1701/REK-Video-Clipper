@@ -32,7 +32,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     let separate_source_drag = which == Which::Source && stacked_controls && rect.width() < 310.0;
     let source_drag_h = if separate_source_drag { 26.0 } else { 0.0 };
     let controls_h = 28.0 + 24.0 + 15.0 + 36.0 + if stacked_controls { 26.0 } else { 0.0 } + source_drag_h;
-    let video_area = Rect::from_min_max(rect.min + vec2(4.0, 4.0), pos2(rect.max.x - 4.0, rect.max.y - controls_h));
+    let video_area = Rect::from_min_max(rect.min + vec2(14.0, 14.0), pos2(rect.max.x - 14.0, rect.max.y - controls_h));
     // the Source monitor's time ruler starts at `origin` (a subclip restricted to its range)
     let mut origin = Tick::ZERO;
     let (target, frame_size, rate, time, duration, drop_frame, mark_in, mark_out, name) = match which {
@@ -238,8 +238,21 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 clock.meter.refresh(frame, exact);
             }
         }
+        if which == Which::Program {
+            app.program_pic = shown.map(|t| (t, frame_size));
+        }
         if let Some(tex) = shown {
             ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        // REK media frame: one continuous rounded border (teal when this monitor has focus) and a
+        // small indigo accent cap on its top edge.
+        if !compare {
+            let is_focus = (which == Which::Program && app.ui.focused == crate::dock::PanelKind::Program) || (which == Which::Source && app.ui.focused == crate::dock::PanelKind::Source);
+            let border = if is_focus { t.go_fill } else { t.track_target };
+            let frame = pic.expand(6.0);
+            ui.painter().rect_stroke(frame, 16.0, Stroke::new(3.0, border), egui::StrokeKind::Outside);
+            let cap = Rect::from_min_size(pos2(frame.min.x + 28.0, frame.min.y - 6.0), vec2(72.0, 6.0));
+            ui.painter().rect_filled(cap, 3.0, t.btn_fill);
         }
         if let Some(ra) = ref_area {
             // the reference frame (CPU path)
@@ -263,6 +276,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
             let c = pic.center();
             ui.painter().line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], Stroke::new(1.0, Color32::from_white_alpha(120)));
             ui.painter().line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], Stroke::new(1.0, Color32::from_white_alpha(120)));
+        }
+        // embedded subtitles / closed captions at the playhead (CC button)
+        if !compare {
+            crate::panels::rek_cc::overlay(app, ui, pic, which);
         }
         if display != DisplayMode::Composite && !compare {
             let label = match display {
@@ -301,13 +318,21 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         if app.ui.eyedropper.is_some() {
             eyedropper(app, ui, &pic_resp, pic, target, rate, time);
         } else {
-            crate::panels::graphics::monitor_overlay(app, ui, pic, frame_size);
+            // (the Title Designer shows its own copy of this overlay; two at once would fight over the same widgets)
+            if !app.rek.titler.open {
+                crate::panels::graphics::monitor_overlay(app, ui, pic, frame_size);
+            }
             crate::panels::masks::monitor_overlay(app, ui, pic, frame_size);
             crate::panels::transform_handles::monitor_overlay(app, ui, pic, frame_size);
         }
     }
     if show_picture {
         monitor_view::guides(app, ui, which, video_area, pic, frame_size);
+    }
+    // CC: embedded subtitles / closed captions on or off, in the picture's top right corner; added after the
+    // overlays so nothing drawn over the picture takes its clicks
+    if show_picture && !compare {
+        crate::panels::rek_cc::button(app, ui, Rect::from_min_size(pos2(pic.max.x - 46.0, pic.min.y + 8.0), vec2(38.0, 22.0)), which, prefix);
     }
     ui.set_clip_rect(saved_clip);
     if let Some((top, left)) = ruler_rects {
@@ -908,9 +933,9 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect, which: Which)
             (Icon::MarkIn, "src.markIn", tl!("Mark In (I)")),
             (Icon::MarkOut, "src.markOut", tl!("Mark Out (O)")),
             (Icon::GoToIn, "src.goIn", tl!("Go to In (Shift+I)")),
-            (Icon::StepBack, "src.stepBack", tl!("Step Back 1 Frame (Left)")),
+            (Icon::FrameBack, "src.stepBack", tl!("Step Back 1 Frame (Left)")),
             (if app.source_playback.clock.playing { Icon::Pause } else { Icon::Play }, "source.playback.toggle", tl!("Play-Stop Toggle (Space)")),
-            (Icon::StepFwd, "src.stepFwd", tl!("Step Forward 1 Frame (Right)")),
+            (Icon::FrameFwd, "src.stepFwd", tl!("Step Forward 1 Frame (Right)")),
             (Icon::GoToOut, "src.goOut", tl!("Go to Out (Shift+O)")),
             (Icon::Insert, "source.insert", tl!("Insert (,)")),
             (Icon::Overwrite, "source.overwrite", tl!("Overwrite (.)")),
@@ -923,9 +948,12 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect, which: Which)
             (Icon::MarkIn, "markers.markIn", tl!("Mark In (I)")),
             (Icon::MarkOut, "markers.markOut", tl!("Mark Out (O)")),
             (Icon::GoToIn, "markers.goToIn", tl!("Go to In (Shift+I)")),
-            (Icon::StepBack, "playhead.stepBack", tl!("Step Back 1 Frame (Left)")),
+            // |< and >| go to the previous / next edit point of the targeted tracks (the green A1 / V1 buttons)
+            (Icon::StepBack, "playhead.prevEdit", tl!("Go to Previous Edit Point (Up)")),
+            (Icon::FrameBack, "playhead.stepBack", tl!("Step Back 1 Frame (Left)")),
             (if app.playback.playing { Icon::Pause } else { Icon::Play }, "playback.toggle", tl!("Play-Stop Toggle (Space)")),
-            (Icon::StepFwd, "playhead.stepForward", tl!("Step Forward 1 Frame (Right)")),
+            (Icon::FrameFwd, "playhead.stepForward", tl!("Step Forward 1 Frame (Right)")),
+            (Icon::StepFwd, "playhead.nextEdit", tl!("Go to Next Edit Point (Down)")),
             (Icon::GoToOut, "markers.goToOut", tl!("Go to Out (Shift+O)")),
             (Icon::Lift, "sequence.lift", tl!("Lift (;)")),
             (Icon::Extract, "sequence.extract", tl!("Extract (')")),

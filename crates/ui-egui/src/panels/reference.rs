@@ -116,10 +116,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         elems.push((id.to_string(), r, label.to_string()));
         resp.on_hover_text(label).clicked()
     };
-    if button(ui, "reference.stepBack", tl!("Step Back 1 Frame"), Some(Icon::StepBack), false, &mut elems) {
+    if button(ui, "reference.stepBack", tl!("Step Back 1 Frame"), Some(Icon::FrameBack), false, &mut elems) {
         step = -1;
     }
-    if button(ui, "reference.stepForward", tl!("Step Forward 1 Frame"), Some(Icon::StepFwd), false, &mut elems) {
+    if button(ui, "reference.stepForward", tl!("Step Forward 1 Frame"), Some(Icon::FrameFwd), false, &mut elems) {
         step = 1;
     }
     let matched = button(ui, "reference.matchPlayhead", tl!("Match Playhead"), None, false, &mut elems);

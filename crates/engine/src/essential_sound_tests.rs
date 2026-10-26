@@ -300,6 +300,33 @@ fn auto_match_measures_a_mono_clip_as_one_channel() {
     assert!((picked - want).abs() <= 0.1, "mono pick {picked} LUFS, the file reads {want} LUFS");
 }
 
+/// Modify ▸ Audio Channels on a clip already on the timeline: a stereo clip made 5.1 moves to a 5.1
+/// track and plays the picked channels; turning it back to mono lands on a track that takes mono.
+#[test]
+fn timeline_clip_can_be_reinterpreted_to_another_format() {
+    use filmcraft_project::AudioChannels;
+    let sig = tone(2.0, 220.0, 0.3);
+    let (mut s, c) = session_with(&[(sig, 0.0)]);
+    let clip = c[0];
+    let tracks_of = |s: &Session, clip: ClipId| {
+        let q = s.active_sequence().unwrap();
+        q.audio_tracks.iter().find(|t| t.items.iter().any(|i| i.id == clip)).map(|t| t.channels)
+    };
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let before = tracks_of(&s, clip).unwrap();
+    assert!(AudioChannels::Surround51 != before);
+    let silent = filmcraft_project::SILENT_CHANNEL;
+    s.execute("clip.audioChannels", json!({"timeline": true, "clipIds": [clip.0], "format": "5.1", "clips": [[0, 1, 0, silent, silent, silent]]})).unwrap();
+    assert_eq!(tracks_of(&s, clip), Some(AudioChannels::Surround51), "the clip moved to a 5.1 track");
+    assert_eq!(item(&s, clip).source_channels, vec![0, 1, 0, silent, silent, silent]);
+    // a pick beyond the file's channels is refused
+    assert!(s.execute("clip.audioChannels", json!({"timeline": true, "clipIds": [clip.0], "format": "mono", "clips": [[5]]})).is_err());
+    s.execute("clip.audioChannels", json!({"timeline": true, "clipIds": [clip.0], "format": "mono", "clips": [[1]]})).unwrap();
+    let now = tracks_of(&s, clip).unwrap();
+    assert!(matches!(now, AudioChannels::Mono | AudioChannels::Stereo | AudioChannels::Adaptive), "{now:?}");
+    assert_eq!(item(&s, clip).source_channels, vec![1]);
+}
+
 #[test]
 fn ducking_generates_volume_keyframes_under_dialogue() {
     // dialogue in [2, 4] and [6, 7.5] s; music for 10 s

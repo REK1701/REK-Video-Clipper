@@ -322,6 +322,11 @@ fn build_effects() -> Vec<EffectDef> {
                 b("bypass", "Bypass", false),
                 fs("left", "Left", 0.0, (-287.5, 6.0), (-60.0, 6.0), "dB", 1),
                 fs("right", "Right", 0.0, (-287.5, 6.0), (-60.0, 6.0), "dB", 1),
+                // the rest of a 5.1 clip's channels (shown for clips on 5.1 tracks)
+                fs("center", "Center", 0.0, (-287.5, 6.0), (-60.0, 6.0), "dB", 1),
+                fs("lfe", "LFE", 0.0, (-287.5, 6.0), (-60.0, 6.0), "dB", 1),
+                fs("left_surround", "Left Surround", 0.0, (-287.5, 6.0), (-60.0, 6.0), "dB", 1),
+                fs("right_surround", "Right Surround", 0.0, (-287.5, 6.0), (-60.0, 6.0), "dB", 1),
             ],
             intrinsic: true,
             accelerated: false,

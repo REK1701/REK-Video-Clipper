@@ -16,7 +16,7 @@ use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
-const TABS: [&str; 3] = ["Transcript", "Captions", "Graphics"];
+const TABS: [&str; 5] = ["Clip Transcript", "AI Finder", "Transcript", "Captions", "Graphics"];
 
 /// The width a tab label needs: 7 px per character, which the strip was laid out with for Latin
 /// text, or the label as drawn if that is wider (Japanese glyphs are about twice as wide, and a
@@ -32,32 +32,33 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     ui.painter().rect_filled(rect, 0.0, t.panel_bg);
     // tabs
     let mut x = rect.min.x + 12.0;
+    let mut row = 0.0f32;
     for tab in TABS {
         let shown = crate::i18n::t(tab);
         let text_w = tab_text_width(ui.painter(), shown);
-        let w = text_w + 16.0;
-        let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0), vec2(w, 24.0));
+        let w = text_w + 24.0;
+        // tabs that do not fit wrap onto a second row
+        if x + w > rect.max.x - 8.0 && x > rect.min.x + 12.0 {
+            x = rect.min.x + 12.0;
+            row += 28.0;
+        }
+        let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0 + row), vec2(w, 24.0));
         let resp = ui.interact(r, egui::Id::new(("text-tab", tab)), Sense::click());
         let active = app.ui.text_tab == tab;
-        ui.painter().text(
-            pos2(r.min.x, r.center().y),
-            Align2::LEFT_CENTER,
-            shown,
-            if active { Tokens::semibold(12.5) } else { Tokens::ui(12.5) },
-            if active { t.text } else { t.text_dim },
-        );
-        if active {
-            ui.painter().line_segment([pos2(r.min.x, r.max.y), pos2(r.min.x + text_w, r.max.y)], Stroke::new(2.0, t.text));
-        }
+        let fill = if active { t.go_fill } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill };
+        ui.painter().rect_filled(r, 12.0, fill);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, Tokens::semibold(12.5), t.btn_text);
         app.auto.add(&format!("text.tab.{tab}"), r, tab);
         if resp.clicked() {
             app.ui.text_tab = tab.to_string();
         }
         x += w + 6.0;
     }
-    let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 34.0), rect.max);
+    let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 34.0 + row), rect.max);
     match app.ui.text_tab.as_str() {
         "Captions" => captions(app, ui, body),
+        "Clip Transcript" => crate::panels::rek_transcript::show(app, ui, body),
+        "AI Finder" => crate::panels::rek_ai::show(app, ui, body),
         "Transcript" => transcript(app, ui, body),
         _ => graphics(app, ui, body),
     }

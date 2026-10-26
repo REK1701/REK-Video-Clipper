@@ -237,6 +237,12 @@ fn mix_item(
     let chv = item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
     let pan = item.effect("panner").filter(|e| e.enabled);
     let off = (a0 - start) as usize;
+    let src_channels = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.audio_streams.get(item.audio_stream).map(|a| a.channels as usize));
+    let mono = match item.source_channels.as_slice() {
+        [_] => true,
+        [] => src_channels.is_some_and(|c| c < 2),
+        _ => false,
+    };
     // Gains change on an absolute 64-sample grid, so the output does not depend on how callers cut
     // the timeline into requests.
     let mut blk = 0usize;
@@ -250,6 +256,12 @@ fn mix_item(
             None => 1.0,
         };
         let (cl, cr) = chv.map(|e| (db_to_gain(e.f64_at("left", mt)), db_to_gain(e.f64_at("right", mt)))).unwrap_or((1.0, 1.0));
+        // a mono clip has one level ("Mono"): it is the same on both sides
+        let cr = if mono { cl } else { cr };
+        // a 5.1 clip's other four channels (the Channel Volume effect has a level for each)
+        let (cc, clfe, cls, crs) = chv
+            .map(|e| (db_to_gain(e.f64_at("center", mt)), db_to_gain(e.f64_at("lfe", mt)), db_to_gain(e.f64_at("left_surround", mt)), db_to_gain(e.f64_at("right_surround", mt))))
+            .unwrap_or((1.0, 1.0, 1.0, 1.0));
         let balance = |auto: f64| live.pan.map(|o| o.at(t_tl, auto)).unwrap_or(auto);
         let (pl, pr) = match pan {
             Some(e) => pan_gains((balance(e.f64_at("balance", mt)) / 100.0) as f32),
@@ -269,6 +281,10 @@ fn mix_item(
                 let gc = g * match c {
                     chans::L => cl,
                     chans::R => cr,
+                    chans::C => cc,
+                    chans::LFE => clfe,
+                    chans::LS => cls,
+                    chans::RS => crs,
                     _ => 1.0,
                 };
                 for i in blk..end {
@@ -419,7 +435,8 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
         // a 5.1 source (or a six-channel pick) folds down with ITU-R BS.775, as the Mix and the
         // Source Monitor do: picking its first two channels would drop C (dialogue) and surrounds
         if let Some(six) = source_51_fold(item, buf.channel_count()) {
-            let picked: Vec<&[f32]> = six.iter().filter_map(|&c| buf.channels.get(c).map(Vec::as_slice)).collect();
+            let silent = vec![0.0f32; buf.channels.first().map_or(0, Vec::len)];
+            let picked: Vec<&[f32]> = six.iter().map(|&c| buf.channels.get(c).map_or(silent.as_slice(), Vec::as_slice)).collect();
             let conv = chans::convert(&picked, Layout::Surround51, Layout::Stereo, Mixdown::FrontRear);
             for (dst, ch) in out.iter_mut().zip(&conv) {
                 let m = n.min(ch.len());
@@ -436,7 +453,8 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
         return out;
     }
     // 5.1 track: pick or upmix the source channels
-    let picked: Vec<&[f32]> = source_51(item, buf.channel_count()).iter().map(|&c| buf.channels[c].as_slice()).collect();
+    let silent = vec![0.0f32; buf.channels.first().map_or(0, Vec::len)];
+    let picked: Vec<&[f32]> = source_51(item, buf.channel_count()).iter().map(|&c| buf.channels.get(c).map_or(silent.as_slice(), Vec::as_slice)).collect();
     let layout = Layout::from_channels(picked.len());
     let conv =
         if picked.len() == 6 { picked.iter().map(|c| c.to_vec()).collect() } else { chans::convert(&picked, layout, Layout::Surround51, Mixdown::FrontRear) };
@@ -451,7 +469,8 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
 /// else the source's first six; a mono pick or source gives one channel (upmixed to C), a stereo
 /// pick or 2–5 channel source gives two (upmixed to L/R).
 pub fn source_51(item: &TrackItem, available: usize) -> Vec<usize> {
-    let ok = |c: u16| if (c as usize) < available { c as usize } else { 0 };
+    // a channel set to no source (`SILENT_CHANNEL`) is `usize::MAX`: it plays nothing
+    let ok = |c: u16| if c == filmcraft_project::SILENT_CHANNEL { usize::MAX } else if (c as usize) < available { c as usize } else { 0 };
     match item.source_channels.len() {
         0 => match available {
             0 | 1 => vec![0],

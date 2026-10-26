@@ -287,6 +287,8 @@ pub struct FilmcraftApp {
     pub session: Session,
     pub ui: UiState,
     pub tokens: Tokens,
+    /// REK dialogs: New REK Project and the YouTube downloader.
+    pub rek: panels::rek::RekUi,
     pub frames: Arc<FrameServer>,
     pub playback: Playback,
     pub source_playback: source_playback::SourcePlayback,
@@ -341,6 +343,8 @@ pub struct FilmcraftApp {
     pub(crate) monitor_asked: HashMap<String, std::collections::VecDeque<FrameKey>>,
     /// The frame whose picture the Program monitor drew last: the frame due, or its stand-in.
     pub(crate) program_shown: Option<FrameKey>,
+    /// The texture and frame size of the Program monitor's picture (the title designer shows it).
+    pub(crate) program_pic: Option<(egui::TextureId, (u32, u32))>,
     /// Consecutive frames the timeline zoom / scroll has been at rest. `ui.elements` answers from
     /// the frame before the last one, so its timeline rects are final from 2 on.
     pub(crate) timeline_still: u32,
@@ -556,6 +560,7 @@ impl FilmcraftApp {
             session,
             ui: UiState { language, ..UiState::default() },
             tokens: Tokens::for_kind(ThemeKind::Dark),
+            rek: Default::default(),
             frames,
             playback: Playback { speed: 1.0, ..Default::default() },
             source_playback: Default::default(),
@@ -586,6 +591,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            program_pic: None,
             timeline_still: 0,
             input_waiters: Vec::new(),
             next_token: 1,

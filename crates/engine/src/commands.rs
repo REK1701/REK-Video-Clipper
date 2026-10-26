@@ -816,9 +816,11 @@ pub(crate) fn audio_placement_specs(clips: &[Vec<u16>], streams: usize) -> Vec<A
 }
 
 /// Make sure the sequence has audio tracks for `count` clips starting at track index `first`,
-/// adding tracks at the bottom when it has fewer. A new track is a copy of the destination track
-/// (channel format, volume, pan, inserts) without its clips, transitions, lock / mute / solo
-/// state or mixer routing. Returns the ids of all the sequence's audio tracks, in order.
+/// adding tracks at the bottom when it has fewer (each a copy of the destination track without its
+/// clips, transitions, lock / mute / solo state or mixer routing). Returns the ids of all the
+/// sequence's audio tracks, in order. (Placement now uses [`conform_audio_track`]; this is the
+/// plain "grow to N tracks" building block the tests still pin.)
+#[cfg(test)]
 pub(crate) fn ensure_audio_tracks(p: &mut Project, seq_id: ItemId, first: usize, count: usize, label: &str) -> Result<Vec<TrackId>> {
     let (have, template) = {
         let q = p.sequence(seq_id).ok_or(EngineError::NoSequence)?;
@@ -846,6 +848,63 @@ pub(crate) fn ensure_audio_tracks(p: &mut Project, seq_id: ItemId, first: usize,
     }
     Ok(p.sequence(seq_id).map(|q| q.audio_tracks.iter().map(|t| t.id).collect()).unwrap_or_default())
 }
+
+/// The audio track a clip of format `wanted` goes on: the preferred track (the patched destination,
+/// or the one at `preferred_idx`) when it takes that format - overwriting what is there, as before -
+/// else the first unlocked track of a fitting type that is free over the clip, else a new track of
+/// the clip's type at the bottom. `used` are the tracks the clip's other parts already took.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn conform_audio_track(
+    p: &mut Project,
+    seq_id: ItemId,
+    preferred: Option<TrackId>,
+    preferred_idx: usize,
+    wanted: filmcraft_project::AudioChannels,
+    start: Tick,
+    dur: Tick,
+    insert: bool,
+    used: &[TrackId],
+    label: &str,
+) -> Result<TrackId> {
+    let end = start + dur;
+    let q = p.sequence(seq_id).ok_or(EngineError::NoSequence)?;
+    let takes = |t: &Track| !t.locked && !used.contains(&t.id) && wanted.fits_track(t.channels);
+    let pref = preferred.and_then(|id| q.audio_tracks.iter().find(|t| t.id == id)).or_else(|| q.audio_tracks.get(preferred_idx));
+    // a locked destination blocks the edit, as it does for any clip
+    if preferred.is_some() && let Some(t) = pref.filter(|t| t.locked) {
+        return Err(bad(label, format!("{} is locked", t.name)));
+    }
+    if let Some(t) = pref.filter(|t| takes(t)) {
+        return Ok(t.id);
+    }
+    let free = |t: &Track| takes(t) && (insert || !t.items.iter().any(|i| i.start < end && i.end() > start));
+    if let Some(t) = q.audio_tracks.iter().find(|t| free(t)) {
+        return Ok(t.id);
+    }
+    if q.audio_tracks.len() >= crate::sequence_tools::MAX_TRACKS {
+        return Err(bad(label, format!("a sequence has at most {} audio tracks", crate::sequence_tools::MAX_TRACKS)));
+    }
+    let template = pref.or(q.audio_tracks.last()).cloned();
+    let id = TrackId(p.alloc_id());
+    let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+    let n = q.audio_tracks.len() + 1;
+    let mut t = template.unwrap_or_else(|| Track::new(id, TrackKind::Audio, String::new()));
+    t.id = id;
+    t.name = format!("Audio {n}");
+    t.items.clear();
+    t.transitions.clear();
+    t.locked = false;
+    t.muted = false;
+    t.solo = false;
+    // a new track copies the destination's type when that takes the clip, else it is of the clip's type
+    if !wanted.fits_track(t.channels) {
+        t.channels = wanted;
+    }
+    t.effects.clear();
+    q.audio_tracks.push(t);
+    Ok(id)
+}
+
 
 /// `timeline.place` for one item (`item`).
 fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1032,17 +1091,26 @@ pub(crate) fn place_item(
             let streams = p.resolve_media(item).map_or(1, |(_, m, _)| m.info.audio_streams.len());
             let specs = audio_placement_specs(&clips, streams);
             let first = p.sequence(seq_id).and_then(|q| q.audio_tracks.iter().position(|t| t.id == adest)).unwrap_or(0);
-            // too few audio tracks below the destination: grow the sequence from the destination track
-            let tracks = ensure_audio_tracks(p, seq_id, first, specs.len(), label)?;
+            // What the clip is (Modify ▸ Audio Channels, else what the file is): as in Premiere it
+            // only goes on a track of a type that takes it - a 5.1 clip never lands on a stereo
+            // track - so a track of the right type is found or made.
+            let clip_format = p
+                .resolve_media(item)
+                .map(|(_, m, _)| {
+                    let n = m.info.audio().map_or(2, |a| a.channels) as u16;
+                    m.interpret.audio_channels.as_ref().map_or_else(|| filmcraft_project::AudioChannelMap::file_default(n).format, |a| a.format)
+                })
+                .unwrap_or_default();
             a.link = if link.is_none() && specs.len() > 1 { Some(p.alloc_id()) } else { link };
-            for spec in specs {
-                let tid = match spec.track_offset {
-                    0 => &adest,
-                    off => match first.checked_add(off).and_then(|i| tracks.get(i)) {
-                        Some(t) => t,
-                        None => continue,
-                    },
-                };
+            let mut used: Vec<TrackId> = Vec::new();
+            let mut tracks_for: Vec<TrackId> = Vec::new();
+            for (k, spec) in specs.iter().enumerate() {
+                let wanted = if spec.audio_stream > 0 { filmcraft_project::AudioChannels::Stereo } else { clip_format };
+                let tid = conform_audio_track(p, seq_id, (k == 0).then_some(adest), first.saturating_add(k), wanted, aat, a.duration, insert, &used, label)?;
+                used.push(tid);
+                tracks_for.push(tid);
+            }
+            for (spec, tid) in specs.into_iter().zip(tracks_for) {
                 let mut b = a.clone();
                 b.audio_stream = spec.audio_stream;
                 if spec.track_offset > 0 {
@@ -1054,7 +1122,7 @@ pub(crate) fn place_item(
                 if let Some(chans) = spec.source_channels {
                     b.source_channels = chans;
                 }
-                placements.push((*tid, b));
+                placements.push((tid, b));
             }
         }
         let snapshot = std::sync::Arc::new(p.clone());
@@ -3513,6 +3581,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::graphic_templates::commands());
     v.extend(crate::shortcuts::commands());
     v.extend(crate::relink::commands());
+    v.extend(crate::rek::commands());
     v.extend(crate::proxies::commands());
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());

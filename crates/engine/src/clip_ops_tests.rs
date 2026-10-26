@@ -1082,3 +1082,36 @@ fn toggle_animation_creates_a_parameter_missing_from_an_older_instance() {
     let rot = it.effect("motion").unwrap().param("rotation").unwrap();
     assert!(rot.is_animated(), "the stopwatch is on");
 }
+
+/// Modify ▸ Audio Channels is real: a stereo file made 5.1 has six channels (L and R play, the
+/// rest are silent until they get a source), and editing it in puts it on a 5.1 track - a stereo
+/// track is never given a 5.1 clip - while a stereo clip still goes on the stereo track it was aimed at.
+#[test]
+fn a_stereo_file_made_5_1_goes_on_a_5_1_track() {
+    let mut s = demo();
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    let silent = filmcraft_project::SILENT_CHANNEL;
+    s.execute("project.select", json!({"items": [ocean.0]})).unwrap();
+    // a stereo clip on the stereo track A1 stays there
+    let r = s.execute("timeline.place", json!({"item": ocean.0, "track": "V3", "audioTrack": "A1", "seconds": 60.0})).unwrap();
+    let on_a1 = r["clips"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).any(|id| s.active_sequence().unwrap().audio_tracks[0].items.iter().any(|i| i.id.0 == id));
+    assert!(on_a1, "stereo on stereo");
+    let r = s.execute("clip.audioChannels", json!({"format": "5.1"})).unwrap();
+    assert_eq!(r["items"][0]["clips"], json!([[0, 1, silent, silent, silent, silent]]));
+    // custom: the file's left also feeds the centre
+    s.execute("clip.audioChannels", json!({"format": "5.1", "clips": [[0, 1, 0, silent, silent, silent]]})).unwrap();
+    let before = s.active_sequence().unwrap().audio_tracks.len();
+    let r = s.execute("timeline.place", json!({"item": ocean.0, "track": "V3", "audioTrack": "A1", "seconds": 90.0})).unwrap();
+    let ids: Vec<u64> = r["clips"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+    let q = s.active_sequence().unwrap();
+    let (track, item) = q.audio_tracks.iter().find_map(|t| t.items.iter().find(|i| ids.contains(&i.id.0)).map(|i| (t, i))).expect("the audio clip is on a track");
+    assert_eq!(track.channels, AudioChannels::Surround51, "a 5.1 clip needs a 5.1 track");
+    assert_eq!(item.source_channels, vec![0, 1, 0, silent, silent, silent]);
+    assert!(q.audio_tracks.len() > before, "a 5.1 track was added");
+    // a second 5.1 clip reuses that track when it is free
+    let again = s.execute("timeline.place", json!({"item": ocean.0, "track": "V3", "audioTrack": "A1", "seconds": 200.0})).unwrap();
+    let ids2: Vec<u64> = again["clips"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.audio_tracks.len(), before + 1, "the 5.1 track is reused");
+    assert!(q.audio_tracks[before].items.iter().any(|i| ids2.contains(&i.id.0)));
+}

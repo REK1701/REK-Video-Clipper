@@ -1,0 +1,408 @@
+//! "AI Finder" tab of the Text panel: describe the part of the video you want, and the local model
+//! (llama-server running a GGUF from the shared REK LLM folder) reads the clip's transcript and
+//! answers with matching sections. A section can be highlighted in the Clip Transcript tab or sent
+//! to the timeline. The prompt box has no length limit and scrolls; Ctrl+Enter sends.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use egui::{Color32, Margin, RichText, Stroke, vec2};
+use filmcraft_project::ItemId;
+use rek_clipper::llm::{self, LlmServer, Match, ModelFile};
+use rek_clipper::{paths, transcript as rt};
+use serde_json::json;
+
+use crate::FilmcraftApp;
+use crate::panels::rek::{Kind, pill};
+
+const CTX: u32 = 16_384;
+const CHUNK_CHARS: usize = 26_000;
+
+enum Msg {
+    Progress(String),
+    Server(Box<LlmServer>),
+    Done(Result<Option<(String, Vec<Match>)>, String>),
+}
+
+struct Job {
+    rx: Receiver<Msg>,
+    cancel: Arc<AtomicBool>,
+    message: String,
+}
+
+struct Chat {
+    from_user: bool,
+    text: String,
+    /// The media item the matches (word indices) refer to.
+    item: Option<ItemId>,
+    matches: Vec<Match>,
+}
+
+/// State of the tab (lives in `RekUi::ai`).
+#[derive(Default)]
+pub struct AiUi {
+    pub prompt: String,
+    chat: Vec<Chat>,
+    models: Vec<ModelFile>,
+    pub model: String,
+    last_scan: Option<std::time::Instant>,
+    server: Option<LlmServer>,
+    job: Option<Job>,
+    /// Scroll the chat to the newest message on the next frame.
+    stick: bool,
+}
+
+/// Where model files are looked for: the shared REK folder (`%APPDATA%\REK App Shared\LLM's`),
+/// then an `LLM` folder beside the program or in the project's `Installer` folder (dev builds).
+pub fn model_folders() -> Vec<std::path::PathBuf> {
+    let mut v = vec![paths::shared_llm_dir()];
+    for rel in ["LLM", "Installer/LLM", "Installer/payload/LLM"] {
+        if let Some(d) = paths::find_beside_exe(rel).filter(|d| d.is_dir()) {
+            v.push(d);
+        }
+    }
+    v
+}
+
+fn scan_models(ai: &mut AiUi) {
+    let mut models: Vec<ModelFile> = Vec::new();
+    for dir in model_folders() {
+        for m in llm::list_models(&dir) {
+            if !models.iter().any(|x| x.name == m.name) {
+                models.push(m);
+            }
+        }
+    }
+    ai.models = models;
+    if !ai.models.iter().any(|m| m.name == ai.model) {
+        ai.model = llm::default_model(&ai.models).map(|m| m.name.clone()).unwrap_or_default();
+    }
+    ai.last_scan = Some(std::time::Instant::now());
+}
+
+/// Called every frame: collect the worker's messages.
+pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let ai = &mut app.rek.ai;
+    let Some(job) = ai.job.as_mut() else { return };
+    let mut finished: Option<Result<Option<(String, Vec<Match>)>, String>> = None;
+    let mut server = None;
+    loop {
+        match job.rx.try_recv() {
+            Ok(Msg::Progress(m)) => job.message = m,
+            Ok(Msg::Server(s)) => server = Some(*s),
+            Ok(Msg::Done(r)) => finished = Some(r),
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                finished.get_or_insert(Err("The AI worker stopped unexpectedly.".into()));
+                break;
+            }
+        }
+    }
+    if let Some(s) = server {
+        ai.server = Some(s);
+    }
+    match finished {
+        Some(r) => {
+            let item = app.session.state.source_item.and_then(|i| app.session.project.resolve_media(i).map(|m| m.0));
+            let ai = &mut app.rek.ai;
+            ai.job = None;
+            ai.stick = true;
+            match r {
+                Ok(Some((text, matches))) => ai.chat.push(Chat { from_user: false, text, item, matches }),
+                Ok(None) => {}
+                Err(e) if e == "cancelled" => ai.chat.push(Chat { from_user: false, text: "Stopped.".into(), item: None, matches: vec![] }),
+                Err(e) => {
+                    log::error!("AI Finder: {e}");
+                    ai.chat.push(Chat { from_user: false, text: e, item: None, matches: vec![] })
+                }
+            }
+        }
+        None => ctx.request_repaint_after(std::time::Duration::from_millis(150)),
+    }
+}
+
+/// The source clip's transcript in the Clip Transcript's own word order.
+fn source_transcript(app: &FilmcraftApp) -> Option<(ItemId, rt::Transcript)> {
+    let item = app.session.state.source_item?;
+    let (root, _, _) = app.session.project.resolve_media(item)?;
+    let tr = app.session.project.transcripts.get(&root)?;
+    let words: Vec<rt::Word> = tr.words.iter().map(|w| rt::Word { t: w.text.clone(), s: w.start.seconds(), e: w.end.seconds().max(w.start.seconds()) }).collect();
+    (!words.is_empty()).then(|| (root, rt::Transcript::from_cleaned(&tr.language, &tr.source, words)))
+}
+
+/// Start the worker: load the model if it is not running, then (when `ask` is given) search.
+fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
+    let ai = &mut app.rek.ai;
+    let Some(model) = ai.models.iter().find(|m| m.name == ai.model).cloned() else {
+        ai.chat.push(Chat { from_user: false, text: format!("No AI model was found. Put a .gguf model file in:\n{}", paths::shared_llm_dir().display()), item: None, matches: vec![] });
+        return;
+    };
+    // a different model is loaded: drop it first
+    if ai.server.as_ref().is_some_and(|s| s.model != model.path) {
+        ai.server = None;
+    }
+    let running = ai.server.as_ref().map(|s| (s.port, s.key.clone()));
+    let (tx, rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c2 = cancel.clone();
+    ai.job = Some(Job { rx, cancel, message: if running.is_some() { "Thinking...".into() } else { "Loading the AI model...".into() } });
+    std::thread::spawn(move || {
+        let tx2 = tx.clone();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<Option<(String, Vec<Match>)>, String> {
+            let (port, key) = match running {
+                Some(pk) => pk,
+                None => {
+                    let exe = paths::llama_server().ok_or("The built-in AI engine (llama-server) is missing from this installation.")?;
+                    if let Some(d) = exe.parent() {
+                        llm::sweep_orphans(d);
+                    }
+                    let srv = LlmServer::start(&exe, Path::new(&model.path), CTX, &c2, |m| {
+                        let _ = tx.send(Msg::Progress(m.to_string()));
+                    })?;
+                    let pk = (srv.port, srv.key.clone());
+                    let _ = tx.send(Msg::Server(Box::new(srv)));
+                    pk
+                }
+            };
+            let Some((request, t)) = ask else { return Ok(None) };
+            let found = llm::find_sections(port, &key, &t, &request, CHUNK_CHARS, &c2, &mut |_, m| {
+                let _ = tx.send(Msg::Progress(m.to_string()));
+            })?;
+            Ok(Some(found))
+        }));
+        let _ = tx2.send(Msg::Done(r.unwrap_or_else(|_| Err("The AI worker crashed.".into()))));
+    });
+}
+
+fn send(app: &mut FilmcraftApp) {
+    let request = app.rek.ai.prompt.trim().to_string();
+    if request.is_empty() || app.rek.ai.job.is_some() {
+        return;
+    }
+    let Some((_, t)) = source_transcript(app) else {
+        app.rek.ai.chat.push(Chat { from_user: false, text: "Open a video with a transcript in the Source monitor first.".into(), item: None, matches: vec![] });
+        return;
+    };
+    let ai = &mut app.rek.ai;
+    ai.chat.push(Chat { from_user: true, text: request.clone(), item: None, matches: vec![] });
+    ai.prompt.clear();
+    ai.stick = true;
+    start_job(app, Some((request, t)));
+}
+
+fn m_stamp(s: f64) -> String {
+    crate::panels::rek_transcript::stamp(filmcraft_time::Tick::from_seconds_f64(s))
+}
+
+/// What a match card asks for.
+enum Act {
+    Highlight(ItemId, Match),
+    Add(ItemId, Match),
+}
+
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
+    let t = app.tokens;
+    // look again every few seconds: a model copied in while the app runs shows up
+    if app.rek.ai.last_scan.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
+        scan_models(&mut app.rek.ai);
+    }
+    let busy = app.rek.ai.job.is_some();
+    let loaded = app.rek.ai.server.is_some();
+    let pad = 10.0;
+    let inner = rect.shrink2(vec2(pad, 2.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+    let ui = &mut child;
+    let mut act: Option<Act> = None;
+    let mut do_send = false;
+    let mut do_load = false;
+    let mut do_stop = false;
+
+    // ---- model row
+    let (row, _) = ui.allocate_exact_size(vec2(inner.width(), 26.0), egui::Sense::hover());
+    let pick_w = row.width() - 104.0;
+    let picker = egui::Rect::from_min_size(row.min + vec2(0.0, 2.0), vec2(pick_w, 22.0));
+    let label = {
+        let m = &app.rek.ai.model;
+        let keep = ((pick_w - 36.0) / 6.5).max(8.0) as usize;
+        if m.is_empty() { "No model found".to_string() } else if m.chars().count() > keep { format!("{}...", m.chars().take(keep.saturating_sub(3)).collect::<String>()) } else { m.clone() }
+    };
+    let presp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::new("rek-ai-model"));
+    app.auto.add("rek.ai.model", picker, "AI model");
+    egui::Popup::menu(&presp).show(|ui| {
+        let ai = &mut app.rek.ai;
+        for m in ai.models.clone() {
+            if ui.selectable_label(ai.model == m.name, format!("{}  ({} MB)", m.name, m.size_mb)).clicked() {
+                ai.model = m.name;
+            }
+        }
+    });
+    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(row.max.x - 98.0, row.min.y), vec2(98.0, 26.0))));
+    let txt = if loaded { "Reload" } else { "Load model" };
+    let b = pill(&mut bui, &t, txt, Kind::Normal, !busy && !app.rek.ai.model.is_empty());
+    app.auto.add("rek.ai.load", b.rect, txt);
+    if b.clicked() {
+        do_load = true;
+    }
+    if app.rek.ai.models.is_empty() {
+        let dirs: Vec<String> = model_folders().iter().map(|d| d.display().to_string()).collect();
+        ui.add(egui::Label::new(RichText::new(format!("No AI model (.gguf file) found. Put one in:\n{}", dirs.join("\n"))).size(12.0).color(t.danger)).wrap());
+    } else if busy {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            let msg = app.rek.ai.job.as_ref().map(|j| j.message.clone()).unwrap_or_default();
+            ui.add(egui::Label::new(RichText::new(format!("{msg} (a large model can take a minute)")).size(12.0).color(t.text_dim)).truncate());
+        });
+    } else {
+        let (status, col) = if loaded { ("Ready", t.go_fill) } else { ("Loads when you ask", t.text_dim) };
+        ui.add(egui::Label::new(RichText::new(status).size(12.0).color(col)).truncate());
+    }
+    ui.add_space(4.0);
+
+    // ---- prompt box (bottom) and chat (the rest)
+    let prompt_h = 78.0;
+    let foot_h = prompt_h + 40.0;
+    let chat_h = (ui.available_height() - foot_h).max(40.0);
+    let stick = std::mem::take(&mut app.rek.ai.stick);
+    let chat = app.rek.ai.chat.iter().map(|c| (c.from_user, c.text.clone(), c.item, c.matches.clone())).collect::<Vec<_>>();
+    let current = app.session.state.source_item.and_then(|i| app.session.project.resolve_media(i).map(|m| m.0));
+    egui::ScrollArea::vertical().id_salt("rek-ai-chat").max_height(chat_h).min_scrolled_height(chat_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if chat.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Describe the part of the video you want, in your own words, and the AI will find where it starts and ends.").color(t.text_dim).size(12.5));
+        }
+        for (ci, (from_user, text, item, matches)) in chat.iter().enumerate() {
+            ui.add_space(6.0);
+            let fill = if *from_user { t.btn_fill.gamma_multiply(0.45) } else { t.field_bg };
+            egui::Frame::new().fill(fill).corner_radius(12.0).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(if *from_user { "You" } else { "AI" }).size(11.0).color(if *from_user { t.text_dim } else { t.go_fill }).strong());
+                ui.label(RichText::new(text).size(13.0).color(t.text));
+                for (mi, m) in matches.iter().enumerate() {
+                    ui.add_space(4.0);
+                    egui::Frame::new().fill(t.panel_bg).stroke(Stroke::new(1.0, t.panel_line)).corner_radius(10.0).inner_margin(Margin::same(8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let title = if m.title.is_empty() { format!("Section {}", mi + 1) } else { m.title.clone() };
+                        ui.label(RichText::new(title).strong().size(13.0).color(t.text));
+                        ui.label(RichText::new(format!("{} - {}   {:.0} s   score {:.0}/10", m_stamp(m.s), m_stamp(m.e), (m.e - m.s).max(0.0), m.score)).size(11.5).color(t.text_dim));
+                        if !m.reason.is_empty() {
+                            ui.label(RichText::new(&m.reason).size(12.0).color(t.text_dim));
+                        }
+                        let usable = item.is_some() && *item == current || item.is_some();
+                        ui.horizontal(|ui| {
+                            let h = pill(ui, &t, "Highlight", Kind::Go, usable);
+                            app.auto.add(&format!("rek.ai.highlight.{ci}.{mi}"), h.rect, "Highlight");
+                            if h.clicked() && let Some(it) = item {
+                                act = Some(Act::Highlight(*it, m.clone()));
+                            }
+                            let a = pill(ui, &t, "Add to timeline", Kind::Normal, usable);
+                            app.auto.add(&format!("rek.ai.add.{ci}.{mi}"), a.rect, "Add to timeline");
+                            if a.clicked() && let Some(it) = item {
+                                act = Some(Act::Add(*it, m.clone()));
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        if busy {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(app.rek.ai.job.as_ref().map(|j| j.message.clone()).unwrap_or_default()).color(t.text_dim).size(12.0));
+            });
+        }
+        if stick || busy {
+            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        }
+    });
+
+    // ---- prompt box: multi-line, no length limit, scrolls
+    ui.add_space(6.0);
+    egui::Frame::new().fill(t.field_bg).stroke(Stroke::new(1.0, t.field_border)).corner_radius(12.0).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::vertical().id_salt("rek-ai-prompt").max_height(prompt_h).auto_shrink([false, true]).show(ui, |ui| {
+            let te = egui::TextEdit::multiline(&mut app.rek.ai.prompt)
+                .id_salt("rek-ai-prompt-edit")
+                .hint_text("Describe what to find...  (Ctrl+Enter to send)")
+                .desired_rows(3)
+                .desired_width(ui.available_width())
+                .frame(egui::Frame::NONE)
+                .text_color(t.text);
+            let r = ui.add(te);
+            app.auto.add("rek.ai.prompt", r.rect, "AI prompt");
+            if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+                do_send = true;
+            }
+        });
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if busy {
+            let b = pill(ui, &t, "Stop", Kind::Stop, true);
+            app.auto.add("rek.ai.stop", b.rect, "Stop");
+            do_stop = b.clicked();
+        } else {
+            let b = pill(ui, &t, "Send", Kind::Go, !app.rek.ai.prompt.trim().is_empty());
+            app.auto.add("rek.ai.send", b.rect, "Send");
+            do_send |= b.clicked();
+        }
+        let b = pill(ui, &t, "Clear chat", Kind::Normal, !busy && !app.rek.ai.chat.is_empty());
+        app.auto.add("rek.ai.clear", b.rect, "Clear chat");
+        if b.clicked() {
+            app.rek.ai.chat.clear();
+        }
+    });
+    let _ = Color32::WHITE;
+
+    // ---- act
+    if do_stop && let Some(j) = &app.rek.ai.job {
+        j.cancel.store(true, Ordering::Relaxed);
+    }
+    if do_load {
+        // a fresh start: drop whatever is running and load the chosen model
+        app.rek.ai.server = None;
+        start_job(app, None);
+    }
+    if do_send {
+        send(app);
+    }
+    match act {
+        Some(Act::Highlight(item, m)) => {
+            if open_in_source(app, item) {
+                app.rek.transcript.highlight(m.first_word, m.last_word);
+                let _ = app.session.execute("source.setPlayhead", json!({"seconds": m.s}));
+                app.ui.text_tab = "Clip Transcript".into();
+            }
+        }
+        Some(Act::Add(item, m)) => {
+            if open_in_source(app, item) {
+                match app.session.execute("rek.transcript.send", json!({"item": item.0, "from": m.first_word, "to": m.last_word, "mode": "append"})) {
+                    Ok(_) => {
+                        app.rek.transcript.highlight(m.first_word, m.last_word);
+                        app.ui.status = format!("Sent \"{}\" to the timeline", m.title);
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+/// Make `item` the Source clip (the highlight and the send use the Source clip's transcript).
+fn open_in_source(app: &mut FilmcraftApp, item: ItemId) -> bool {
+    let cur = app.session.state.source_item.and_then(|i| app.session.project.resolve_media(i).map(|m| m.0));
+    if cur == Some(item) {
+        return true;
+    }
+    match app.session.execute("source.open", json!({"item": item.0})) {
+        Ok(_) => true,
+        Err(e) => {
+            app.ui.status = e.to_string();
+            false
+        }
+    }
+}

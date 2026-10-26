@@ -1231,15 +1231,69 @@ fn parse_format(f: &str) -> Option<AudioChannels> {
     }
 }
 
+/// Modify ▸ Audio Channels on clips already on the timeline: they play `picks` as a clip of `format`,
+/// and a clip whose track does not take that format moves to a track that does.
+fn reinterpret_timeline_clips(s: &mut Session, clips: &[ClipId], format: AudioChannels, picks: Vec<u16>) -> Result<Value> {
+    const CMD: &str = "clip.audioChannels";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    // the file's channels bound the picks
+    for c in clips {
+        let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        let (_, it) = q.find_item(*c).ok_or_else(|| bad(CMD, "no such clip"))?;
+        let n = s.project.resolve_media(it.item).and_then(|(_, m, _)| m.info.audio_streams.get(it.audio_stream).map(|a| a.channels as u16)).unwrap_or(2);
+        if picks.iter().any(|ch| *ch >= n && *ch != filmcraft_project::SILENT_CHANNEL) {
+            return Err(bad(CMD, format!("the clip has {n} channels")));
+        }
+    }
+    let ids: Vec<ClipId> = clips.to_vec();
+    s.edit("Modify Audio Channels", |p, _| {
+        for c in &ids {
+            let (ti, ii, start, dur, cur) = {
+                let q = p.sequence(seq_id).ok_or(EngineError::NoSequence)?;
+                let found = q.audio_tracks.iter().enumerate().find_map(|(ti, t)| t.items.iter().position(|i| i.id == *c).map(|ii| (ti, ii)));
+                let Some((ti, ii)) = found else { continue };
+                let it = &q.audio_tracks[ti].items[ii];
+                (ti, ii, it.start, it.duration, q.audio_tracks[ti].channels)
+            };
+            if let Some(it) = p.sequence_mut(seq_id).and_then(|q| q.audio_tracks.get_mut(ti)).and_then(|t| t.items.get_mut(ii)) {
+                it.source_channels = picks.clone();
+            }
+            if !format.fits_track(cur) {
+                let target = crate::commands::conform_audio_track(p, seq_id, None, ti, format, start, dur, false, &[], CMD)?;
+                let q = p.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+                let item = q.audio_tracks[ti].items.remove(ii);
+                if let Some(t) = q.audio_tracks.iter_mut().find(|t| t.id == target) {
+                    t.items.push(item);
+                    t.sort();
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>(), "format": format!("{format:?}"), "channels": picks}))
+}
+
 fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     let items: Vec<ItemId> =
         items_p(s, p).into_iter().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| m.info.has_audio())).collect();
-    if items.is_empty() || p.get("channels").is_some() {
-        // timeline audio clips: which source channels each plays
-        let clips = match p.get("clips").and_then(Value::as_array) {
-            Some(a) if a.iter().all(Value::is_u64) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
+    let on_timeline = p.get("timeline").and_then(Value::as_bool) == Some(true);
+    if items.is_empty() || p.get("channels").is_some() || on_timeline {
+        // timeline audio clips: which source channels each plays (and, with a format, what they are)
+        let clips = match (p.get("clipIds").and_then(Value::as_array), p.get("clips").and_then(Value::as_array)) {
+            (Some(a), _) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
+            (None, Some(a)) if !a.is_empty() && a.iter().all(Value::is_u64) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
             _ => selected_audio_clips(s),
         };
+        // a format with its channel mapping: the clip becomes mono / stereo / 5.1 / adaptive and goes
+        // on a track of that type (a new one when none fits), as when it is edited in
+        if let (Some(f), Some(map)) = (str_p(p, "format"), p.get("clips").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_array)) {
+            let format = parse_format(f).ok_or_else(|| bad("clip.audioChannels", "format is mono, stereo, 5.1 or adaptive"))?;
+            let picks: Vec<u16> = map.iter().filter_map(|v| v.as_u64().map(|c| c.min(u64::from(u16::MAX)) as u16)).collect();
+            if clips.is_empty() || picks.is_empty() {
+                return Err(bad("clip.audioChannels", "select a clip with audio"));
+            }
+            return reinterpret_timeline_clips(s, &clips, format, picks);
+        }
         let chans: Vec<u16> =
             p.get("channels").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_u64().map(|c| c as u16)).collect()).unwrap_or_default();
         if clips.is_empty() {
@@ -1271,7 +1325,7 @@ fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
         let fmt = format.unwrap_or_else(|| m.interpret.audio_channels.as_ref().map_or(AudioChannels::Stereo, |a| a.format));
         let map = match &custom {
             Some(c) => {
-                if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch >= n)) {
+                if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch >= n && *ch != filmcraft_project::SILENT_CHANNEL)) {
                     return Err(bad("clip.audioChannels", format!("each clip needs source channels between 0 and {}", n - 1)));
                 }
                 AudioChannelMap { format: fmt, clips: c.clone() }
@@ -1279,13 +1333,13 @@ fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
             None => AudioChannelMap::for_format(fmt, n),
         };
         out.push(json!({"item": i.0, "format": format!("{:?}", map.format), "clips": map.clips}));
-        maps.push((*i, map));
+        maps.push((*i, map, n));
     }
     s.edit("Modify Audio Channels", |pr, _| {
-        for (i, map) in maps {
+        for (i, map, n) in maps {
             if let Some(m) = pr.item_mut(i).and_then(|it| it.as_media_mut()) {
-                // the default stereo pair is no override
-                m.interpret.audio_channels = if map == AudioChannelMap::for_format(AudioChannels::Stereo, 2) { None } else { Some(map) };
+                // what the file is ("Use File") is no override
+                m.interpret.audio_channels = if map == AudioChannelMap::file_default(n) { None } else { Some(map) };
             }
         }
         Ok(())

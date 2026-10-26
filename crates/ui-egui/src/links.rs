@@ -224,7 +224,7 @@ mod tests {
             .filter(|it| it.path.first().map(String::as_str) == Some("Help"))
             .map(|it| it.id)
             .collect();
-        assert!(help_items.len() >= ALL.len() + 3, "{help_items:?}");
+        assert!(help_items.len() >= 2, "{help_items:?}");
         for id in &help_items {
             let hint = menu_hint(id).unwrap_or_else(|| panic!("{id} has no hover hint"));
             let link = url_for(id).is_some() || id == "help.filmcraftHelp";

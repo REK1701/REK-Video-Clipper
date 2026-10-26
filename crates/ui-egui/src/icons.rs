@@ -27,6 +27,9 @@ pub enum Icon {
     Pause,
     StepBack,
     StepFwd,
+    /// Double arrows: one frame back / forward.
+    FrameBack,
+    FrameFwd,
     GoToIn,
     GoToOut,
     MarkIn,
@@ -337,6 +340,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         StepFwd => {
             pen.rect_fill(11.0, 3.5, 12.5, 12.5);
             pen.fill(&[(3.5, 3.5), (10.0, 8.0), (3.5, 12.5)]);
+        }
+        FrameBack => {
+            pen.fill(&[(8.0, 3.5), (2.5, 8.0), (8.0, 12.5)]);
+            pen.fill(&[(13.5, 3.5), (8.0, 8.0), (13.5, 12.5)]);
+        }
+        FrameFwd => {
+            pen.fill(&[(2.5, 3.5), (8.0, 8.0), (2.5, 12.5)]);
+            pen.fill(&[(8.0, 3.5), (13.5, 8.0), (8.0, 12.5)]);
         }
         GoToIn => {
             pen.line(&[(5.0, 3.0), (4.0, 3.0), (3.5, 3.5), (3.5, 6.0), (3.0, 7.0), (2.0, 8.0), (3.0, 9.0), (3.5, 10.0), (3.5, 12.5), (4.0, 13.0), (5.0, 13.0)]);
@@ -827,6 +838,8 @@ mod tests {
         Pause,
         StepBack,
         StepFwd,
+        FrameBack,
+        FrameFwd,
         GoToIn,
         GoToOut,
         MarkIn,

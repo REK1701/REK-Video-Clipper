@@ -78,38 +78,27 @@ impl Driver {
 }
 
 #[test]
-fn community_links_everywhere() {
+fn community_links_are_gone_from_the_menus_and_screens() {
     let mut d = Driver::demo();
-    // Help menu: every link is a command that reports the URL it opened.
+    // the link commands still work for agents, and report the URL they opened
     for (id, _, url) in links::ALL {
         let r = d.ok("engine.execute", json!({"command": id, "params": {}}));
         assert_eq!(r["url"], json!(url), "{id}");
     }
+    // REK Video Clipper shows none of them: not in the Help menu, the header, About or Import
     let menu = d.ok("ui.menu.list", json!({}));
     let text = menu.to_string();
-    for (id, label, _) in links::ALL {
-        assert!(text.contains(id) && text.contains(label), "Help menu lists {id}");
+    for (id, _, _) in links::ALL {
+        assert!(!text.contains(id), "Help menu no longer lists {id}");
     }
-    // Header: the Discord button is always there.
-    assert_eq!(d.ids("header.discord"), vec!["header.discord".to_string()]);
-    d.snapshot("header");
-    // About dialog: Discord first, then website, app page, GitHub, issues.
+    assert!(d.ids("header.discord").is_empty());
     d.ok("engine.execute", json!({"command": "app.about", "params": {}}));
     d.frames(3);
-    let about = d.ids("about.");
-    for id in ["about.discord", "about.website", "about.appPage", "about.github", "about.reportIssue"] {
-        assert!(about.iter().any(|a| a == id), "{id} in {about:?}");
-    }
-    d.snapshot("about");
+    assert!(d.ids("about.").iter().all(|i| i.starts_with("about.tab.")), "About has no links: {:?}", d.ids("about."));
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(3);
-    assert!(d.ids("about.").is_empty(), "Escape closes About");
-    // Home screen (Import mode): community links.
     d.ok("engine.execute", json!({"command": "mode.import", "params": {}}));
     d.frames(3);
-    let home = d.ids("import.link.");
-    for id in ["import.link.discord", "import.link.website", "import.link.appPage", "import.link.github"] {
-        assert!(home.iter().any(|a| a == id), "{id} in {home:?}");
-    }
+    assert!(d.ids("import.link.").is_empty(), "Import has no community links");
     d.snapshot("home");
 }

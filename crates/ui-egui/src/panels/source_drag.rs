@@ -42,7 +42,7 @@ pub fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect) {
     let left = row.center().x - (width * 3.0 + gap * 2.0) * 0.5;
     for (i, (id, label, video, audio, enabled)) in buttons.into_iter().enumerate() {
         let rect = Rect::from_min_size(pos2(left + i as f32 * (width + gap), row.min.y), vec2(width, row.height()));
-        let response = ui.add_enabled_ui(enabled, |ui| ui.interact(rect, egui::Id::new(id), Sense::drag())).inner;
+        let response = ui.add_enabled_ui(enabled, |ui| ui.interact(rect, egui::Id::new(id), Sense::click_and_drag())).inner;
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
         let t = app.tokens;
         if response.hovered() || response.dragged() {
@@ -72,12 +72,25 @@ pub fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect) {
         // Windows maps Grab/Grabbing to crossed arrows; Pointer maps to its hand cursor.
         let hover_cursor = if cfg!(windows) { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Grab };
         let drag_cursor = if cfg!(windows) { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Grabbing };
-        let response = response.on_hover_cursor(hover_cursor).on_hover_text(label);
+        let response = response.on_hover_cursor(hover_cursor).on_hover_text(format!("{label} (click to show it in the Source monitor)"));
         if response.dragged() {
             ui.ctx().set_cursor_icon(drag_cursor);
         }
         if response.drag_started() {
             begin(app, ui, video, audio);
+        }
+        // a click (not a drag) chooses what the Source monitor shows: the picture, the waveform of
+        // every channel, or both; clicking the one in use goes back to the picture
+        if response.clicked() {
+            let want = match (video, audio) {
+                (true, false) => "composite",
+                (false, true) => "audioWaveform",
+                _ => "videoAndWaveform",
+            };
+            let now = super::monitor_view::view(app, super::monitor::Which::Source).display_mode();
+            let current = super::monitor_view::DISPLAY_NAMES.iter().find(|(_, m)| Some(*m) == now).map(|(n, _)| *n);
+            let pick = if current == Some(want) && want != "composite" { "composite" } else { want };
+            let _ = super::monitor_view::set_display(app, super::monitor::Which::Source, pick);
         }
     }
 }

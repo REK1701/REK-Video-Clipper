@@ -177,7 +177,7 @@ fn make_subclip_frame_hold_and_audio_channel_dialogs() {
     // Modify ▸ Audio Channels (Shift+G) on a project item: Mono makes one clip per channel
     d.exec("project.select", json!({"items": [ocean]}));
     d.menu("clip.audioChannels");
-    assert!(d.has("audioChannels.clip.0.ch.1"));
+    assert!(d.has("audioChannels.clip.0.dest.0.src.1"));
     d.click("audioChannels.format.mono");
     assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["clips"], json!([[0], [1]]));
     d.click("audioChannels.ok");

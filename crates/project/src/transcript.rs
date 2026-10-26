@@ -142,6 +142,41 @@ impl Transcript {
     }
 }
 
+/// One line of an embedded subtitle / closed-caption track: shown from `start` to `end` (media time).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceCue {
+    pub start: Tick,
+    pub end: Tick,
+    pub text: String,
+}
+
+/// A subtitle or closed-caption track read from inside a media file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceCaptionTrack {
+    /// What the menu shows: "English (subtitles)".
+    pub label: String,
+    pub language: String,
+    /// `text` (a subtitle stream) or `closedCaption` (CEA-608/708).
+    pub kind: String,
+    pub cues: Vec<SourceCue>,
+}
+
+impl SourceCaptionTrack {
+    /// The text shown at media time `t`, if any.
+    pub fn cue_at(&self, t: Tick) -> Option<&SourceCue> {
+        let i = self.cues.partition_point(|c| c.end <= t);
+        self.cues.get(i).filter(|c| c.start <= t)
+    }
+}
+
+/// The embedded caption tracks of a media item, read with Clip ▸ Read Embedded Captions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceCaptions {
+    pub tracks: Vec<SourceCaptionTrack>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

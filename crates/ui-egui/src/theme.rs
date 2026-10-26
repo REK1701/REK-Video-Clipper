@@ -147,12 +147,130 @@ pub struct Tokens {
     pub radius_sm: f32,
     pub gap: f32,
     pub tab_h: f32,
+    /// REK pill button: default (indigo) fill, hover fill and the dark text drawn on saturated fills.
+    pub btn_fill: Color32,
+    pub btn_fill_hover: Color32,
+    pub btn_text: Color32,
+    /// REK pill button: go / active / on (teal).
+    pub go_fill: Color32,
+    pub go_fill_hover: Color32,
+    /// Panel border and the chamfer (45 degree corner cut) of data panels, in points.
+    pub panel_line: Color32,
+    pub chamfer: f32,
+}
+
+const fn c(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+/// REK Design System palette: BG #0a0d1a, PANEL #12162a, LINE #232a4d, TEXT #e6e9f7,
+/// INDIGO #5b5fe0 (default control), TEAL #34d8c4 (go / active), TEAL DEEP #1c7d72, ROSE #e2495c (danger).
+fn rek_palette(b: Tokens) -> Tokens {
+    let teal = c(0x34, 0xd8, 0xc4);
+    let indigo = c(0x5b, 0x5f, 0xe0);
+    let text = c(0xe6, 0xe9, 0xf7);
+    let muted = c(0x8b, 0x91, 0xb8);
+    let line = c(0x23, 0x2a, 0x4d);
+    let panel = c(0x12, 0x16, 0x2a);
+    let deep = c(0x0e, 0x12, 0x26);
+    Tokens {
+        app_bg: c(0x0a, 0x0d, 0x1a),
+        header_bg: deep,
+        panel_bg: panel,
+        tab_bg: panel,
+        tab_text: muted,
+        tab_text_active: text,
+        focus: teal,
+        accent: indigo,
+        accent_hover: c(0x73, 0x77, 0xee),
+        text,
+        text_dim: muted,
+        text_faint: c(0x56, 0x5d, 0x88),
+        icon: muted,
+        icon_active: text,
+        hover: c(0x1c, 0x22, 0x44),
+        pressed: c(0x2a, 0x32, 0x66),
+        field_bg: c(0x0b, 0x0e, 0x1f),
+        field_border: line,
+        separator: line,
+        row_alt: c(0x15, 0x1a, 0x33),
+        row_selected: c(0x28, 0x2e, 0x64),
+        hot_text: teal,
+        pill_active_bg: c(0x1c, 0x7d, 0x72),
+        clip_bar_bg: c(0x23, 0x28, 0x54),
+        control_surface: c(0x17, 0x1c, 0x38),
+        control_well: c(0x0b, 0x0e, 0x1f),
+        control_border: line,
+        control_handle_bg: c(0x1c, 0x22, 0x44),
+        control_handle: text,
+        control_handle_dim: muted,
+        plot_bg: deep,
+        plot_grid: c(0x1c, 0x22, 0x44),
+        plot_axis: c(0x2d, 0x36, 0x64),
+        plot_handle: text,
+        plot_handle_dim: muted,
+        meter_bg: c(0x05, 0x06, 0x0d),
+        meter_readout_bg: deep,
+        meter_clip_off: line,
+        panner_bg: deep,
+        panner_border: c(0x2d, 0x36, 0x64),
+        panner_speaker: muted,
+        fader_knob: indigo,
+        eq_track: line,
+        eq_tick: c(0x46, 0x50, 0x82),
+        eq_knob: c(0xa0, 0xa7, 0xd2),
+        eq_knob_active: text,
+        eq_node: text,
+        eq_node_off: c(0x64, 0x6c, 0x96),
+        crossover_handle: text,
+        keyframe_plot_bg: deep,
+        keyframe_plot_grid: c(0x1c, 0x22, 0x44),
+        keyframe_plot_axis: c(0x28, 0x30, 0x5a),
+        keyframe_handle: c(0xc8, 0xce, 0xf0),
+        switch_fill: teal,
+        switch_knob: c(0x0a, 0x0d, 0x1a),
+        switch_border: c(0x6e, 0x76, 0xaa),
+        slider_disabled_track: c(0x2d, 0x36, 0x64),
+        slider_disabled_knob: c(0x50, 0x5a, 0x8c),
+        button_hover: c(0x1c, 0x22, 0x44),
+        button_border: c(0x2d, 0x36, 0x64),
+        caption_track_bg: c(0x1c, 0x18, 0x3a),
+        scroll_thumb: c(0x2d, 0x36, 0x64),
+        scroll_thumb_hover: c(0x46, 0x50, 0x82),
+        vertical_scroll_thumb: c(0x32, 0x3b, 0x6e),
+        disabled_clip_bg: c(0x1e, 0x24, 0x46),
+        tl_bg: panel,
+        tl_track_bg: deep,
+        tl_track_bg_alt: c(0x10, 0x14, 0x2c),
+        tl_header_bg: panel,
+        tl_ruler_bg: deep,
+        tl_ruler_tick: c(0x56, 0x5d, 0x88),
+        tl_ruler_text: muted,
+        playhead: teal,
+        track_target: c(0x1c, 0x7d, 0x72),
+        in_out_shade: c(0x1e, 0x24, 0x46),
+        clip_selected_border: teal,
+        monitor_bg: c(0x0a, 0x0d, 0x1a),
+        timecode: teal,
+        danger: c(0xe2, 0x49, 0x5c),
+        radius: 10.0,
+        radius_sm: 12.0,
+        gap: 6.0,
+        btn_fill: indigo,
+        btn_fill_hover: c(0x73, 0x77, 0xee),
+        btn_text: c(0x0a, 0x0d, 0x1a),
+        go_fill: teal,
+        go_fill_hover: c(0x5c, 0xea, 0xd8),
+        panel_line: line,
+        chamfer: 12.0,
+        ..b
+    }
 }
 
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
         // Measured from Premiere 26 "Darkest" (plan/premiere/02-ui-ux.md §1).
-        let dark = Tokens {
+        let base = Tokens {
             kind,
             app_bg: Color32::from_rgb(0, 0, 0),
             header_bg: Color32::from_rgb(0x1d, 0x1d, 0x1d),
@@ -240,7 +358,15 @@ impl Tokens {
             radius_sm: 4.0,
             gap: 4.0,
             tab_h: 32.0,
+            btn_fill: Color32::from_rgb(0x3a, 0x3a, 0x3a),
+            btn_fill_hover: Color32::from_rgb(0x4b, 0x4b, 0x4b),
+            btn_text: Color32::from_rgb(0xd1, 0xd1, 0xd1),
+            go_fill: Color32::from_rgb(0x2f, 0x6b, 0xdf),
+            go_fill_hover: Color32::from_rgb(0x3f, 0x7c, 0xe8),
+            panel_line: Color32::from_rgb(0x30, 0x30, 0x30),
+            chamfer: 0.0,
         };
+        let dark = rek_palette(base);
         match kind {
             ThemeKind::Dark => dark,
             ThemeKind::Medium => Tokens {
@@ -394,6 +520,27 @@ impl Tokens {
 
 /// Menu text: Premiere's menus are the system's, larger and brighter than panel text, one item
 /// every 24 px.
+/// The 8-point outline of a rectangle with its corners cut at 45 degrees (the REK data panel).
+/// The cut is limited to a third of the shorter side so tiny rectangles stay valid.
+pub fn chamfer_points(r: egui::Rect, cut: f32) -> Vec<egui::Pos2> {
+    let c = cut.min(r.width().min(r.height()) / 3.0).max(0.0);
+    let (l, t, rt, b) = (r.min.x, r.min.y, r.max.x, r.max.y);
+    vec![
+        egui::pos2(l + c, t),
+        egui::pos2(rt, t),
+        egui::pos2(rt, b - c),
+        egui::pos2(rt - c, b),
+        egui::pos2(l, b),
+        egui::pos2(l, t + c),
+    ]
+}
+
+/// A chamfered panel: fill + 1 pt border. Top-left and bottom-right corners are cut (as the design bible shows).
+pub fn paint_chamfered(p: &egui::Painter, r: egui::Rect, cut: f32, fill: Color32, line: Stroke) {
+    let pts = chamfer_points(r, cut);
+    p.add(egui::Shape::convex_polygon(pts, fill, line));
+}
+
 pub const MENU_TEXT_SIZE: f32 = 13.0;
 pub const MENU_TEXT: Color32 = Color32::from_rgb(0xde, 0xde, 0xde);
 
@@ -557,22 +704,23 @@ mod tests {
     }
 
     #[test]
-    fn dark_and_medium_keep_existing_audio_and_effect_palettes() {
+    fn dark_and_medium_keep_dark_audio_and_effect_palettes() {
+        // The REK palette retunes the exact colours; these surfaces must stay dark in both.
+        let luminance = |c: Color32| (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0;
         for kind in [ThemeKind::Dark, ThemeKind::Medium] {
             let t = Tokens::for_kind(kind);
-            // Existing painted colors, recorded independently of the Light palette.
-            assert_eq!(t.pill_active_bg, Color32::from_gray(0x3a));
-            assert_eq!(t.clip_bar_bg, Color32::from_rgb(58, 58, 70));
-            assert_eq!(t.control_surface, Color32::from_gray(0x24));
-            assert_eq!(t.control_well, Color32::from_gray(0x10));
-            assert_eq!(t.control_handle, Color32::from_gray(0xe0));
-            assert_eq!(t.meter_bg, Color32::BLACK);
-            assert_eq!(t.plot_bg, Color32::from_gray(0x18));
-            assert_eq!(t.plot_grid, Color32::from_gray(0x2c));
-            assert_eq!(t.keyframe_plot_bg, Color32::from_gray(0x19));
-            assert_eq!(t.keyframe_plot_grid, Color32::from_gray(0x2a));
-            assert_eq!(t.keyframe_plot_axis, Color32::from_gray(0x33));
-            assert_eq!(t.keyframe_handle, Color32::from_gray(0xd0));
+            assert_eq!(t.pill_active_bg, Color32::from_rgb(0x1c, 0x7d, 0x72), "the active pill is the deep teal");
+            for (name, c) in [
+                ("clip bar", t.clip_bar_bg),
+                ("control surface", t.control_surface),
+                ("control well", t.control_well),
+                ("meter", t.meter_bg),
+                ("plot", t.plot_bg),
+                ("keyframe plot", t.keyframe_plot_bg),
+            ] {
+                assert!(luminance(c) < 0.2, "{name} is not dark in {kind:?}");
+            }
+            assert!(luminance(t.control_handle) > 0.5, "the control handle stays light");
         }
     }
 

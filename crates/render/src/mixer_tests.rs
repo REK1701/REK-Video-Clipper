@@ -749,3 +749,25 @@ fn a_nest_trimmed_in_starts_later_in_its_sequence() {
     let mix = mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None);
     assert!(worst(&mix, start, 8, |t| tone.at(t + 3.0)) < 0.01);
 }
+
+#[test]
+fn a_51_clip_with_silent_channels_plays_only_the_channels_that_have_a_source() {
+    // a six-channel source (DC 0.1 .. 0.6) on a 5.1 track: L and R from the file, centre from the
+    // file's left again, LFE / Ls / Rs set to no source
+    let mut r = Rig::with_channels(&[chan_dc], 6);
+    r.track(0).channels = AudioChannels::Surround51;
+    set_master_51(&mut r);
+    let silent = filmcraft_project::SILENT_CHANNEL;
+    r.track(0).items[0].source_channels = vec![0, 1, 0, silent, silent, silent];
+    let out = mix_all(&r, 0, 256);
+    assert_eq!(out.len(), 6);
+    let at = |c: usize| out[c][9];
+    assert!(close(at(0), 0.1, 1e-6) && close(at(1), 0.2, 1e-6) && close(at(2), 0.1, 1e-6), "{:?}", [at(0), at(1), at(2)]);
+    assert!(close(at(3), 0.0, 1e-6) && close(at(4), 0.0, 1e-6) && close(at(5), 0.0, 1e-6), "silent channels: {:?}", [at(3), at(4), at(5)]);
+    // the Channel Volume effect has a level for each of the six
+    let chv = r.track(0).items[0].effects.iter_mut().find(|e| e.effect == "channel_volume").unwrap();
+    chv.params.get_mut("center").unwrap().value = filmcraft_project::ParamValue::Float(-6.0206);
+    let out = mix_all(&r, 0, 256);
+    assert!(close(out[2][9], 0.05, 1e-3), "centre at -6 dB: {}", out[2][9]);
+    assert!(close(out[0][9], 0.1, 1e-6), "left untouched");
+}

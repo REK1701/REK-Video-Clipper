@@ -134,14 +134,17 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("tool.zoom", "Zoom Tool", [], Some("Z")),
     uic!("tool.type", "Type Tool", [], Some("T")),
     uic!("tool.verticalType", "Vertical Type Tool", [], None),
+    uic!("rek.newProject.dialog", "REK Project…", ["File", "New"], None),
+    uic!("rek.youtube.dialog", "YouTube…", ["File", "Import From"], None),
+    uic!("rek.cc.source", "Embedded Captions in Source Monitor", ["View"], None),
+    uic!("rek.cc.program", "Embedded Captions in Program Monitor", ["View"], None),
+    uic!("rek.transcript.show", "Clip Transcript", ["Window"], None),
+    uic!("rek.ai.show", "AI Finder", ["Window"], None),
+    uic!("rek.audio.addVolumeKeyframe", "Add Volume Keyframe at Playhead", ["Clip", "Audio Options"], None),
+    uic!("rek.titler.dialog", "Legacy Title Designer…", ["Graphics and Titles"], None),
     uic!("mode.import", "Import", [], None),
     uic!("mode.edit", "Edit", [], None),
     uic!("mode.export", "Export", ["File", "Export"], Some("Cmd+M")),
-    uic!("help.discord", "Join the ArtCraft Discord…", ["Help"], None),
-    uic!("help.website", "ArtCraft Website", ["Help"], None),
-    uic!("help.appPage", "FilmCraft on getartcraft.com", ["Help"], None),
-    uic!("help.github", "FilmCraft on GitHub", ["Help"], None),
-    uic!("help.reportIssue", "Report an Issue…", ["Help"], None),
     uic!("help.revealLogFiles", "Reveal Log Files…", ["Help"], None),
     uic!("help.systemCompatibilityReport", "System Compatibility Report…", ["Help"], None),
     uic!("app.about", "About FilmCraft", ["Help"], None),
@@ -440,6 +443,40 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
         }
         "mode.export" => {
             app.ui.mode = Mode::Export;
+            return Ok(Value::Null);
+        }
+        "rek.newProject.dialog" => {
+            crate::panels::rek::open_new_project(app);
+            return Ok(Value::Null);
+        }
+        "rek.cc.source" | "rek.cc.program" => {
+            let w = if id == "rek.cc.source" { crate::panels::monitor::Which::Source } else { crate::panels::monitor::Which::Program };
+            let flag = app.rek.cc.flag(w);
+            *flag = params.get("on").and_then(Value::as_bool).unwrap_or(!*flag);
+            return Ok(json!({"on": *flag}));
+        }
+        "rek.transcript.show" => {
+            crate::panels::rek::show_text_tab(app, "Clip Transcript");
+            return Ok(Value::Null);
+        }
+        "rek.ai.show" => {
+            crate::panels::rek::show_text_tab(app, "AI Finder");
+            return Ok(Value::Null);
+        }
+        "rek.audio.addVolumeKeyframe" => {
+            let t = app.session.playhead();
+            let n = crate::panels::timeline_volume::add_keyframes_at(app, t);
+            if n == 0 {
+                return Err("Select an audio clip under the playhead first".into());
+            }
+            return Ok(json!({"clips": n}));
+        }
+        "rek.titler.dialog" => {
+            crate::panels::titler::open(app);
+            return Ok(Value::Null);
+        }
+        "rek.youtube.dialog" => {
+            crate::panels::rek::open_youtube(app);
             return Ok(Value::Null);
         }
         "app.about" => {

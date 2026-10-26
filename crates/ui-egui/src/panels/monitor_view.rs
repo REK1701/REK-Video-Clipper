@@ -46,7 +46,7 @@ const RES_NAMES: [(&str, PlaybackRes); 5] = [
     ("sixteenth", PlaybackRes::Sixteenth),
 ];
 
-const DISPLAY_NAMES: [(&str, DisplayMode); 8] = [
+pub(crate) const DISPLAY_NAMES: [(&str, DisplayMode); 8] = [
     ("composite", DisplayMode::Composite),
     ("alpha", DisplayMode::Alpha),
     ("red", DisplayMode::Red),
@@ -238,7 +238,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     Some(r)
 }
 
-fn set_display(app: &mut FilmcraftApp, w: Which, d: &str) -> Result<Value, String> {
+pub(crate) fn set_display(app: &mut FilmcraftApp, w: Which, d: &str) -> Result<Value, String> {
     if d == "multicam" {
         app.ui.program.multicam = true;
         return Ok(json!({"monitor": "program", "display": "multicam"}));
@@ -598,6 +598,42 @@ pub fn guides(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area: Rect, p
     }
 }
 
+/// The lanes the Source monitor draws for `item`: (name, file channel; `usize::MAX` for none). The
+/// clip's channel mapping decides them; without one they are the file's own channels.
+fn source_lanes(app: &FilmcraftApp, item: ItemId, file_channels: usize) -> Vec<(String, usize)> {
+    use filmcraft_project::{AudioChannelMap, AudioChannels as A, SILENT_CHANNEL};
+    let names51 = ["L", "R", "C", "LFE", "Ls", "Rs"];
+    let file_names = |n: usize| -> Vec<String> {
+        let fixed: &[&str] = match n {
+            1 => &["Mono"],
+            2 => &["L", "R"],
+            6 => &names51,
+            8 => &["L", "R", "C", "LFE", "Ls", "Rs", "Lb", "Rb"],
+            _ => &[],
+        };
+        (0..n).map(|i| fixed.get(i).map_or_else(|| (i + 1).to_string(), |s| s.to_string())).collect()
+    };
+    let map: Option<AudioChannelMap> = app.session.project.resolve_media(item).and_then(|(_, m, _)| m.interpret.audio_channels.clone());
+    let Some(map) = map else {
+        return file_names(file_channels).into_iter().enumerate().map(|(i, n)| (n, i)).collect();
+    };
+    let many = map.clips.len() > 1;
+    let mut out = Vec::new();
+    for (ci, clip) in map.clips.iter().enumerate() {
+        for (di, &src) in clip.iter().enumerate() {
+            let name = match map.format {
+                A::Mono => "Mono".to_string(),
+                A::Stereo => ["L", "R"].get(di).map_or_else(|| (di + 1).to_string(), |s| s.to_string()),
+                A::Surround51 => names51.get(di).map_or_else(|| (di + 1).to_string(), |s| s.to_string()),
+                A::Adaptive => (di + 1).to_string(),
+            };
+            let name = if many { format!("{}: {name}", ci + 1) } else { name };
+            out.push((name, if src == SILENT_CHANNEL { usize::MAX } else { (src as usize).min(file_channels.saturating_sub(1)) }));
+        }
+    }
+    if out.is_empty() { file_names(file_channels).into_iter().enumerate().map(|(i, n)| (n, i)).collect() } else { out }
+}
+
 /// The Source Monitor's audio waveform (Audio Waveform display mode, audio-only clips and the
 /// split view) over `shown`, the part of the clip the time ruler shows: click to move the source
 /// playhead.
@@ -621,23 +657,37 @@ pub fn waveform(
         let (a, b) = (xof(mark_in.unwrap_or(shown.0)), xof(mark_out.unwrap_or(shown.1)));
         p.rect_filled(Rect::from_min_max(pos2(a, area.min.y), pos2(b, area.max.y)), 0.0, Color32::from_white_alpha(14));
     }
-    let mid = area.center().y;
-    p.line_segment([pos2(area.min.x, mid), pos2(area.max.x, mid)], Stroke::new(1.0, Color32::from_white_alpha(30)));
-    match crate::panels::timeline::request_peaks(app, item, 0) {
-        Some(peaks) if !peaks.is_empty() => {
-            let half = area.height() * 0.45;
-            let mut mesh = egui::Mesh::default();
+    match crate::panels::timeline::request_channel_peaks(app, item, 0) {
+        Some(chans) if !chans.is_empty() && !chans[0].is_empty() => {
+            // one lane per channel of the clip as Modify ▸ Audio Channels has it (a stereo file made
+            // a 5.1 clip shows six lanes, two of them with sound); else of the file itself
+            let lanes = source_lanes(app, item, chans.len());
+            let n = lanes.len().clamp(1, 12);
+            let lane_h = area.height() / n as f32;
             let col = Color32::from_rgb(0x4f, 0xc3, 0x7a);
-            for x in (area.min.x.floor() as i32)..(area.max.x.ceil() as i32) {
-                let f0 = (x as f32 - area.min.x) / area.width();
-                let f1 = (x as f32 + 1.0 - area.min.x) / area.width();
-                let (lo, hi) = column_peak(&peaks, shown, f0 as f64, f1 as f64);
-                if hi - lo > 0.002 {
-                    mesh.add_colored_rect(
-                        Rect::from_min_max(pos2(x as f32, mid - hi.min(1.0) * half), pos2(x as f32 + 1.0, mid - lo.max(-1.0) * half + 1.0)),
-                        col,
-                    );
+            let mut mesh = egui::Mesh::default();
+            for (li, (label, src)) in lanes.iter().take(n).enumerate() {
+                let lane = Rect::from_min_size(pos2(area.min.x, area.min.y + li as f32 * lane_h), vec2(area.width(), lane_h));
+                let mid = lane.center().y;
+                let half = lane_h * 0.45;
+                p.line_segment([pos2(area.min.x, mid), pos2(area.max.x, mid)], Stroke::new(1.0, Color32::from_white_alpha(30)));
+                if li > 0 {
+                    p.line_segment([pos2(area.min.x, lane.min.y), pos2(area.max.x, lane.min.y)], Stroke::new(1.0, Color32::from_white_alpha(55)));
                 }
+                // no source: the lane stays flat
+                if let Some(peaks) = chans.get(*src) {
+                    for x in (area.min.x.floor() as i32)..(area.max.x.ceil() as i32) {
+                        let f0 = (x as f32 - area.min.x) / area.width();
+                        let f1 = (x as f32 + 1.0 - area.min.x) / area.width();
+                        let (lo, hi) = column_peak(peaks, shown, f0 as f64, f1 as f64);
+                        if hi - lo > 0.002 {
+                            mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, mid - hi.min(1.0) * half), pos2(x as f32 + 1.0, mid - lo.max(-1.0) * half + 1.0)), col);
+                        }
+                    }
+                }
+                let silent = chans.get(*src).is_none();
+                let text = if silent { format!("{label}  (no source)") } else { label.clone() };
+                p.text(pos2(area.min.x + 6.0, lane.min.y + 3.0), Align2::LEFT_TOP, text, Tokens::ui(10.5), if silent { t.text_faint } else { t.text_dim });
             }
             p.add(mesh);
         }

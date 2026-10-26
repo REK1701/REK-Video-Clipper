@@ -1199,11 +1199,11 @@ fn word_right(s: &str, i: usize) -> usize {
 
 const ROW: f32 = 28.0;
 
-fn pv(e: &EffectInstance, id: &str, mt: Tick) -> ParamValue {
+pub(crate) fn pv(e: &EffectInstance, id: &str, mt: Tick) -> ParamValue {
     e.params.get(id).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(id)).map(|d| d.default.clone())).unwrap_or(ParamValue::Float(0.0))
 }
 
-fn color32(c: [f32; 4]) -> Color32 {
+pub(crate) fn color32(c: [f32; 4]) -> Color32 {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color32::from_rgba_unmultiplied(q(c[0]), q(c[1]), q(c[2]), q(c[3]))
 }

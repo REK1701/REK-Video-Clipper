@@ -549,7 +549,9 @@ fn a_rectangles_corner_circles_round_all_its_corners() {
     assert!(near(c0, (tl.0 + r * k, tl.1 + r * k)) && near(c2, (br.0 - r * k, br.1 - r * k)), "{c0:?} {c2:?}");
 
     // any circle drags all four; past the middle it stops at half the shorter side
-    d.drag(c2, (-300.0, -300.0));
+    // (to the middle of the box: far enough to hit the limit without leaving the window)
+    let mid = ((tl.0 + br.0) / 2.0, (tl.1 + br.1) / 2.0);
+    d.drag(c2, (mid.0 - c2.0, mid.1 - c2.1));
     assert_eq!(corner_radius(&mut d, clip), 150.0);
     // back out squares them; one undo step per drag
     let c1 = d.at(&pre, "corner.1");

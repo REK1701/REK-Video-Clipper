@@ -234,7 +234,7 @@ pub fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str, taken: &[Str
     }
 }
 
-fn media_path(p: &Project, item: ItemId) -> Option<(MediaClip, String, String)> {
+pub fn media_path(p: &Project, item: ItemId) -> Option<(MediaClip, String, String)> {
     let it = p.item(item)?;
     let m = it.as_media()?;
     match &m.media {
@@ -243,7 +243,7 @@ fn media_path(p: &Project, item: ItemId) -> Option<(MediaClip, String, String)> 
     }
 }
 
-fn items_param(s: &Session, p: &Value) -> Vec<ItemId> {
+pub(crate) fn items_param(s: &Session, p: &Value) -> Vec<ItemId> {
     match p.get("items").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(Value::as_u64).map(ItemId).collect(),
         None => u64_p(p, "item").map(|i| vec![ItemId(i)]).unwrap_or_else(|| s.state.project_selection.clone()),

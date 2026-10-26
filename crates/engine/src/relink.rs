@@ -747,7 +747,11 @@ pub fn commands() -> Vec<CommandSpec> {
 
 /// After a project opens: find missing files and ask for them.
 pub fn on_open(s: &mut Session) -> usize {
-    let list = refresh(s);
+    let mut list = refresh(s);
+    // A REK project folder that was moved to another drive: its media is found again by name.
+    if !s.offline.missing.is_empty() && crate::rek::relink_in_project_folder(s) > 0 {
+        list = refresh(s);
+    }
     let refused: Vec<String> =
         list.iter().filter(|m| m.status == "missing").filter_map(|m| s.media.follow(&m.path).err().map(|why| format!("{} ({why})", m.path))).collect();
     if !refused.is_empty() {

@@ -41,7 +41,7 @@ pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};
 pub use narration::{Narration, VocalPitch};
-pub use transcript::{Speaker, Transcript, Word};
+pub use transcript::{SourceCaptionTrack, SourceCaptions, SourceCue, Speaker, Transcript, Word};
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -180,6 +180,10 @@ pub struct Interpretation {
     pub audio_channels: Option<AudioChannelMap>,
 }
 
+/// A channel of an audio clip that plays no source channel at all (Modify ▸ Audio Channels: a 5.1
+/// clip made from a stereo file has silent C, LFE, Ls and Rs until they are given a source).
+pub const SILENT_CHANNEL: u16 = u16::MAX;
+
 /// Modify ▸ Audio Channels: the clip channel format and, per audio clip, the source channels it
 /// plays (0-based). A mono clip has one channel (played on both sides); a stereo clip two.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +193,17 @@ pub struct AudioChannelMap {
 }
 
 impl AudioChannelMap {
+    /// What the file itself is (Preset "Use File"): mono, stereo or 5.1 by channel count, else adaptive.
+    pub fn file_default(channels: u16) -> Self {
+        let format = match channels {
+            1 => AudioChannels::Mono,
+            2 => AudioChannels::Stereo,
+            6 => AudioChannels::Surround51,
+            _ => AudioChannels::Adaptive,
+        };
+        Self::for_format(format, channels)
+    }
+
     /// The default mapping of a source with `channels` channels in `format`: mono = one clip per
     /// channel, stereo = channel pairs, 5.1 / adaptive = one clip with every channel.
     pub fn for_format(format: AudioChannels, channels: u16) -> Self {
@@ -196,7 +211,10 @@ impl AudioChannelMap {
         let clips = match format {
             AudioChannels::Mono => (0..n).map(|c| vec![c]).collect(),
             AudioChannels::Stereo => (0..n).step_by(2).map(|c| if c + 1 < n { vec![c, c + 1] } else { vec![c] }).collect(),
-            AudioChannels::Surround51 | AudioChannels::Adaptive => vec![(0..n).collect()],
+            // 5.1: the file's first six channels; a file with fewer plays them on the front and the
+            // rest of the clip is silent until it is given a source
+            AudioChannels::Surround51 => vec![(0..6).map(|c| if c < n { c } else { SILENT_CHANNEL }).collect()],
+            AudioChannels::Adaptive => vec![(0..n).collect()],
         };
         Self { format, clips }
     }
@@ -500,6 +518,15 @@ pub enum AudioChannels {
     Stereo,
     Surround51,
     Adaptive,
+}
+
+impl AudioChannels {
+    /// Whether a clip of format `self` may sit on a track of format `track` (as in Premiere: standard
+    /// tracks take mono and stereo, mono tracks mono, 5.1 tracks 5.1; adaptive takes anything).
+    pub fn fits_track(self, track: AudioChannels) -> bool {
+        use AudioChannels::*;
+        matches!((track, self), (Adaptive, _) | (_, Adaptive) | (Stereo, Mono | Stereo) | (Mono, Mono) | (Surround51, Surround51))
+    }
 }
 
 /// A clip instance on a track.
@@ -1245,6 +1272,10 @@ pub struct Project {
     /// are media time. Shared (`Arc`) so undo snapshots don't copy them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub transcripts: BTreeMap<ItemId, std::sync::Arc<Transcript>>,
+    /// Subtitle / closed-caption tracks read from inside media files, keyed by the media item
+    /// (the Source and Program monitors can show them).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_captions: BTreeMap<ItemId, std::sync::Arc<SourceCaptions>>,
     /// Search bins (File ▸ New ▸ Search Bin): saved Find queries listed in the Project panel.
     /// Schema v11.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1361,6 +1392,7 @@ impl Project {
             next_id: 1,
             luts: Vec::new(),
             transcripts: BTreeMap::new(),
+            source_captions: BTreeMap::new(),
             search_bins: Vec::new(),
             source_graphics: BTreeMap::new(),
             narrations: BTreeMap::new(),
@@ -1393,7 +1425,7 @@ impl Project {
         }
         self.search_bins.iter().for_each(|b| see(b.id.0));
         // deleting an item leaves these entries behind: a new item taking that id would inherit them
-        self.transcripts.keys().chain(self.source_graphics.keys()).chain(self.narrations.keys()).for_each(|i| see(i.0));
+        self.transcripts.keys().chain(self.source_captions.keys()).chain(self.source_graphics.keys()).chain(self.narrations.keys()).for_each(|i| see(i.0));
         // `lut.import` names LUTs `lut<id>`
         self.luts.iter().filter_map(|l| l.id.strip_prefix("lut")?.parse().ok()).for_each(&mut see);
         fn mixer(m: &MixerStrip) -> impl Iterator<Item = u64> + '_ {
