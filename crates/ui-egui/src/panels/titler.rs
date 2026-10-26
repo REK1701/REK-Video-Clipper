@@ -454,6 +454,36 @@ fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipI
             }
         }
         if let Some(l) = sel {
+            let last = idx.len().saturating_sub(1);
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new("Layer order (the list is front first) and centering").color(t.text_dim).size(11.5));
+            // stacking order, then centring in the picture
+            ui.horizontal_wrapped(|ui| {
+                let mut small = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, on: bool| {
+                    let b = ui.add_enabled(on, egui::Button::new(egui::RichText::new(label).color(t.btn_text).size(12.0)).fill(t.btn_fill).corner_radius(12.0)).on_hover_text(tip);
+                    app.auto.add(&format!("titler.{id}"), b.rect, tip);
+                    b.clicked()
+                };
+                for (id, label, tip, to, on) in [
+                    ("front", "To front", "Move the layer to the front", "front", l < last),
+                    ("forward", "Forward", "Move the layer one step forward", "forward", l < last),
+                    ("backward", "Backward", "Move the layer one step back", "backward", l > 0),
+                    ("back", "To back", "Move the layer to the back", "back", l > 0),
+                ] {
+                    if small(ui, id, label, tip, on) {
+                        actions.push(("graphics.arrangeLayer".into(), json!({"clip": clip.0, "layer": l, "to": to})));
+                    }
+                }
+                for (id, label, tip, how) in [
+                    ("centerH", "Center left-right", "Center the object side to side in the picture", "hcenter"),
+                    ("centerV", "Center up-down", "Center the object up and down in the picture", "vcenter"),
+                ] {
+                    if small(ui, id, label, tip, true) {
+                        actions.push(("graphics.align".into(), json!({"clip": clip.0, "layers": [l], "align": how, "to": "frame"})));
+                    }
+                }
+            });
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(egui::RichText::new("Delete object").color(t.btn_text)).fill(t.danger).corner_radius(12.0)).clicked() {
                     actions.push(("graphics.deleteLayer".into(), json!({"clip": clip.0, "layer": l})));
