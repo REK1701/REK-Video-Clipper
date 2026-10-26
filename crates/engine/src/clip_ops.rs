@@ -826,6 +826,7 @@ fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
     s.project = std::sync::Arc::new(Project::new("Untitled"));
+    s.document_epoch = s.document_epoch.wrapping_add(1);
     s.history = Default::default();
     s.history.limit = 200;
     s.state = Session::default().state;
@@ -929,8 +930,12 @@ fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value> {
     let mut groups: BTreeMap<String, Vec<ItemId>> = BTreeMap::new();
     for it in s.project.items.values() {
         if let ItemKind::Media(m) = &it.kind {
-            // same file (or generator), interpretation and streams
-            let shape = (m.info.video.is_some(), m.info.has_audio(), m.info.duration);
+            let generator_rate = if matches!(&m.media, MediaRef::Generator(filmcraft_media::Generator::CountingLeader)) {
+                m.info.video.as_ref().map(|v| v.frame_rate)
+            } else {
+                None
+            };
+            let shape = (m.info.video.is_some(), m.info.has_audio(), m.info.duration, generator_rate);
             let key = serde_json::to_string(&(&m.media, &m.interpret, m.offline, shape)).unwrap_or_default();
             groups.entry(key).or_default().push(it.id);
         }
@@ -1276,8 +1281,15 @@ fn reinterpret_timeline_clips(s: &mut Session, clips: &[ClipId], format: AudioCh
 fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     let items: Vec<ItemId> =
         items_p(s, p).into_iter().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| m.info.has_audio())).collect();
+    // `channels` (or the timeline dialog's `timeline` flag) decides which branch runs: no project item
+    // selected used to fall into the timeline-clip branch too, so a stray `format` with an empty
+    // project selection (#1845) reset the selected clips' `source_channels` to `[]` instead of
+    // being rejected.
     let on_timeline = p.get("timeline").and_then(Value::as_bool) == Some(true);
-    if items.is_empty() || p.get("channels").is_some() || on_timeline {
+    if items.is_empty() && p.get("channels").is_none() && !on_timeline {
+        return Err(bad("clip.audioChannels", "select a clip with audio, or a project item to set its format"));
+    }
+    if p.get("channels").is_some() || on_timeline {
         // timeline audio clips: which source channels each plays (and, with a format, what they are)
         let clips = match (p.get("clipIds").and_then(Value::as_array), p.get("clips").and_then(Value::as_array)) {
             (Some(a), _) => a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect(),
