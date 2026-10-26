@@ -56,6 +56,8 @@ pub type PeakKey = (ItemId, usize);
 #[derive(Default)]
 pub struct TlState {
     pub drag: Option<Drag>,
+    /// The track whose name is being typed in its header: (track, text, the field still to take focus).
+    pub renaming_track: Option<(TrackId, String, bool)>,
     /// What the primary button went down on in the Timeline (#259); see [`Pressed`].
     pub pressed: Option<Pressed>,
     /// A drag or press aborted with Escape; ignores release until the button comes up (#580).
@@ -1487,6 +1489,9 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
         }
         let p = ui.painter().with_clip_rect(visible);
         p.rect_filled(hrect, 0.0, t.tl_header_bg);
+        // under every control of the header (they are made after it), so its right-click menu is
+        // for the parts that are not one
+        let hmenu = ui.interact(hrect.intersect(visible), egui::Id::new(("trackMenu", r.track.0)), Sense::click());
         // 0. colour label (#1186): a tint over the header, and the strip at its left edge, which
         // opens the colour menu
         let strip = Rect::from_min_max(hrect.min, pos2(hrect.min.x + 9.0, hrect.max.y));
@@ -1619,10 +1624,49 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
             let kr = small(x + 64.0, upper_y);
             super::timeline_automation::header_button(app, ui, seq, r, kr, visible, &label, t);
         }
-        // 5. name on the lower line (or inline when short)
-        if hrect.height() >= 40.0 {
-            p.text(pos2(hrect.min.x + 94.0, hrect.min.y + 34.0), Align2::LEFT_CENTER, &tr.name, Tokens::ui(11.0), t.text_dim);
+        // 5. name on the lower line (or inline when short); double-click it, or right-click the header
+        // ▸ Rename Track, to change it
+        let name_at = if hrect.height() >= 40.0 { hrect.min.y + 34.0 } else { hrect.center().y };
+        let name_rect = Rect::from_min_max(pos2(hrect.min.x + 92.0, name_at - 9.0), pos2(hrect.max.x - 4.0, name_at + 9.0));
+        let renaming_here = app.tl.renaming_track.as_ref().is_some_and(|(id, ..)| *id == r.track);
+        if renaming_here {
+            if let Some((_, text, fresh)) = app.tl.renaming_track.as_mut() {
+                let edit = egui::TextEdit::singleline(text).font(Tokens::ui(11.0)).desired_width(name_rect.width()).margin(vec2(2.0, 1.0));
+                let resp = ui.put(name_rect, edit);
+                app.auto.add(&format!("timeline.track.{label}.nameField"), name_rect, "Track name");
+                if std::mem::take(fresh) {
+                    resp.request_focus();
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+                        state.store(ui.ctx(), resp.id);
+                    }
+                }
+                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if escape {
+                    app.tl.renaming_track = None;
+                } else if enter || resp.lost_focus() {
+                    let name = text.clone();
+                    app.tl.renaming_track = None;
+                    actions.push(("timeline.renameTrack".into(), json!({"track": r.track.0, "name": name})));
+                }
+            }
+        } else {
+            if hrect.height() >= 40.0 {
+                p.text(pos2(name_rect.min.x + 2.0, name_at), Align2::LEFT_CENTER, &tr.name, Tokens::ui(11.0), t.text_dim);
+            }
+            app.auto.add(&format!("timeline.track.{label}.name"), name_rect.intersect(visible), &tr.name);
         }
+        // the menu of the whole header (the part over its lower right is the `hdr` widget below)
+        let track_menu = |app: &mut FilmcraftApp, ui: &mut egui::Ui| {
+            let rename = ui.button(tl!("Rename Track"));
+            app.auto.add(&format!("timeline.track.{label}.menu.rename"), rename.rect, "Rename Track");
+            if rename.clicked() {
+                app.tl.renaming_track = Some((r.track, tr.name.clone(), true));
+                ui.close();
+            }
+        };
+        hmenu.context_menu(|ui| track_menu(app, ui));
         // an audio track says what it is: Mono / Stereo / 5.1 / Adaptive
         if r.kind == TrackKind::Audio && hrect.height() >= 54.0 {
             let (word, tip) = match tr.channels {
@@ -1665,9 +1709,15 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
             egui::Id::new(("hdr", r.track.0)),
             Sense::click(),
         );
+        resp.context_menu(|ui| track_menu(app, ui));
         if resp.double_clicked() {
-            let h = if r.kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
-            *h = if *h < 50.0 { 64.0 } else { 30.0 };
+            if resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).is_some_and(|pos| name_rect.contains(pos)) {
+                // on the name: change it (elsewhere on the header, the track's height toggles)
+                app.tl.renaming_track = Some((r.track, tr.name.clone(), true));
+            } else {
+                let h = if r.kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
+                *h = if *h < 50.0 { 64.0 } else { 30.0 };
+            }
         }
     }
     // column separator
@@ -2152,10 +2202,10 @@ fn preview_drag(app: &FilmcraftApp, seq: &Sequence, out: &mut HashMap<ClipId, (T
     let Some(d) = &app.tl.drag else { return };
     match d {
         Drag::Move { new_track: Some(_), .. } => {}
-        Drag::Move { clips, offset, track_delta, .. } => {
+        Drag::Move { clips, offset, track_delta, start_track, .. } => {
             for c in clips {
                 if let Some((tid, it)) = seq.find_item(*c) {
-                    let dest = shift_track(seq, tid, *track_delta);
+                    let dest = drag_dest(seq, tid, *start_track, *track_delta);
                     out.insert(*c, ((it.start + *offset).max(Tick::ZERO), it.duration, dest));
                 }
             }
@@ -2214,7 +2264,7 @@ fn preview_drag(app: &FilmcraftApp, seq: &Sequence, out: &mut HashMap<ClipId, (T
 /// transition does not ride along on a clip whose partner stays. Returns the transition's
 /// `(start, end, destination track)` when the drag carries it.
 fn move_transition_preview(app: &FilmcraftApp, seq: &Sequence, trn: &filmcraft_project::Transition) -> Option<(Tick, Tick, TrackId)> {
-    let Some(Drag::Move { clips, offset, track_delta, .. }) = &app.tl.drag else { return None };
+    let Some(Drag::Move { clips, offset, track_delta, start_track, .. }) = &app.tl.drag else { return None };
     let endpoints: Vec<ClipId> = [trn.from, trn.to].into_iter().flatten().collect();
     // where each clip it sits on that moves lands (the same track shift as the clip preview), and
     // by how much: clamped like the drop clamps each clip's start
@@ -2225,7 +2275,7 @@ fn move_transition_preview(app: &FilmcraftApp, seq: &Sequence, trn: &filmcraft_p
                 return None;
             }
             let (tid, it) = seq.find_item(*c)?;
-            let dest = shift_track(seq, tid, *track_delta)?;
+            let dest = drag_dest(seq, tid, *start_track, *track_delta)?;
             Some((dest, (it.start + *offset).max(Tick::ZERO) - it.start))
         })
         .collect();
@@ -2253,21 +2303,38 @@ fn marquee_clips(seq: &Sequence, layout: &Layout, r: Rect) -> Vec<ClipId> {
 /// A move previews the same track-lock restrictions as its eventual edit.
 fn drag_is_locked(session: &filmcraft_engine::Session, seq: &Sequence, drag: &Drag) -> bool {
     let clips = match drag {
-        Drag::Move { clips, track_delta, .. } => return move_is_locked(seq, clips, *track_delta),
+        Drag::Move { clips, track_delta, start_track, .. } => return move_is_locked(seq, clips, Some(*start_track), *track_delta),
         Drag::Trim { clip, .. } | Drag::Stretch { clip, .. } | Drag::Remix { clip, .. } | Drag::Slip { clip, .. } | Drag::Slide { clip, .. } => vec![*clip],
         Drag::Roll { left, right, .. } => vec![*left, *right],
         Drag::Transition { id, .. } => return seq.all_tracks().any(|t| t.locked && t.transitions.iter().any(|tr| tr.id == *id)),
         _ => return false,
     };
-    move_is_locked(seq, &filmcraft_engine::commands::with_links(session, &clips), 0)
+    move_is_locked(seq, &filmcraft_engine::commands::with_links(session, &clips), None, 0)
 }
 
-fn move_is_locked(seq: &Sequence, clips: &[ClipId], delta: i32) -> bool {
+/// Whether any of `clips` sits on a locked track, or would land on one when the group is dragged
+/// `delta` tracks from the track `start` it was grabbed on.
+fn move_is_locked(seq: &Sequence, clips: &[ClipId], start: Option<TrackId>, delta: i32) -> bool {
     clips.iter().any(|clip| {
         seq.find_item(*clip).is_some_and(|(track, _)| {
-            seq.track(track).is_some_and(|t| t.locked) || shift_track(seq, track, delta).and_then(|id| seq.track(id)).is_some_and(|t| t.locked)
+            let dest = match start {
+                Some(start) => drag_dest(seq, track, start, delta),
+                None => shift_track(seq, track, delta),
+            };
+            seq.track(track).is_some_and(|t| t.locked) || dest.and_then(|id| seq.track(id)).is_some_and(|t| t.locked)
         })
     })
+}
+
+/// Where a clip of a dragged group lands when the group is dragged `delta` tracks. Only the clips
+/// on tracks of the kind of the one grabbed (`start`) change tracks: a linked clip of the other
+/// kind (a picture's sound, a sound's picture) keeps its own track and only follows in time, as in
+/// Premiere. The sound of a clip dragged up stays where it is, to be moved by hand if wanted.
+fn drag_dest(seq: &Sequence, tid: TrackId, start: TrackId, delta: i32) -> Option<TrackId> {
+    match (seq.track(tid).map(|t| t.kind), seq.track(start).map(|t| t.kind)) {
+        (Some(kind), Some(grabbed)) if kind != grabbed => Some(tid),
+        _ => shift_track(seq, tid, delta),
+    }
 }
 
 fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<TrackId> {
@@ -2620,7 +2687,7 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
                     } else {
                         filmcraft_engine::commands::with_links(&app.session, &[clip])
                     };
-                    move_is_locked(seq, &clips, 0)
+                    move_is_locked(seq, &clips, None, 0)
                 }
                 _ => false,
             };
@@ -2915,7 +2982,7 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
                     (Some(c), Some(s)) if c.kind == s.kind => c.index as i32 - s.index as i32,
                     _ => 0,
                 };
-                if move_is_locked(seq, &clips, track_delta) {
+                if move_is_locked(seq, &clips, Some(start_track), track_delta) {
                     ctx.set_cursor_icon(CursorIcon::NotAllowed);
                     Some(Drag::Move { clips, grab_tick, start_track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
                 } else {
@@ -3030,9 +3097,17 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
         let cancelled = std::mem::take(&mut app.tl.cancelled);
         if !cancelled && let Some(d) = app.tl.drag.take() {
             let r = match d {
-                Drag::Move { clips, offset, track_delta, new_track, copy, .. } if offset != Tick::ZERO || track_delta != 0 || new_track.is_some() => {
-                    // #1104: dropped past the last track, the clips go onto a new one
-                    let to = |tid| new_track.map_or_else(|| json!(shift_track(seq, tid, track_delta).unwrap_or(tid).0), |_| json!("new"));
+                Drag::Move { clips, offset, track_delta, new_track, copy, start_track, .. } if offset != Tick::ZERO || track_delta != 0 || new_track.is_some() => {
+                    // #1104: dropped past the last track, the clips go onto a new one. Only the clips of
+                    // the grabbed clip's kind change tracks (see `drag_dest`).
+                    let grabbed = seq.track(start_track).map(|t| t.kind);
+                    let to = |tid: TrackId| {
+                        if seq.track(tid).map(|t| t.kind) != grabbed {
+                            json!(tid.0)
+                        } else {
+                            new_track.map_or_else(|| json!(shift_track(seq, tid, track_delta).unwrap_or(tid).0), |_| json!("new"))
+                        }
+                    };
                     let mut seen = std::collections::HashSet::new();
                     let moves: Vec<Value> = clips
                         .iter()

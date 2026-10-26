@@ -627,6 +627,8 @@ fn move_existing_clip_to_a_new_track(audio: bool, linked: bool) {
         assert!(original.link.is_some());
         other.iter().flat_map(|t| &t.items).find(|i| i.link == original.link).unwrap().clone()
     });
+    // a linked partner keeps its own track when the grabbed clip goes to a new one (as in Premiere)
+    let partner_track = partner.as_ref().map(|p| q.find_item(p.id).unwrap().0);
     let layout = d.app().tl.layout.as_ref().unwrap();
     let row = layout.rows.iter().find(|r| r.track == tracks[0].id).unwrap();
     let outer = layout.rows.iter().find(|r| r.track == tracks.last().unwrap().id).unwrap();
@@ -668,9 +670,9 @@ fn move_existing_clip_to_a_new_track(audio: bool, linked: bool) {
     assert_eq!(q.find_item(clip).unwrap().0, tracks.last().unwrap().id);
     assert_eq!(q.find_item(clip).unwrap().1, &original);
     let other = if audio { &q.video_tracks } else { &q.audio_tracks };
-    assert_eq!(other.len(), other_count + usize::from(linked));
+    assert_eq!(other.len(), other_count, "no track is made for the linked clip of the other kind");
     if let Some(partner) = partner {
-        assert_eq!(q.find_item(partner.id).unwrap().0, other.last().unwrap().id);
+        assert_eq!(Some(q.find_item(partner.id).unwrap().0), partner_track, "the partner stays on its track");
         assert_eq!(q.find_item(partner.id).unwrap().1, &partner);
     }
     assert_eq!(d.app().session.history.undo.len(), undo + 1);
@@ -692,12 +694,12 @@ fn existing_audio_clip_drag_below_tracks_adds_a_track() {
 }
 
 #[test]
-fn linked_video_drag_adds_video_and_audio_tracks() {
+fn linked_video_drag_adds_a_video_track_only() {
     move_existing_clip_to_a_new_track(false, true);
 }
 
 #[test]
-fn linked_audio_drag_adds_audio_and_video_tracks() {
+fn linked_audio_drag_adds_an_audio_track_only() {
     move_existing_clip_to_a_new_track(true, true);
 }
 

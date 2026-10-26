@@ -205,6 +205,9 @@ pub(crate) fn marker_color_p(p: &Value, cmd: &str) -> Result<Option<Label>> {
         bad(cmd, format!("unknown marker color {v}; use one of: {}", names.join(", ")))
     })
 }
+/// Longest track name `timeline.renameTrack` keeps.
+const MAX_TRACK_NAME: usize = 64;
+
 pub(crate) fn str_p<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)
 }
@@ -3124,6 +3127,24 @@ fn build() -> Vec<CommandSpec> {
                 Ok(Value::Null)
             }
         ),
+        cmd!("timeline.renameTrack", "Rename Track", [], None, r#"{"track":"V1"|id,"name":str ("" = the default name)}"#, has_seq, |s, p| {
+            let tr = track_p(s, p, "track", "timeline.renameTrack")?.ok_or_else(|| bad("timeline.renameTrack", "need `track`"))?;
+            let asked = str_p(p, "name").ok_or_else(|| bad("timeline.renameTrack", "need `name`"))?;
+            // one line, without stray spaces, of a sane length; nothing at all gives the track its default name back
+            let name: String = asked.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_TRACK_NAME).collect();
+            let name = name.trim().to_string();
+            s.edit_sequence("Rename Track", |q, _, _| {
+                let (kind, index) = [(TrackKind::Video, &q.video_tracks), (TrackKind::Audio, &q.audio_tracks)]
+                    .into_iter()
+                    .find_map(|(kind, tracks)| tracks.iter().position(|t| t.id == tr).map(|i| (kind, i)))
+                    .ok_or(filmcraft_edit::EditError::NoTrack(tr))?;
+                let name = if name.is_empty() { format!("{} {}", if kind == TrackKind::Video { "Video" } else { "Audio" }, index + 1) } else { name };
+                q.track_mut(tr).ok_or(filmcraft_edit::EditError::NoTrack(tr))?.name = name;
+                Ok(())
+            })?;
+            let shown = s.active_sequence().and_then(|q| q.track(tr)).map(|t| t.name.clone()).unwrap_or_default();
+            Ok(json!({"name": shown}))
+        }),
         cmd!("timeline.setTargeting", "Track Targeting", [], None, r#"{"track":"V1"|id,"targeted":bool?,"sourcePatch":bool?}"#, has_seq, |s, p| {
             let tr = track_p(s, p, "track", "timeline.setTargeting")?.ok_or_else(|| bad("timeline.setTargeting", "need `track`"))?;
             let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
