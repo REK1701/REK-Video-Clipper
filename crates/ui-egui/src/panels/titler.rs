@@ -23,6 +23,8 @@ use crate::theme::Tokens;
 #[derive(Default)]
 pub struct TitlerUi {
     pub open: bool,
+    /// The designer is in a window of its own (it can leave the main window, onto another screen).
+    pub popped: bool,
     /// Hide the safe-title / safe-action margins.
     safe_off: bool,
     /// The name typed for saving the title to the project, and the clip it belongs to.
@@ -137,6 +139,10 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !app.rek.titler.open {
         return;
     }
+    if app.rek.titler.popped {
+        show_popped(app, ctx);
+        return;
+    }
     let mut open = true;
     egui::Window::new("Legacy Title Designer").id(egui::Id::new("rek-titler")).open(&mut open).default_size([1180.0, 740.0]).min_size([900.0, 560.0]).resizable(true).collapsible(false).show(ctx, |ui| {
         body(app, ui);
@@ -144,6 +150,30 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !open {
         app.rek.titler.open = false;
     }
+}
+
+/// The designer in an operating-system window of its own. Where the platform cannot make one, egui
+/// shows it as an ordinary window inside the main one.
+fn show_popped(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let builder = egui::ViewportBuilder::default().with_title("Legacy Title Designer").with_inner_size([1180.0, 740.0]).with_min_inner_size([900.0, 560.0]);
+    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("rek-titler-window"), builder, |ctx, class| {
+        if class == egui::ViewportClass::EmbeddedWindow {
+            let mut open = true;
+            egui::Window::new("Legacy Title Designer").id(egui::Id::new("rek-titler")).open(&mut open).default_size([1180.0, 740.0]).resizable(true).collapsible(false).show(ctx, |ui| {
+                body(app, ui);
+            });
+            if !open {
+                app.rek.titler.open = false;
+            }
+            return;
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(app.tokens.panel_bg).inner_margin(egui::Margin::same(10))).show(ctx, |ui| {
+            body(app, ui);
+        });
+        if ctx.input(|i| i.viewport().close_requested()) {
+            app.rek.titler.open = false;
+        }
+    });
 }
 
 fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -324,6 +354,13 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 Err(e) => app.ui.status = e.to_string(),
             }
         }
+    }
+
+    // ---- pop out into a window of its own, or back into the main window
+    let label = if app.rek.titler.popped { "Dock" } else { "Pop out" };
+    let pop_r = Rect::from_min_size(pos2(full.max.x - 80.0, styles.min.y + 64.0), vec2(80.0, 28.0));
+    if pill_at(ui, app, pop_r, "titler.popout", label, false) {
+        app.rek.titler.popped = !app.rek.titler.popped;
     }
 
     // ---- act
