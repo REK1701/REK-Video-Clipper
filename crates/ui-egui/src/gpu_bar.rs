@@ -23,8 +23,19 @@ pub struct GpuCard {
 pub trait GpuMeter: Send {
     /// The cards of the computer.
     fn cards(&self) -> Vec<GpuCard>;
-    /// How busy each card is, in the order of `cards`: (0 to 100 percent, memory in use in MB).
-    fn loads(&self) -> Vec<(f32, u32)>;
+    /// How busy each card is, in the order of `cards`.
+    fn loads(&self) -> Vec<GpuLoad>;
+}
+
+/// How busy a card is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuLoad {
+    /// 0 to 100 percent, all programs together.
+    pub utilization: f32,
+    /// Memory in use, in MB.
+    pub vram_used_mb: u32,
+    /// The part of `utilization` that is this app's own.
+    pub app_utilization: f32,
 }
 
 /// Width of one card's meter: name, bar and percentage.
@@ -95,7 +106,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     let running = app.gpu.as_ref().map(|g| g.render_state.adapter.get_info().name);
     let placement = crate::panels::rek_models::placement(app);
     for (i, card) in cards.iter().enumerate().rev() {
-        let (utilization, vram_used_mb) = loads.get(i).copied().unwrap_or_default();
+        let GpuLoad { utilization, vram_used_mb, app_utilization } = loads.get(i).copied().unwrap_or_default();
         let block = Rect::from_min_max(pos2(right - METER_W, rect.center().y - 9.0), pos2(right, rect.center().y + 9.0));
         right = block.min.x - 10.0;
         if block.min.x < rect.min.x + 360.0 {
@@ -118,6 +129,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         };
         painter.rect_filled(bar, 3.0, t.separator);
         painter.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * fraction).max(if utilization > 0.5 { 2.0 } else { 0.0 }), bar.height())), 3.0, colour);
+        // this app's own share of it, brighter, from the left
+        if app_utilization > 0.5 {
+            let own = (bar.width() * (app_utilization / 100.0).clamp(0.0, fraction)).max(2.0);
+            painter.rect_filled(Rect::from_min_size(bar.min, vec2(own, bar.height())), 3.0, t.tab_text_active);
+        }
         painter.text(pos2(block.max.x, block.center().y), Align2::RIGHT_CENTER, format!("{utilization:.0}%"), Tokens::ui(10.5), t.text_dim);
         let id = format!("topbar.gpu.meter.{i}");
         app.auto.add(&id, block, &format!("{}: {utilization:.0}%", card.name));
@@ -126,6 +142,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         ui.interact(block, egui::Id::new(("gpu-meter", i)), Sense::hover()).on_hover_ui(|ui| {
             ui.label(egui::RichText::new(&card.name).strong());
             ui.label(format!("{}: {utilization:.0}%", tl!("Busy")));
+            ui.label(format!("{}: {app_utilization:.0}%   ({}: {:.0}%)", tl!("This app"), tl!("other programs"), (utilization - app_utilization).max(0.0)));
             ui.label(format!("{}: {:.1} / {:.1} GB", tl!("Memory"), f64::from(vram_used_mb) / 1024.0, card.vram_mb as f64 / 1024.0));
             if editor_here {
                 ui.label(tl!("The editor and its renders are using this card"));

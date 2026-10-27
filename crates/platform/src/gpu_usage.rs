@@ -28,6 +28,8 @@ pub struct Load {
     pub utilization: f32,
     /// Dedicated memory in use, by all programs.
     pub vram_used_mb: u32,
+    /// The part of `utilization` that is this program's own (the same kind of work, 0 to 100).
+    pub app_utilization: f32,
 }
 
 /// The cards of this computer, found once.
@@ -83,7 +85,7 @@ impl Drop for Monitor {
 
 /// The load of each card from the counters' instances: `(instance name, value)` for the engines'
 /// utilization and for the memory in use. A card's instances carry its LUID in their names.
-fn load_of(adapter: &Adapter, engines: &[(String, f64)], memory: &[(String, f64)], vram_bytes_known: bool) -> Load {
+fn load_of(adapter: &Adapter, engines: &[(String, f64)], memory: &[(String, f64)], vram_bytes_known: bool, own_pid: u32) -> Load {
     let tag = format!("luid_0x{:08x}_0x{:08x}", adapter.luid_high as u32, adapter.luid_low);
     let of_card = |name: &&(String, f64)| name.0.to_ascii_lowercase().contains(&tag);
     let used: f64 = memory.iter().filter(of_card).map(|(_, v)| *v).sum();
@@ -98,8 +100,20 @@ fn load_of(adapter: &Adapter, engines: &[(String, f64)], memory: &[(String, f64)
         }
     }
     let utilization = per_kind.iter().map(|(_, v)| *v).fold(0.0_f64, f64::max).clamp(0.0, 100.0);
+    // this program's own work on the card: the same sum, over its instances only (`pid_<n>_`)
+    let own = format!("pid_{own_pid}_");
+    let mut own_kinds: Vec<(String, f64)> = Vec::new();
+    for (name, value) in engines.iter().filter(of_card).filter(|(n, _)| n.to_ascii_lowercase().contains(&own)) {
+        let lower = name.to_ascii_lowercase();
+        let kind = lower.split("engtype_").nth(1).unwrap_or("other").to_string();
+        match own_kinds.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, sum)) => *sum += *value,
+            None => own_kinds.push((kind, *value)),
+        }
+    }
+    let app_utilization = own_kinds.iter().map(|(_, v)| *v).fold(0.0_f64, f64::max).clamp(0.0, utilization);
     let used_mb = if vram_bytes_known { (used / (1024.0 * 1024.0)).clamp(0.0, f64::from(u32::MAX)) as u32 } else { 0 };
-    Load { utilization: utilization as f32, vram_used_mb: used_mb }
+    Load { utilization: utilization as f32, vram_used_mb: used_mb, app_utilization: app_utilization as f32 }
 }
 
 #[cfg(target_os = "windows")]
@@ -203,7 +217,8 @@ mod imp {
         let engines = if engine_ok { unsafe { read_array(engine_counter) } } else { Vec::new() };
         // SAFETY: `query` is open and nothing uses it after this.
         unsafe { PdhCloseQuery(query) };
-        Some(adapters.iter().map(|a| load_of(a, &engines, &memory, memory_ok)).collect())
+        let own = std::process::id();
+        Some(adapters.iter().map(|a| load_of(a, &engines, &memory, memory_ok, own)).collect())
     }
 }
 
@@ -240,18 +255,20 @@ mod tests {
             ("luid_0x00000000_0x0000f0a1_phys_0".to_string(), 2.0 * 1024.0 * 1024.0 * 1024.0),
             ("luid_0x00000000_0x0000f0a2_phys_0".to_string(), 1024.0 * 1024.0 * 1024.0),
         ];
-        let first = load_of(&adapter(0xf0a1), &engines, &memory, true);
-        assert_eq!((first.utilization, first.vram_used_mb), (55.0, 2048));
-        let second = load_of(&adapter(0xf0a2), &engines, &memory, true);
-        assert_eq!((second.utilization, second.vram_used_mb), (90.0, 1024));
-        let none = load_of(&adapter(0xbeef), &engines, &memory, true);
+        let first = load_of(&adapter(0xf0a1), &engines, &memory, true, 10);
+        assert_eq!((first.utilization, first.vram_used_mb, first.app_utilization), (55.0, 2048, 30.0), "program 10 is 30 of the 55");
+        let second = load_of(&adapter(0xf0a2), &engines, &memory, true, 10);
+        assert_eq!((second.utilization, second.vram_used_mb, second.app_utilization), (90.0, 1024, 90.0));
+        let other = load_of(&adapter(0xf0a1), &engines, &memory, true, 99);
+        assert_eq!(other.app_utilization, 0.0, "a program that is not on the card has none");
+        let none = load_of(&adapter(0xbeef), &engines, &memory, true, 10);
         assert_eq!(none, Load::default());
     }
 
     #[test]
     fn load_is_kept_within_bounds() {
         let engines = vec![("luid_0x00000000_0x00000001_engtype_3D".to_string(), 450.0), ("luid_0x00000000_0x00000001_engtype_3D".to_string(), -3.0)];
-        assert_eq!(load_of(&adapter(1), &engines, &[], false).utilization, 100.0);
+        assert_eq!(load_of(&adapter(1), &engines, &[], false, 1).utilization, 100.0);
     }
 
     #[test]

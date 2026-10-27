@@ -172,8 +172,12 @@ impl filmcraft_ui_egui::gpu_bar::GpuMeter for CardMeter {
         filmcraft_platform::gpu_usage::adapters().iter().map(|a| filmcraft_ui_egui::gpu_bar::GpuCard { name: a.name.clone(), vram_mb: a.vram_mb }).collect()
     }
 
-    fn loads(&self) -> Vec<(f32, u32)> {
-        self.0.latest().into_iter().map(|l| (l.utilization, l.vram_used_mb)).collect()
+    fn loads(&self) -> Vec<filmcraft_ui_egui::gpu_bar::GpuLoad> {
+        self.0
+            .latest()
+            .into_iter()
+            .map(|l| filmcraft_ui_egui::gpu_bar::GpuLoad { utilization: l.utilization, vram_used_mb: l.vram_used_mb, app_utilization: l.app_utilization })
+            .collect()
     }
 }
 

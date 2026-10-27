@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
-use filmcraft_ui_egui::gpu_bar::{GpuCard, GpuMeter};
+use filmcraft_ui_egui::gpu_bar::{GpuCard, GpuLoad, GpuMeter};
 use serde_json::{Value, json};
 
 struct Cards(Vec<(&'static str, u64, f32, u32)>);
@@ -15,8 +15,8 @@ impl GpuMeter for Cards {
     fn cards(&self) -> Vec<GpuCard> {
         self.0.iter().map(|c| GpuCard { name: c.0.into(), vram_mb: c.1 }).collect()
     }
-    fn loads(&self) -> Vec<(f32, u32)> {
-        self.0.iter().map(|c| (c.2, c.3)).collect()
+    fn loads(&self) -> Vec<GpuLoad> {
+        self.0.iter().map(|c| GpuLoad { utilization: c.2, vram_used_mb: c.3, app_utilization: c.2 / 2.0 }).collect()
     }
 }
 
