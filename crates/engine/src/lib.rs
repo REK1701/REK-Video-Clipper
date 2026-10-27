@@ -477,6 +477,9 @@ pub struct Session {
     pub offline: relink::OfflineState,
     /// Proxy / ingest / project-manager jobs whose results still have to be applied to the project.
     pub media_jobs: Vec<proxies::PendingJob>,
+    /// Auto Proxy: the document (`document_epoch`) and the items of it already given a proxy or a
+    /// try at one, so a file that cannot be proxied is not retried every frame.
+    pub auto_proxy_tried: (u64, std::collections::HashSet<ItemId>),
     /// Mask tracking jobs whose keyframes are still being written.
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
@@ -584,6 +587,7 @@ impl Session {
             shortcuts: shortcuts::Shortcuts::new(),
             offline: Default::default(),
             media_jobs: Vec::new(),
+            auto_proxy_tried: Default::default(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             presets: Default::default(),
@@ -679,6 +683,7 @@ impl Session {
     /// results of finished proxy / ingest jobs.
     pub fn poll_persistence(&mut self) {
         proxies::poll(self);
+        proxies::auto_sweep(self);
         masks::poll(self);
         scene_detect::poll(self);
         export_tools::pump_queue(self, false);

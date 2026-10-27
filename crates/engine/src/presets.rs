@@ -77,6 +77,18 @@ pub struct EffectPreset {
     pub builtin: bool,
 }
 
+impl EffectPreset {
+    /// The Lumetri Color instance of a saved look: a preset that is exactly one Lumetri Color
+    /// effect (what Save Preset makes of the Lumetri Color panel). The Effects panel lists these
+    /// under Lumetri Presets ▸ Saved Looks, with a thumbnail.
+    pub fn lumetri_look(&self) -> Option<&EffectInstance> {
+        match self.effects.as_slice() {
+            [e] if e.effect == "lumetri" => Some(e),
+            _ => None,
+        }
+    }
+}
+
 fn hd() -> (u32, u32) {
     (1920, 1080)
 }
@@ -92,6 +104,8 @@ struct PresetFile {
 #[derive(Default)]
 pub struct PresetLibrary {
     pub user: Vec<EffectPreset>,
+    /// Bumped whenever the user presets change (thumbnails of saved looks are cached by it).
+    pub revision: u64,
     dir: Option<PathBuf>,
 }
 
@@ -106,8 +120,10 @@ impl PresetLibrary {
                 Err(e) => log::warn!("{}: {e}", path.display()),
             }
         }
+        self.revision = self.revision.wrapping_add(1);
     }
-    fn persist(&self) -> std::result::Result<(), String> {
+    fn persist(&mut self) -> std::result::Result<(), String> {
+        self.revision = self.revision.wrapping_add(1);
         let Some(d) = &self.dir else { return Ok(()) };
         let _ = std::fs::create_dir_all(d);
         let bytes = file_bytes(&self.user);

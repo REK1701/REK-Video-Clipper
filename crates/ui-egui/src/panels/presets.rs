@@ -2,7 +2,12 @@
 //! onto a clip or double-click to apply to the selection; right-click a user preset to delete or
 //! export it) and the Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
 //!
-//! Automation ids: `effects.preset.<name>`, `savePreset.name`, `savePreset.description`,
+//! Save Preset… is offered by every place that edits an effect: Effect Controls (right-click the
+//! effect), the Lumetri Color panel (header button and right-click) and the audio Clip Fx
+//! Editor windows. User presets can be renamed, deleted and exported from their right-click menu;
+//! a saved Lumetri Color effect is also listed under Lumetri Presets ▸ Saved Looks (`effects.rs`).
+//!
+//! Automation ids: `effects.preset.<name>`, `effects.presetMenu.<item>`, `savePreset.name`, `savePreset.description`,
 //! `savePreset.keyframes.<scale|anchorIn|anchorOut|none>`, `savePreset.ok`, `savePreset.cancel`.
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
@@ -44,22 +49,69 @@ pub fn folder_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> O
         if resp.double_clicked() {
             action = Some(("presets.apply".to_string(), p.name.clone()));
         }
-        resp.context_menu(|ui| {
-            if !p.builtin && ui.button(tl!("Delete Preset")).clicked() {
-                action = Some(("presets.delete".to_string(), p.name.clone()));
-                ui.close();
-            }
-            if ui.button(tl!("Export Preset…")).clicked() {
-                action = Some(("presets.export".to_string(), p.name.clone()));
-                ui.close();
-            }
-            if ui.button(tl!("Import Presets…")).clicked() {
-                action = Some(("presets.import".to_string(), String::new()));
-                ui.close();
-            }
-        });
+        if let Some(a) = row_menu(app, &resp, &p.name, p.builtin) {
+            action = Some(a);
+        }
     }
     action
+}
+
+/// Right-click menu of a preset in the Effects panel (the Presets bin, and a saved Lumetri look
+/// under Lumetri Presets): Apply to Selected Clips, Rename Preset…, Delete Preset (user presets
+/// only), Export Preset…, Import Presets…. Automation ids `effects.presetMenu.<item>`. The
+/// command to run, with the preset's name, when one is chosen.
+pub fn row_menu(app: &mut FilmcraftApp, resp: &egui::Response, name: &str, builtin: bool) -> Option<(String, String)> {
+    let mut action = None;
+    resp.context_menu(|ui| {
+        let mut item = |ui: &mut egui::Ui, id: &str, label: &str, cmd: &str, with_name: bool| {
+            let b = ui.button(label);
+            app.auto.add(&format!("effects.presetMenu.{id}"), b.rect, label);
+            if b.clicked() {
+                action = Some((cmd.to_string(), if with_name { name.to_string() } else { String::new() }));
+                ui.close();
+            }
+        };
+        item(ui, "applyPreset", tl!("Apply to Selected Clips"), "presets.apply", true);
+        if !builtin {
+            item(ui, "rename", tl!("Rename Preset…"), "presets.rename", true);
+            item(ui, "delete", tl!("Delete Preset"), "presets.delete", true);
+        }
+        item(ui, "export", tl!("Export Preset…"), "presets.export", true);
+        item(ui, "import", tl!("Import Presets…"), "presets.import", false);
+    });
+    action
+}
+
+/// The Rename Preset dialog (`presets.rename`). Automation ids `renamePreset.name`,
+/// `renamePreset.ok`, `renamePreset.cancel`.
+pub fn rename_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some((from, mut to)) = app.ui.rename_preset.clone() else { return };
+    let mut open = true;
+    let mut close = false;
+    let mut apply = false;
+    egui::Window::new(tl!("Rename Preset")).id(egui::Id::new("Rename Preset")).open(&mut open).collapsible(false).resizable(false).default_width(300.0).show(
+        ctx,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tl!("Name:"));
+                let r = ui.text_edit_singleline(&mut to);
+                app.auto.add("renamePreset.name", r.rect, "Name");
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let c = ui.button(tl!("Cancel"));
+                app.auto.add("renamePreset.cancel", c.rect, "Cancel");
+                let o = ui.add_enabled(!to.trim().is_empty() && to.trim() != from, egui::Button::new(tl!("OK")));
+                app.auto.add("renamePreset.ok", o.rect, "OK");
+                apply = o.clicked();
+                close = apply || c.clicked();
+            });
+        },
+    );
+    app.ui.rename_preset = if close || !open { None } else { Some((from.clone(), to.clone())) };
+    if apply && let Err(e) = app.session.execute("presets.rename", json!({"name": from, "to": to.trim()})) {
+        app.ui.status = e.to_string();
+    }
 }
 
 /// Run a Presets-bin action.
@@ -67,6 +119,10 @@ pub fn run(app: &mut FilmcraftApp, cmd: &str, name: &str) {
     let r = match cmd {
         "presets.apply" => app.session.execute(cmd, json!({"preset": name})),
         "presets.delete" => app.session.execute(cmd, json!({"name": name})),
+        "presets.rename" => {
+            app.ui.rename_preset = Some((name.to_string(), name.to_string()));
+            return;
+        }
         "presets.export" => {
             let name = name.to_string();
             app.pick_ui(FileDialog::save_as(tl!("Effect presets"), &["json"], &format!("{name}.json")), move |app, paths| {

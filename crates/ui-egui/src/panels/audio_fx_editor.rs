@@ -197,6 +197,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let mut ed = Ed { t: app.tokens, fx: &fx_id, target: &target, inst, mt, drafts, acts: Vec::new(), autos: Vec::new() };
         let mut open = true;
         let mut closed = false;
+        let mut save_preset = false;
         egui::Window::new(title).id(egui::Id::new(("fx-editor", &k))).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             match ed.fx {
                 "parametric_eq" => parametric(ui, &mut ed),
@@ -211,8 +212,18 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 if r.clicked() {
                     closed = true;
                 }
+                // a clip's effect can be saved as a preset (a mixer insert belongs to its track, not a clip)
+                if matches!(ed.target, FxTarget::Clip { .. }) {
+                    let r = ui.button(tl!("Save Preset…"));
+                    ed.auto(format!("fxEditor.{}.savePreset", ed.fx), r.rect, "Save Preset…");
+                    save_preset = r.clicked();
+                }
             });
         });
+        if save_preset && let FxTarget::Clip { clip, index } = &target {
+            let name = ed.inst.def().map_or("Effect", |d| d.name);
+            crate::panels::presets::open_save(app, *clip, vec![*index], name);
+        }
         // drafts that were committed are dropped once the project shows them
         let committed: Vec<String> = ed
             .acts

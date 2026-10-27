@@ -180,6 +180,16 @@ fn parametric_eq_editor_from_effect_controls() {
     assert!(g > 3.0, "mid gain after drag: {g}");
     assert_eq!(d.undo_len(), undo0 + 2, "frequency + gain committed on release");
     d.snapshot("fx-editor-parametric-eq");
+    // Save Preset… in the editor saves the clip's effect (a mixer insert has no such button)
+    d.click("fxEditor.parametric_eq.savePreset");
+    d.click("savePreset.name");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "My EQ"}));
+    d.click("savePreset.ok");
+    d.frames(3);
+    let saved = d.exec("presets.list", json!({}));
+    let mine = saved["presets"].as_array().unwrap().iter().find(|p| p["name"] == "My EQ").cloned().expect("saved from the editor");
+    assert_eq!(mine["effects"], json!(["Parametric Equalizer"]), "{mine}");
     d.click("fxEditor.parametric_eq.close");
     assert!(d.ids("fxEditor.parametric_eq.").is_empty(), "window closed");
 }
@@ -235,5 +245,6 @@ fn track_fx_editor_from_the_mixer_slot() {
     let a1 = m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == "A1").unwrap().clone();
     let xo2 = num(&a1["inserts"][0]["params"]["xo2"]);
     assert!(xo2 > 2200.0, "crossover after drag: {xo2} ({a1})");
+    assert!(d.element("fxEditor.multiband_compressor.savePreset").is_none(), "presets are saved from clip effects");
     d.snapshot("fx-editor-multiband");
 }

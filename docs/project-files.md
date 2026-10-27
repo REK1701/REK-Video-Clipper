@@ -328,12 +328,15 @@ badge (`project.item.<id>.proxy`).
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |
 | `media.proxyPresets` | | |
+| `media.autoProxy {enabled?}` | Clip ▸ Proxy ▸ Auto Proxy, header button next to Export (`header.autoProxy`) | Preferences ▸ Media ▸ Auto Proxy (`media.autoProxy`) |
 
 The presets use our own encoders:
 
 - `prores_proxy_quarter` (default), `prores_proxy_half`, `prores_lt_half`: ProRes 422 Proxy or LT
   in MOV with PCM audio;
 - `h264_quarter`, `h264_half`: H.264 + AAC in MP4.
+
+**Auto Proxy.** The header button (or `media.autoProxy`) switches it on: every video file of the project that has no proxy gets one in `<media folder>/Proxies`, files imported later too, and Enable proxies is turned on so playback reads them. One batch runs at a time in the background; `Session::poll_persistence` starts the next batch for new files, and a proxy an earlier session made (`<name>_Proxy.<ext>`, same duration and rate) is attached instead of encoded again. Proxies themselves are not proxied. Preferences ▸ Media ▸ Auto Proxy choose the type (H.264 default, ProRes 422 Proxy, ProRes 422 LT), the size (¼ default, ½) and, for H.264, the quality (low, standard, high: ×0.5, ×1, ×2 the bitrate); the presets are `h264_quarter`, `h264_half`, `h264_{quarter,half}_{low,high}` and `prores_lt_quarter` besides the older ones. Measured on the development PC: a 4K 4:2:2 HEVC clip of 11,610 frames became a ¼-size H.264 proxy of 70.8 MB in 426 s (27 fps); playing it decodes in about 2 ms a frame.
 
 Proxies go to `<media folder>/Proxies/<name>_Proxy.<ext>`, or to the chosen folder. Job progress is
 in `jobs.list`. `Session::poll_persistence`, which the app calls every frame, attaches finished
@@ -413,8 +416,12 @@ Dialog ids: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `p
 
 ## Effect presets
 
-Effect presets (Effects panel ▸ Presets; Effect Controls ▸ right-click an effect ▸ Save Preset…) are
-not part of the project. Built-in presets are defined in code (`filmcraft_engine::presets`); user
+Effect presets (Effects panel ▸ Presets) are saved with Save Preset… from every place that edits a
+clip's effect: Effect Controls (right-click the effect), the Lumetri Color panel (the header button,
+or right-click the header) and the audio Clip Fx Editor windows. A saved Lumetri Color effect is also
+listed as a look under Effects ▸ Lumetri Presets ▸ Saved Looks, with a thumbnail like the built-in
+looks. Right-click a user preset to apply, rename, delete or export it (`presets.apply`,
+`presets.rename`, `presets.delete`, `presets.export`). Presets are not part of the project. Built-in presets are defined in code (`filmcraft_engine::presets`); user
 presets live in `<data dir>/effect-presets.json`, and `presets.export` / `presets.import` read and
 write the same JSON format:
 

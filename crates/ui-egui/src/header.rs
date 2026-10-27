@@ -72,13 +72,62 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let gw = galley.size().x;
         // REK pill: the open mode is teal, the others indigo, dark text on both
         let pill = Rect::from_min_size(pos2(x - 12.0, rect.center().y - 12.0), vec2(gw + 24.0, 24.0));
-        let fill = if active { if resp.hovered() { t.go_fill_hover } else { t.go_fill } } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill };
+        let fill = if active {
+            if resp.hovered() { t.go_fill_hover } else { t.go_fill }
+        } else if resp.hovered() {
+            t.btn_fill_hover
+        } else {
+            t.btn_fill
+        };
         p.rect_filled(pill, 12.0, fill);
         p.galley_with_override_text_color(pos2(x, rect.center().y - galley.size().y / 2.0), galley, t.btn_text);
         if resp.clicked() {
             app.ui.mode = m;
         }
         x += gw + 32.0;
+    }
+    // Auto Proxy: a toggle pill next to Export. On, every video file in the project gets a proxy in a
+    // Proxies folder beside it (files imported later too); the running job shows in the tooltip.
+    {
+        let on = app.session.prefs.media.auto_proxy;
+        let busy = !app.session.media_jobs.is_empty();
+        let label = tl!("Auto Proxy");
+        let galley = p.layout_no_wrap(label.to_string(), Tokens::ui(13.0), t.btn_text);
+        let pill = Rect::from_min_size(pos2(x - 12.0, rect.center().y - 12.0), vec2(galley.size().x + 24.0, 24.0));
+        let resp = ui.interact(pill, egui::Id::new("hdr-auto-proxy"), Sense::click());
+        app.auto.add("header.autoProxy", pill, "Auto Proxy");
+        let fill = if on {
+            if resp.hovered() { t.go_fill_hover } else { t.go_fill }
+        } else if resp.hovered() {
+            t.btn_fill_hover
+        } else {
+            t.btn_fill
+        };
+        p.rect_filled(pill, 12.0, fill);
+        p.galley_with_override_text_color(pos2(pill.min.x + 12.0, rect.center().y - galley.size().y / 2.0), galley, t.btn_text);
+        if on && busy {
+            // a dot while proxies are being made
+            p.circle_filled(pos2(pill.max.x - 6.0, pill.min.y + 6.0), 3.0, t.btn_text);
+        }
+        let tip = if on {
+            if busy {
+                tl!("Auto Proxy is on: making proxies in the background. Click to turn off.")
+            } else {
+                tl!("Auto Proxy is on: every video file has a proxy. Click to turn off.")
+            }
+        } else {
+            tl!("Auto Proxy: make a proxy of every video file in the project, now and on import")
+        };
+        let resp = resp.on_hover_text(tip);
+        if resp.clicked()
+            && let Err(e) = app.session.execute("media.autoProxy", serde_json::json!({}))
+        {
+            app.ui.status = e.to_string();
+        }
+        if on && busy {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        x = pill.max.x + 20.0;
     }
     let mut left_end = x;
     // In-window menus when there is no native menu bar (and none in the row above: see show_menu_row).

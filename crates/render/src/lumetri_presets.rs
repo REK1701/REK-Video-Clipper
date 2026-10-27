@@ -219,6 +219,11 @@ pub fn preview_image(w: usize, h: usize) -> Image {
 
 /// A preset's thumbnail: the preview picture graded by the preset (Rec. 709).
 pub fn thumbnail(preset: &LumetriPreset, w: usize, h: usize) -> Image {
+    thumbnail_of(&preset.instance(), w, h)
+}
+
+/// The preview picture graded by a Lumetri Color instance (a saved look's thumbnail).
+pub fn thumbnail_of(look: &EffectInstance, w: usize, h: usize) -> Image {
     let mut img = preview_image(w, h);
     let cx = FxCtx {
         t: Tick::ZERO,
@@ -231,7 +236,7 @@ pub fn thumbnail(preset: &LumetriPreset, w: usize, h: usize) -> Image {
         frame_rate: 24.0,
         working: filmcraft_color::WorkingSpace::Rec709,
     };
-    apply(&mut img, &preset.instance(), &cx);
+    apply(&mut img, look, &cx);
     img
 }
 

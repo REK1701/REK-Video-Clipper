@@ -39,26 +39,57 @@ pub struct Preset {
     pub extension: &'static str,
     /// Offered for proxies (else only for transcodes).
     pub proxy: bool,
+    /// H.264 bitrate relative to the standard one (1.0); ProRes has a fixed rate per flavour.
+    pub bitrate_scale: f32,
+}
+
+const fn preset_of(
+    id: &'static str,
+    label: &'static str,
+    format: Format,
+    scale: f32,
+    prores: &'static str,
+    extension: &'static str,
+    proxy: bool,
+    bitrate_scale: f32,
+) -> Preset {
+    Preset { id, label, format, scale, prores, extension, proxy, bitrate_scale }
 }
 
 pub const PRESETS: &[Preset] = &[
-    Preset {
-        id: "prores_proxy_quarter",
-        label: "ProRes 422 Proxy, ¼ size",
-        format: Format::ProRes,
-        scale: 0.25,
-        prores: "proxy",
-        extension: "mov",
-        proxy: true,
-    },
-    Preset { id: "prores_proxy_half", label: "ProRes 422 Proxy, ½ size", format: Format::ProRes, scale: 0.5, prores: "proxy", extension: "mov", proxy: true },
-    Preset { id: "prores_lt_half", label: "ProRes 422 LT, ½ size", format: Format::ProRes, scale: 0.5, prores: "lt", extension: "mov", proxy: true },
-    Preset { id: "h264_quarter", label: "H.264, ¼ size", format: Format::H264, scale: 0.25, prores: "", extension: "mp4", proxy: true },
-    Preset { id: "h264_half", label: "H.264, ½ size", format: Format::H264, scale: 0.5, prores: "", extension: "mp4", proxy: true },
-    Preset { id: "prores_lt", label: "ProRes 422 LT (full size)", format: Format::ProRes, scale: 1.0, prores: "lt", extension: "mov", proxy: false },
-    Preset { id: "prores_hq", label: "ProRes 422 HQ (full size)", format: Format::ProRes, scale: 1.0, prores: "hq", extension: "mov", proxy: false },
-    Preset { id: "h264", label: "H.264 (full size)", format: Format::H264, scale: 1.0, prores: "", extension: "mp4", proxy: false },
+    preset_of("prores_proxy_quarter", "ProRes 422 Proxy, ¼ size", Format::ProRes, 0.25, "proxy", "mov", true, 1.0),
+    preset_of("prores_proxy_half", "ProRes 422 Proxy, ½ size", Format::ProRes, 0.5, "proxy", "mov", true, 1.0),
+    preset_of("prores_lt_quarter", "ProRes 422 LT, ¼ size", Format::ProRes, 0.25, "lt", "mov", true, 1.0),
+    preset_of("prores_lt_half", "ProRes 422 LT, ½ size", Format::ProRes, 0.5, "lt", "mov", true, 1.0),
+    preset_of("h264_quarter", "H.264, ¼ size", Format::H264, 0.25, "", "mp4", true, 1.0),
+    preset_of("h264_half", "H.264, ½ size", Format::H264, 0.5, "", "mp4", true, 1.0),
+    preset_of("h264_quarter_low", "H.264, ¼ size, low bitrate", Format::H264, 0.25, "", "mp4", true, 0.5),
+    preset_of("h264_quarter_high", "H.264, ¼ size, high bitrate", Format::H264, 0.25, "", "mp4", true, 2.0),
+    preset_of("h264_half_low", "H.264, ½ size, low bitrate", Format::H264, 0.5, "", "mp4", true, 0.5),
+    preset_of("h264_half_high", "H.264, ½ size, high bitrate", Format::H264, 0.5, "", "mp4", true, 2.0),
+    preset_of("prores_lt", "ProRes 422 LT (full size)", Format::ProRes, 1.0, "lt", "mov", false, 1.0),
+    preset_of("prores_hq", "ProRes 422 HQ (full size)", Format::ProRes, 1.0, "hq", "mov", false, 1.0),
+    preset_of("h264", "H.264 (full size)", Format::H264, 1.0, "", "mp4", false, 1.0),
 ];
+
+/// The preset Auto Proxy makes proxies with: Preferences ▸ Media ▸ Auto Proxy (type, size and, for
+/// H.264, quality). An unknown value falls back to the lightweight default.
+pub fn auto_preset(m: &crate::autosave::MediaPrefs) -> &'static Preset {
+    let half = m.auto_proxy_size == "half";
+    let id = match (m.auto_proxy_type.as_str(), half, m.auto_proxy_quality.as_str()) {
+        ("proresProxy", false, _) => "prores_proxy_quarter",
+        ("proresProxy", true, _) => "prores_proxy_half",
+        ("proresLt", false, _) => "prores_lt_quarter",
+        ("proresLt", true, _) => "prores_lt_half",
+        (_, false, "low") => "h264_quarter_low",
+        (_, false, "high") => "h264_quarter_high",
+        (_, true, "low") => "h264_half_low",
+        (_, true, "high") => "h264_half_high",
+        (_, false, _) => "h264_quarter",
+        (_, true, _) => "h264_half",
+    };
+    preset(id).unwrap_or(&PRESETS[0])
+}
 
 pub const DEFAULT_PROXY_PRESET: &str = "prores_proxy_quarter";
 pub const DEFAULT_TRANSCODE_PRESET: &str = "prores_lt";
@@ -82,6 +113,8 @@ pub enum OnDone {
 pub struct PendingJob {
     pub job: u64,
     pub on_done: OnDone,
+    /// The items the job works on (Auto Proxy leaves those alone).
+    pub items: Vec<ItemId>,
     /// (item, output path) for each finished output.
     pub outputs: Arc<Mutex<Vec<(ItemId, String)>>>,
 }
@@ -155,8 +188,8 @@ fn transcode_with_file(
         scale: preset.scale,
         include_audio: has_a,
         quality: 85,
-        bitrate_kbps: ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0)
-            as u32,
+        bitrate_kbps: (((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0)
+            * f64::from(preset.bitrate_scale)) as u32,
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
         output_file,
@@ -260,6 +293,7 @@ pub(crate) fn items_param(s: &Session, p: &Value) -> Vec<ItemId> {
 fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, &'static Preset)>, on_done: OnDone, wait: bool) -> Result<u64> {
     let mut tasks = Vec::new();
     let mut total = 0;
+    let items: Vec<ItemId> = work.iter().map(|w| w.0).collect();
     for (item, output, pr) in work {
         let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.createProxies", format!("item {} is not file media", item.0)))?;
         let src = s.media.full_res_source(&s.project, item, &*s.services).ok_or_else(|| EngineError::Other(format!("{name}: no source")))?;
@@ -316,7 +350,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.media_jobs.push(PendingJob { job: id, on_done, outputs });
+    s.media_jobs.push(PendingJob { job: id, on_done, items, outputs });
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
@@ -418,7 +452,12 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let pr = preset(str_p(p, "preset").unwrap_or(DEFAULT_PROXY_PRESET)).ok_or_else(|| bad("media.createProxies", "unknown preset (see media.proxyPresets)"))?;
     let items = items_param(s, p);
     // default: Project Settings ▸ Scratch Disks ▸ Captured and Generated, else next to the media
+    // (`nextToMedia`: always `<media folder>/Proxies`, as Auto Proxy does)
+    let next_to_media = bool_p(p, "nextToMedia").unwrap_or(false);
     let dest = str_p(p, "destination").map(str::to_string).or_else(|| {
+        if next_to_media {
+            return None;
+        }
         crate::project_tools::trusted_scratch(s.project.settings.scratch.captured.as_deref(), s.path.as_deref(), &s.prefs.auto_save.scratch_folders)
             .map(|d| d.join("Proxies").to_string_lossy().into_owned())
     });
@@ -456,6 +495,77 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let attach = bool_p(p, "attach").unwrap_or(true);
     let job = start_job(s, label, work, if attach { OnDone::AttachProxies } else { OnDone::Nothing }, bool_p(p, "wait").unwrap_or(false))?;
     Ok(json!({"job": job, "preset": pr.id, "outputs": outputs, "skipped": skipped}))
+}
+
+/// Auto Proxy: a proxy for every video file of the project that has none, made in the background one
+/// batch at a time (new batches wait for the running proxy job). Called every frame through
+/// [`Session::poll_persistence`], so files imported later and projects opened later are covered;
+/// returns the batch's job id. Each item is tried once per switching-on (`auto_proxy_tried`), so a
+/// file that cannot be proxied does not retry every frame.
+///
+/// A proxy that an earlier session already made (`Proxies/<name>_Proxy.<ext>`, valid for the clip) is
+/// attached instead of encoded again.
+pub fn auto_sweep(s: &mut Session) -> Option<u64> {
+    if !s.prefs.media.auto_proxy || !s.media_jobs.is_empty() {
+        return None;
+    }
+    let pr = auto_preset(&s.prefs.media);
+    if s.auto_proxy_tried.0 != s.document_epoch {
+        s.auto_proxy_tried = (s.document_epoch, Default::default());
+    }
+    let mut found: Vec<(ItemId, String)> = Vec::new();
+    for (&id, item) in &s.project.items {
+        if s.auto_proxy_tried.1.contains(&id) {
+            continue;
+        }
+        let Some(m) = item.as_media() else { continue };
+        let MediaRef::File { path } = &m.media else { continue };
+        if m.proxy.is_some() || m.info.kind != MediaKind::Movie || m.info.video.is_none() || m.offline || s.media.offline_status(id).is_some() {
+            continue;
+        }
+        // proxies are not proxied
+        let p = Path::new(path);
+        let in_proxies = p.parent().and_then(Path::file_name).is_some_and(|d| d.eq_ignore_ascii_case("Proxies"));
+        let proxy_name = p.file_stem().is_some_and(|n| n.to_string_lossy().ends_with("_Proxy"));
+        if in_proxies && proxy_name {
+            continue;
+        }
+        found.push((id, path.clone()));
+    }
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_by_key(|f| f.0);
+    let mut make = Vec::new();
+    let mut reuse = Vec::new();
+    for (id, path) in found {
+        s.auto_proxy_tried.1.insert(id);
+        let Ok(file) = s.media.follow(&path) else { continue };
+        let stem = Path::new(&file).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let existing = proxy_dir(&file, None).join(format!("{stem}_Proxy.{}", pr.extension));
+        let existing = existing.to_string_lossy().into_owned();
+        if Path::new(&existing).is_file() && check_proxy(s, id, &existing).is_ok() {
+            reuse.push((id, existing));
+        } else {
+            make.push(id.0);
+        }
+    }
+    if !reuse.is_empty()
+        && let Err(e) = attach(s, &reuse, false)
+    {
+        s.error_toast("proxy", e.to_string());
+    }
+    if make.is_empty() {
+        return None;
+    }
+    let p = json!({"items": make, "preset": pr.id, "nextToMedia": true});
+    match create(s, &p) {
+        Ok(v) => v["job"].as_u64(),
+        Err(e) => {
+            s.error_toast("proxy", format!("Auto Proxy: {e}"));
+            None
+        }
+    }
 }
 
 /// Copy to a new file, numbering collisions without replacing another take. Open the input
@@ -667,6 +777,29 @@ pub fn commands() -> Vec<CommandSpec> {
                 s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
                 let attached = s.project.items.values().filter(|i| i.as_media().is_some_and(|m| m.proxy.is_some())).count();
                 Ok(json!({"enabled": on, "clipsWithProxies": attached}))
+            },
+            journal: false,
+        },
+        CommandSpec {
+            id: "media.autoProxy",
+            label: "Auto Proxy",
+            menu: &["Clip", "Proxy"],
+            shortcut: None,
+            params: r#"{"enabled":bool?}"#,
+            enabled: always,
+            run: |s, p| {
+                let on = bool_p(p, "enabled").unwrap_or(!s.prefs.media.auto_proxy);
+                let mut next = s.prefs.clone();
+                next.media.auto_proxy = on;
+                if on {
+                    // so monitors and playback read the proxies as they appear
+                    next.media.enable_proxies = true;
+                    s.auto_proxy_tried.1.clear();
+                }
+                s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+                let job = if on { auto_sweep(s) } else { None };
+                let preset = auto_preset(&s.prefs.media).id;
+                Ok(json!({"enabled": on, "preset": preset, "job": job}))
             },
             journal: false,
         },

@@ -950,6 +950,9 @@ const TIMEBASE: &[(&str, &str)] = &[
 const TIMECODE: &[(&str, &str)] = &[("useMediaSource", "Use Media Source"), ("generate", "Generate Timecode")];
 const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", "Start at 1"), ("timecodeConversion", "Timecode Conversion")];
 const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
+const PROXY_TYPE: &[(&str, &str)] = &[("h264", "H.264 (lightweight)"), ("proresProxy", "ProRes 422 Proxy"), ("proresLt", "ProRes 422 LT")];
+const PROXY_SIZE: &[(&str, &str)] = &[("quarter", "¼ size (smallest)"), ("half", "½ size")];
+const PROXY_QUALITY: &[(&str, &str)] = &[("low", "Low (smallest files)"), ("standard", "Standard"), ("high", "High")];
 const ANALYSIS_CACHE: &[(&str, &str)] = &[("mediaCache", "In the Media Cache"), ("project", "In the project")];
 const TRANSCRIBE_SCOPE: &[(&str, &str)] =
     &[("sequenceClips", "Auto-transcribe only clips in sequences"), ("allImported", "Auto-transcribe all imported clips")];
@@ -1221,6 +1224,15 @@ static CATEGORIES: &[Category] = &[
             b("media.enableXmpLinking", "Enable clip and XMP metadata linking", false),
             b("media.includeCaptionsOnImport", "Include captions on import", false),
             b("media.enableProxies", "Enable proxies", true),
+            Row::Group(
+                "Auto Proxy",
+                &[
+                    b("media.autoProxy", "Auto Proxy: make a proxy of every video file, in a Proxies folder next to it (button next to Export)", true),
+                    sub("media.autoProxyType", "Proxy type", Kind::Choice(PROXY_TYPE), "media.autoProxy", true),
+                    sub("media.autoProxySize", "Proxy size", Kind::Choice(PROXY_SIZE), "media.autoProxy", true),
+                    sub("media.autoProxyQuality", "H.264 proxy quality", Kind::Choice(PROXY_QUALITY), "media.autoProxy", true),
+                ],
+            ),
             b("media.allowDuplicateMedia", "Allow duplicate media during project import", false),
             b("media.createFolderForImportedProjects", "Create folder for imported projects", false),
             b("media.autoHideDependentClips", "Automatically Hide Dependent Clips", false),

@@ -194,6 +194,37 @@ fn builtins_apply_and_user_presets_persist() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Lumetri Color effect saved with Save Preset is a "look": the Effects panel lists it under
+/// Lumetri Presets ▸ Saved Looks, a preset of several effects (or of another effect) is not one,
+/// and every change to the user presets bumps the revision the thumbnails are cached by.
+#[test]
+fn a_saved_lumetri_effect_is_a_look_and_applies_to_other_clips() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "lumetri"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    let it = item(&s, a);
+    let li = it.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": li, "param": "contrast", "value": 42.0})).unwrap();
+    let rev = s.presets.revision;
+    s.execute("presets.save", json!({"clip": a.0, "effects": [li], "name": "Punchy", "keyframes": "none"})).unwrap();
+    assert!(s.presets.revision > rev, "saving bumps the revision");
+    let all = [li, it.effects.iter().position(|e| e.effect == "invert").unwrap()];
+    s.execute("presets.save", json!({"clip": a.0, "effects": all, "name": "Two effects"})).unwrap();
+    let look = |name: &str| s.presets.find(name).unwrap().lumetri_look().is_some();
+    assert!(look("Punchy"));
+    assert!(!look("Two effects"), "two effects are not a look");
+    assert!(!look("Fade In"), "built-ins are not looks");
+    let rev = s.presets.revision;
+    s.execute("presets.rename", json!({"name": "Punchy", "to": "Punchier"})).unwrap();
+    assert!(s.presets.revision > rev, "renaming bumps the revision");
+    s.execute("presets.apply", json!({"preset": "Punchier", "clips": [b.0]})).unwrap();
+    let applied = item(&s, b);
+    let e = applied.effects.iter().find(|e| e.effect == "lumetri").expect("the look adds Lumetri Color");
+    assert_eq!(e.param("contrast").unwrap().value, ParamValue::Float(42.0));
+}
+
 /// #333: Fade In then Fade Out on one clip keeps both ramps (they keyframe the same Opacity).
 #[test]
 fn fade_in_and_fade_out_add_up_on_one_clip() {

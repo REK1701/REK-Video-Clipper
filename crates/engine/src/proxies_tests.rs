@@ -375,3 +375,102 @@ fn render_previews_ignore_proxies() {
     assert!(q > 30.0, "preview rendered from full-resolution media, not the (different) proxy: {q:.1} dB");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Run the session until the running proxy job is done and its result is applied.
+fn finish_proxy_jobs(s: &mut Session) {
+    for _ in 0..1200 {
+        s.poll_persistence();
+        if s.media_jobs.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the proxy job did not finish");
+}
+
+fn proxy_of(s: &Session, item: filmcraft_project::ItemId) -> Option<String> {
+    match &s.project.item(item)?.as_media()?.proxy {
+        Some(filmcraft_project::MediaRef::File { path }) => Some(path.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn auto_proxy_covers_existing_and_imported_files_in_a_proxies_folder() {
+    let root = tmp_dir("proxy-auto");
+    let a = root.join("a.mov");
+    let b = root.join("sub").join("b.mov");
+    std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+    make_movie(&a, DemoScene::OceanSunset, W, H, 8);
+    make_movie(&b, DemoScene::Forest, W, H, 8);
+    let (mut s, items, _) = session_with(&[&a]);
+    // off: nothing is made
+    s.poll_persistence();
+    assert!(proxy_of(&s, items[0]).is_none());
+    assert!(!root.join("Proxies").exists());
+    // switching on proxies what is already in the project, with the lightweight H.264 default
+    let r = s.execute("media.autoProxy", json!({"enabled": true})).unwrap();
+    assert_eq!(r["preset"], json!("h264_quarter"), "{r}");
+    assert!(s.prefs.media.enable_proxies, "playback reads the proxies");
+    finish_proxy_jobs(&mut s);
+    let pa = proxy_of(&s, items[0]).expect("the file already in the project gets a proxy");
+    assert!(std::path::Path::new(&pa).ends_with(std::path::Path::new("Proxies").join("a_Proxy.mp4")), "{pa}");
+    assert!(std::path::Path::new(&pa).starts_with(&root), "next to the original: {pa}");
+    // a file imported while it is on gets one in its own folder
+    let r = s.execute("file.import", json!({"paths": [b.to_string_lossy()]})).unwrap();
+    let ib = filmcraft_project::ItemId(r["items"][0].as_u64().unwrap());
+    finish_proxy_jobs(&mut s);
+    let pb = proxy_of(&s, ib).expect("an imported file gets a proxy");
+    assert!(std::path::Path::new(&pb).ends_with(std::path::Path::new("sub").join("Proxies").join("b_Proxy.mp4")), "{pb}");
+    // the proxies are not proxied themselves when imported
+    s.execute("file.import", json!({"paths": [pa.clone()]})).unwrap();
+    finish_proxy_jobs(&mut s);
+    assert!(!root.join("Proxies").join("a_Proxy_Proxy.mp4").exists());
+    assert_eq!(std::fs::read_dir(root.join("Proxies")).unwrap().count(), 1);
+    // off again: a new import is left alone
+    s.execute("media.autoProxy", json!({"enabled": false})).unwrap();
+    let c = root.join("c.mov");
+    make_movie(&c, DemoScene::Aurora, W, H, 8);
+    let r = s.execute("file.import", json!({"paths": [c.to_string_lossy()]})).unwrap();
+    let ic = filmcraft_project::ItemId(r["items"][0].as_u64().unwrap());
+    finish_proxy_jobs(&mut s);
+    assert!(proxy_of(&s, ic).is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn auto_proxy_reuses_an_existing_proxy_and_follows_the_preferences() {
+    let root = tmp_dir("proxy-auto-reuse");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Plasma, W, H, 8);
+    let (mut s, items, _) = session_with(&[&a]);
+    s.execute("media.autoProxy", json!({"enabled": true})).unwrap();
+    finish_proxy_jobs(&mut s);
+    let made = proxy_of(&s, items[0]).unwrap();
+    // detach and switch on again: the proxy file from before is attached, not encoded a second time
+    s.execute("media.detachProxies", json!({"items": [items[0].0]})).unwrap();
+    s.execute("media.autoProxy", json!({"enabled": false})).unwrap();
+    s.execute("media.autoProxy", json!({"enabled": true})).unwrap();
+    finish_proxy_jobs(&mut s);
+    assert_eq!(proxy_of(&s, items[0]), Some(made));
+    assert_eq!(std::fs::read_dir(root.join("Proxies")).unwrap().count(), 1, "no _Proxy 2");
+    // type, size and quality choose the preset
+    for (ty, size, quality, want) in [
+        ("h264", "quarter", "standard", "h264_quarter"),
+        ("h264", "half", "low", "h264_half_low"),
+        ("h264", "quarter", "high", "h264_quarter_high"),
+        ("proresProxy", "half", "high", "prores_proxy_half"),
+        ("proresLt", "quarter", "low", "prores_lt_quarter"),
+        ("nonsense", "nonsense", "nonsense", "h264_quarter"),
+    ] {
+        let m =
+            crate::autosave::MediaPrefs { auto_proxy_type: ty.into(), auto_proxy_size: size.into(), auto_proxy_quality: quality.into(), ..Default::default() };
+        assert_eq!(crate::proxies::auto_preset(&m).id, want);
+    }
+    let mut prefs = s.prefs.clone();
+    prefs.set("media.autoProxyType", json!("proresLt")).unwrap();
+    prefs.set("media.autoProxySize", json!("half")).unwrap();
+    assert_eq!(crate::proxies::auto_preset(&prefs.media).id, "prores_lt_half");
+    assert!(prefs.set("media.autoProxyType", json!("avi")).is_err(), "only the listed types");
+    let _ = std::fs::remove_dir_all(&root);
+}

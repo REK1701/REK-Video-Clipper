@@ -255,6 +255,15 @@ pub struct MediaPrefs {
     /// "Enable proxies": playback and monitors read attached proxies (the monitors' Toggle
     /// Proxies button). Export always uses full-resolution media.
     pub enable_proxies: bool,
+    /// "Auto Proxy" (header button): every video file in the project gets a proxy in a `Proxies`
+    /// folder next to it, files imported later too.
+    pub auto_proxy: bool,
+    /// What the auto proxies are: `h264` | `proresProxy` | `proresLt`.
+    pub auto_proxy_type: String,
+    /// How big: `quarter` | `half` of the original's size.
+    pub auto_proxy_size: String,
+    /// H.264 bitrate: `low` | `standard` | `high` (ProRes has a fixed rate per flavour).
+    pub auto_proxy_quality: String,
     pub allow_duplicate_media: bool,
     pub create_folder_for_imported_projects: bool,
     pub auto_hide_dependent_clips: bool,
@@ -279,6 +288,10 @@ impl Default for MediaPrefs {
             enable_xmp_linking: false,
             include_captions_on_import: true,
             enable_proxies: false,
+            auto_proxy: false,
+            auto_proxy_type: "h264".into(),
+            auto_proxy_size: "quarter".into(),
+            auto_proxy_quality: "standard".into(),
             allow_duplicate_media: false,
             create_folder_for_imported_projects: false,
             auto_hide_dependent_clips: false,

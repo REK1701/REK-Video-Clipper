@@ -364,3 +364,67 @@ fn lumetri_rows_keep_their_width_when_the_clip_name_is_long() {
     let long = d.element("lumetri.param.hdr_white").expect("hdr_white row");
     assert_eq!(short, long, "a long clip name must not move or widen the control rows");
 }
+
+/// Save Preset… in the Lumetri Color panel saves the clip's Lumetri Color effect; it is then a
+/// look under Effects ▸ Lumetri Presets ▸ Saved Looks (with a thumbnail), which applies to another
+/// clip, renames and deletes from its right-click menu, in the tree and in the wide panel's grid.
+#[test]
+fn saved_lumetri_looks_are_listed_applied_renamed_and_deleted() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let other = seq["video"][0]["items"][1]["clip"].as_u64().unwrap_or_else(|| panic!("no second clip: {seq}"));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "lumetri", "param": "contrast", "value": 37.0}));
+    d.frames(3);
+    // the Lumetri Color panel's header button opens the Save Preset dialog
+    d.snapshot("color-lumetri-save-preset-button", None);
+    d.click("lumetri.savePreset");
+    d.snapshot("color-lumetri-save-preset-dialog", None);
+    d.click("savePreset.name");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Moody"}));
+    d.click("savePreset.ok");
+    d.frames(3);
+    let saved = d.exec("presets.list", json!({}));
+    assert!(saved["presets"].as_array().unwrap().iter().any(|p| p["name"] == "Moody" && !p["builtin"].as_bool().unwrap()), "{saved}");
+    // listed under Lumetri Presets ▸ Saved Looks (and in the Presets bin)
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.frames(3);
+    d.click("effects.folder.Lumetri Presets");
+    d.click("effects.folder.Lumetri Presets/Saved Looks");
+    assert!(d.ids("effects.savedLook.").iter().any(|i| i == "effects.savedLook.Moody"), "{:?}", d.ids("effects."));
+    d.snapshot("color-saved-looks-tree", None);
+    // apply it to the other clip
+    d.exec("timeline.select", json!({"clips": [other]}));
+    d.ok("ui.click", json!({"id": "effects.savedLook.Moody", "button": "right"}));
+    d.frames(3);
+    d.click("effects.presetMenu.applyPreset");
+    let e = lumetri(&mut d, other);
+    assert_eq!(e["params"]["contrast"]["value"], json!("Float(37.0)"), "{e}");
+    // rename from the right-click menu
+    d.ok("ui.click", json!({"id": "effects.savedLook.Moody", "button": "right"}));
+    d.frames(3);
+    d.click("effects.presetMenu.rename");
+    d.click("renamePreset.name");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Moodier"}));
+    d.click("renamePreset.ok");
+    d.frames(3);
+    assert!(d.ids("effects.savedLook.").iter().any(|i| i == "effects.savedLook.Moodier"), "{:?}", d.ids("effects."));
+    assert!(!d.ids("effects.savedLook.").iter().any(|i| i == "effects.savedLook.Moody"));
+    // the wide panel shows the folder as a thumbnail grid
+    d.app().ui.keys.maximized = Some(filmcraft_ui_egui::dock::PanelKind::Effects);
+    d.frames(4);
+    d.click("effects.folder.Lumetri Presets/Saved Looks");
+    d.click("effects.folder.Lumetri Presets/Saved Looks");
+    assert!(d.ids("effects.presetGrid.").iter().any(|c| c == "effects.presetGrid.Moodier"), "{:?}", d.ids("effects."));
+    d.snapshot("color-saved-looks-grid", None);
+    // delete from the grid cell's menu
+    d.ok("ui.click", json!({"id": "effects.presetGrid.Moodier", "button": "right"}));
+    d.frames(3);
+    d.click("effects.presetMenu.delete");
+    assert!(d.exec("presets.list", json!({}))["presets"].as_array().unwrap().iter().all(|p| p["name"] != "Moodier"));
+}

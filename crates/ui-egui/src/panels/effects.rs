@@ -8,6 +8,12 @@
 //! When the panel is wide (maximized), clicking a Lumetri Presets folder shows its presets as a
 //! thumbnail grid to the right of the tree. Automation ids: `effects.lumetriPreset.<name>`,
 //! `effects.presetGrid` (the grid area), `effects.presetGrid.<name>`.
+//!
+//! Saved Looks: a Lumetri Color effect saved with Save Preset (Lumetri Color panel or Effect
+//! Controls) is also listed as the last Lumetri Presets folder, "Saved Looks", with a thumbnail
+//! like the built-in looks (`effects.savedLook.<name>`; grid cells `effects.presetGrid.<name>`).
+//! Double-click, drag onto a clip, or right-click ▸ Apply to Selected Clips applies it
+//! (`presets.apply`); the right-click menu also renames, deletes and exports it.
 
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
@@ -49,7 +55,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 continue;
             }
             if top == "Lumetri Presets" {
-                if let Some(name) = lumetri_rows(app, ui, &filter) {
+                if let Some(name) = lumetri_rows(app, ui, &filter, &mut preset_action) {
                     lumetri_apply = Some(name);
                 }
                 continue;
@@ -120,7 +126,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     });
     if let Some(g) = grid_area
-        && let Some(name) = preset_grid(app, ui, g)
+        && let Some(name) = preset_grid(app, ui, g, &mut preset_action)
     {
         lumetri_apply = Some(name);
     }
@@ -213,12 +219,13 @@ fn preset_texture(app: &mut FilmcraftApp, ctx: &egui::Context, p: &filmcraft_ren
 
 /// The Lumetri Presets folder of the tree: sub-folders and preset rows with thumbnails. Returns
 /// the preset to apply (double-click).
-fn lumetri_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> Option<String> {
+fn lumetri_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str, preset_action: &mut Option<(String, String)>) -> Option<String> {
     use filmcraft_render::lumetri_presets as lp;
     let t = app.tokens;
     let top = "Lumetri Presets";
     let presets: Vec<lp::LumetriPreset> = lp::presets().into_iter().filter(|p| crate::i18n::matches_query(p.name, filter)).collect();
-    if !filter.is_empty() && presets.is_empty() {
+    let looks = saved_looks(app, filter);
+    if !filter.is_empty() && presets.is_empty() && looks.is_empty() {
         return None;
     }
     if !folder_row(app, ui, top, 0, filter) {
@@ -265,21 +272,105 @@ fn lumetri_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> Opti
             }
         }
     }
+    if !looks.is_empty() {
+        let key = format!("{top}/{SAVED_LOOKS}");
+        let was_open = !filter.is_empty() || app.ui.expanded_fx.contains(&key);
+        let open = folder_row(app, ui, &key, 1, filter);
+        let now = !filter.is_empty() || app.ui.expanded_fx.contains(&key);
+        if now != was_open {
+            app.ui.lumetri_grid_folder = Some(SAVED_LOOKS.to_string());
+        }
+        if open {
+            for p in &looks {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 0.0, t.hover);
+                }
+                let tr = Rect::from_min_size(pos2(r.min.x + tree_x(2) + 12.0, r.min.y + 3.0), vec2(32.0, 18.0));
+                if let Some(tex) = look_texture(app, ui.ctx(), p, 64) {
+                    ui.painter().image(tex, tr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                ui.painter().text(pos2(tr.max.x + 8.0, r.center().y), Align2::LEFT_CENTER, &p.name, Tokens::ui(12.0), t.text);
+                app.auto.add(&format!("effects.savedLook.{}", p.name), r, &p.name);
+                let resp = resp.on_hover_text(if p.description.is_empty() { p.name.as_str() } else { p.description.as_str() });
+                if resp.drag_started() {
+                    crate::panels::start_drag_effect(ui, &format!("preset:{}", p.name));
+                }
+                if resp.double_clicked() {
+                    preset_action.get_or_insert(("presets.apply".to_string(), p.name.clone()));
+                }
+                if let Some(a) = crate::panels::presets::row_menu(app, &resp, &p.name, false) {
+                    preset_action.get_or_insert(a);
+                }
+            }
+        }
+    }
     apply
+}
+
+/// The folder of the user's saved Lumetri looks (Lumetri Presets ▸ Saved Looks).
+const SAVED_LOOKS: &str = "Saved Looks";
+
+/// The saved looks matching the search: user presets that are a single Lumetri Color effect.
+fn saved_looks(app: &FilmcraftApp, filter: &str) -> Vec<filmcraft_engine::presets::EffectPreset> {
+    app.session.presets.user.iter().filter(|p| p.lumetri_look().is_some() && crate::i18n::matches_query(&p.name, filter)).cloned().collect()
+}
+
+/// A saved look's thumbnail texture: our Lumetri on the preview picture, cached by the preset
+/// library's revision so a look saved again under the same name is drawn afresh.
+fn look_texture(app: &mut FilmcraftApp, ctx: &egui::Context, p: &filmcraft_engine::presets::EffectPreset, w: usize) -> Option<egui::TextureId> {
+    let look = p.lumetri_look()?;
+    let name = format!("saved-look-{}-{}-{w}", app.session.presets.revision, p.name);
+    if let Some((id, _)) = app.texture_existing(&name) {
+        return Some(id);
+    }
+    let h = (w * 9 / 16).max(1);
+    let img = filmcraft_render::lumetri_presets::thumbnail_of(look, w, h);
+    let rgba = crate::frames::Rgba { w: img.w, h: img.h, px: img.over_black_rgba8() };
+    let key = crate::frames::FrameKey {
+        target: crate::frames::Target::Item(filmcraft_project::ItemId(u64::MAX)),
+        frame: 0,
+        size: w as u32,
+        revision: 0,
+        draft: false,
+    };
+    Some(app.texture_for(ctx, &name, key, &rgba))
+}
+
+/// One cell of the thumbnail grid.
+struct GridCell {
+    name: String,
+    description: String,
+    texture: Option<egui::TextureId>,
+    /// A saved look (applied with `presets.apply`), not a built-in Lumetri preset.
+    saved: bool,
 }
 
 /// The wide Effects panel's thumbnail grid of the selected Lumetri Presets folder. Returns the
 /// preset to apply (double-click).
-fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect) -> Option<String> {
+fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, preset_action: &mut Option<(String, String)>) -> Option<String> {
     use filmcraft_render::lumetri_presets as lp;
     let t = app.tokens;
     let folder = app.ui.lumetri_grid_folder.clone()?;
     app.auto.add("effects.presetGrid", area, &folder);
-    let presets: Vec<lp::LumetriPreset> = lp::presets().into_iter().filter(|p| p.folder == folder).collect();
     let (cw, ch, gap, label_h) = (150.0f32, 84.0f32, 6.0f32, 18.0f32);
     let cols = (((area.width() - gap) / (cw + gap)).floor() as usize).max(1);
+    // only the cells that fit the area are drawn (and rendered)
+    let rows = (((area.height() - gap) / (ch + label_h + gap)).floor() as usize).max(1);
+    let shown = cols.saturating_mul(rows);
+    let mut cells: Vec<GridCell> = Vec::new();
+    if folder == SAVED_LOOKS {
+        for p in saved_looks(app, "").iter().take(shown) {
+            cells.push(GridCell { name: p.name.clone(), description: p.description.clone(), texture: look_texture(app, ui.ctx(), p, 160), saved: true });
+        }
+    } else {
+        for p in lp::presets().into_iter().filter(|p| p.folder == folder) {
+            let texture = Some(preset_texture(app, ui.ctx(), &p, 160));
+            cells.push(GridCell { name: p.name.to_string(), description: crate::i18n::t(p.description).to_string(), texture, saved: false });
+        }
+    }
     let mut apply = None;
-    for (k, p) in presets.iter().enumerate() {
+    for (k, c) in cells.iter().enumerate() {
         let x = area.min.x + gap + (k % cols) as f32 * (cw + gap);
         let y = area.min.y + gap + (k / cols) as f32 * (ch + label_h + gap);
         let cell = Rect::from_min_size(pos2(x, y), vec2(cw, ch + label_h));
@@ -287,21 +378,35 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect) -> Option<
             break;
         }
         let pic = Rect::from_min_size(cell.min, vec2(cw, ch));
-        let tex = preset_texture(app, ui.ctx(), p, 160);
-        let resp = ui.interact(cell, egui::Id::new(("lumetri-grid", p.name)), Sense::click_and_drag()).on_hover_text(crate::i18n::t(p.description));
+        let tip = if c.description.is_empty() { c.name.clone() } else { c.description.clone() };
+        let resp = ui.interact(cell, egui::Id::new(("lumetri-grid", c.saved, &c.name)), Sense::click_and_drag()).on_hover_text(tip);
         ui.painter().rect_filled(cell, 3.0, if resp.hovered() { t.hover } else { t.field_bg });
-        ui.painter().image(tex, pic.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        let label = ui.painter().layout(crate::i18n::t(p.name).to_string(), Tokens::ui(11.0), t.text, cw - 6.0);
+        if let Some(tex) = c.texture {
+            ui.painter().image(tex, pic.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        let label = ui.painter().layout(crate::i18n::t(&c.name).to_string(), Tokens::ui(11.0), t.text, cw - 6.0);
         ui.painter().galley(pos2(cell.min.x + 4.0, pic.max.y + 2.0), label, t.text);
-        app.auto.add(&format!("effects.presetGrid.{}", p.name), cell, p.name);
+        app.auto.add(&format!("effects.presetGrid.{}", c.name), cell, &c.name);
+        if c.saved {
+            if resp.drag_started() {
+                crate::panels::start_drag_effect(ui, &format!("preset:{}", c.name));
+            }
+            if resp.double_clicked() {
+                preset_action.get_or_insert(("presets.apply".to_string(), c.name.clone()));
+            }
+            if let Some(a) = crate::panels::presets::row_menu(app, &resp, &c.name, false) {
+                preset_action.get_or_insert(a);
+            }
+            continue;
+        }
         if resp.drag_started() {
-            crate::panels::start_drag_lumetri_preset(ui, p.name);
+            crate::panels::start_drag_lumetri_preset(ui, &c.name);
         }
         if apply_menu(app, &resp) {
-            apply = Some(p.name.to_string());
+            apply = Some(c.name.clone());
         }
         if resp.double_clicked() {
-            apply = Some(p.name.to_string());
+            apply = Some(c.name.clone());
         }
     }
     apply

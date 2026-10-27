@@ -259,6 +259,7 @@ fn proxy_make(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let total: u64 = work.iter().map(|w| w.4).sum();
+    let job_items: Vec<ItemId> = work.iter().map(|w| w.0).collect();
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let n = work.len();
     let job = crate::Job { id, label: format!("Scrub proxy ({n} clip{})", if n == 1 { "" } else { "s" }), progress: Default::default(), result: Default::default() };
@@ -316,7 +317,7 @@ fn proxy_make(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.media_jobs.push(PendingJob { job: id, on_done: OnDone::AttachProxies, outputs });
+    s.media_jobs.push(PendingJob { job: id, on_done: OnDone::AttachProxies, items: job_items, outputs });
     // proxies on, so the monitors and playback use them as soon as they are attached
     let mut next = s.prefs.clone();
     next.media.enable_proxies = true;

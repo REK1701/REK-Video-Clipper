@@ -53,17 +53,35 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut actions: Actions = Vec::new();
     // header: clip context + fx toggle
     // the fx toggle is laid out first so a long clip name is truncated instead of widening the panel
+    // Save Preset… (button and right-click on the header) saves the Lumetri Color effect as a
+    // preset, as Effect Controls' effect menu does; it is then listed under Lumetri Presets ▸ Saved Looks
+    let mut save_preset = false;
     bui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let fx = ui.add(egui::Button::new(egui::RichText::new("fx").italics().color(if e.enabled { t.text } else { t.text_faint })).frame(false));
             if fx.clicked() {
                 let _ = app.session.execute("effects.toggleEnabled", json!({"clip": clip.0, "index": idx}));
             }
+            let sp = ui.small_button(tl!("Save Preset…")).on_hover_text(tl!("Save this look as a preset (Effects ▸ Presets)"));
+            app.auto.add("lumetri.savePreset", sp.rect, "Save Preset…");
+            save_preset |= sp.clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(tlf!("Master · {name}", name = it.name)).color(t.text_dim)).truncate());
+                let name =
+                    ui.add(egui::Label::new(egui::RichText::new(tlf!("Master · {name}", name = it.name)).color(t.text_dim)).truncate().sense(Sense::click()));
+                name.context_menu(|ui| {
+                    let sp = ui.button(tl!("Save Preset…"));
+                    app.auto.add("lumetri.savePresetMenu", sp.rect, "Save Preset…");
+                    if sp.clicked() {
+                        save_preset = true;
+                        ui.close();
+                    }
+                });
             });
         });
     });
+    if save_preset {
+        crate::panels::presets::open_save(app, clip.0, vec![idx], "Lumetri Look");
+    }
     let set = |actions: &mut Actions, param: &str, v: Value| actions.push(json!({"clip": clip.0, "effect": idx, "param": param, "value": v}));
     let mut sections: Vec<&'static str> = Vec::new();
     let mut lut_actions: Vec<(&'static str, Value)> = Vec::new();
