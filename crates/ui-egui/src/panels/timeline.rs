@@ -2407,6 +2407,17 @@ fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<TrackId> {
     Some(tid)
 }
 
+/// The track a dropped clip's other stream goes on: the one of the same number (`same`, counted from
+/// the first track) when it is free over the stretch the clip covers, else the next free one (on
+/// down, then back from the first), else `"new"`. A locked track, or one the clip would cover, is not
+/// used; an insert edit makes room, so any unlocked track will do.
+fn free_track_for(tracks: &[filmcraft_project::Track], same: usize, start: Tick, dur: Tick, insert: bool) -> Value {
+    let end = start + dur;
+    let free = |t: &filmcraft_project::Track| !t.locked && (insert || !t.items.iter().any(|i| i.start < end && i.end() > start));
+    let n = tracks.len();
+    (0..n).filter_map(|k| tracks.get(same.saturating_add(k) % n)).find(|t| free(t)).map_or_else(|| json!("new"), |t| json!(t.id.0))
+}
+
 /// The clip context menu: groups (separated by rules) of (label, command id). Entries marked `…`
 /// open their dialog through `menus::invoke`, like the same item in the Clip menu.
 /// The menu of a right-clicked Timeline marker (automation ids `timeline.markerMenu.<command>`);
@@ -3434,14 +3445,19 @@ fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
                 ui.painter().text(r.left_top() + vec2(4.0, -2.0), Align2::LEFT_BOTTOM, tl!("Insert"), Tokens::ui(10.0), Color32::WHITE);
             }
         }
+        // the clip's other stream goes on the track of the same number when that is free where it lands,
+        // else the next free one, else a new one: it never covers what is already there
+        let (audio_for, video_for) = (
+            |same: usize| free_track_for(&seq.audio_tracks, same, t, dur, mods.command),
+            |same: usize| free_track_for(&seq.video_tracks, same, t, dur, mods.command),
+        );
         let target = match (&row, new_track) {
             (Some(row), _) => Some(match row.kind {
-                TrackKind::Video => (json!(row.track.0), json!(seq.audio_tracks.get(row.index).or(seq.audio_tracks.first()).map(|t| t.id.0))),
-                TrackKind::Audio => (json!(seq.video_tracks.get(row.index).or(seq.video_tracks.first()).map(|t| t.id.0)), json!(row.track.0)),
+                TrackKind::Video => (json!(row.track.0), audio_for(row.index)),
+                TrackKind::Audio => (video_for(row.index), json!(row.track.0)),
             }),
-            // the other stream goes on the track of the same number, or on a new one as well
-            (None, Some((TrackKind::Video, _))) => Some((json!("new"), seq.audio_tracks.get(seq.video_tracks.len()).map_or(json!("new"), |t| json!(t.id.0)))),
-            (None, Some((TrackKind::Audio, _))) => Some((seq.video_tracks.get(seq.audio_tracks.len()).map_or(json!("new"), |t| json!(t.id.0)), json!("new"))),
+            (None, Some((TrackKind::Video, _))) => Some((json!("new"), audio_for(seq.video_tracks.len()))),
+            (None, Some((TrackKind::Audio, _))) => Some((video_for(seq.audio_tracks.len()), json!("new"))),
             (None, None) => None,
         };
         if ctx.input(|i| i.pointer.any_released())
@@ -3922,5 +3938,59 @@ mod ruler_tests {
         }
         let (minor, label) = ruler_steps(1.0, i64::MAX);
         assert!(minor >= 1 && label >= 1 && label % minor == 0, "an unrepresentable rate: tick {minor}, label {label}");
+    }
+}
+
+#[cfg(test)]
+mod free_track_tests {
+    use super::*;
+    use filmcraft_project::{Track, TrackId};
+    use filmcraft_time::TICKS_PER_SECOND;
+
+    /// A track with clips at (start, length) seconds, made from a clip of the demo project.
+    fn track(id: u64, clips: &[(i64, i64)], locked: bool) -> Track {
+        let mut session = filmcraft_engine::Session::default();
+        let _ = session.execute("file.openDemoProject", json!({}));
+        let template = session.active_sequence().and_then(|q| q.video_tracks.iter().flat_map(|t| t.items.first()).next().cloned());
+        let mut t = Track::new(TrackId(id), TrackKind::Audio, format!("Audio {id}"));
+        t.locked = locked;
+        if let Some(template) = template {
+            for (k, (start, len)) in clips.iter().enumerate() {
+                let mut it = template.clone();
+                it.id = ClipId(1000 * id + k as u64);
+                it.start = Tick(start * TICKS_PER_SECOND);
+                it.duration = Tick(len * TICKS_PER_SECOND);
+                t.items.push(it);
+            }
+        }
+        t
+    }
+
+    fn at(secs: i64) -> Tick {
+        Tick(secs * TICKS_PER_SECOND)
+    }
+
+    #[test]
+    fn the_other_stream_takes_the_same_numbered_track_when_free_else_the_next_free_one_else_a_new_one() {
+        let (a1, a2, a3) = (track(1, &[(0, 10)], false), track(2, &[(0, 3)], false), track(3, &[], false));
+        let all = [a1.clone(), a2.clone(), a3.clone()];
+        // the same number is free
+        assert_eq!(free_track_for(&all, 2, at(0), at(2), false), json!(3));
+        // the same number is covered: the next one down
+        assert_eq!(free_track_for(&all, 1, at(0), at(5), false), json!(3), "A2 is busy from 0 to 3: the next free one is A3");
+        // everything from here is covered: back to the first that is free
+        let busy = [track(1, &[], false), track(2, &[(0, 10)], false), track(3, &[(0, 10)], false)];
+        assert_eq!(free_track_for(&busy, 1, at(2), at(2), false), json!(1));
+        // nothing is free: a new track
+        let full = [track(1, &[(0, 10)], false)];
+        assert_eq!(free_track_for(&full, 0, at(2), at(2), false), json!("new"));
+        assert_eq!(free_track_for(&[], 0, at(2), at(2), false), json!("new"));
+        // a clip that ends where this one starts does not cover it
+        assert_eq!(free_track_for(&full, 0, at(10), at(2), false), json!(1));
+        // a locked track is never used, even to insert
+        let locked = [track(1, &[], true)];
+        assert_eq!(free_track_for(&locked, 0, at(0), at(2), true), json!("new"));
+        // an insert makes room: the covered same-numbered track is the one
+        assert_eq!(free_track_for(&full, 0, at(2), at(2), true), json!(1));
     }
 }
