@@ -425,6 +425,66 @@ impl StRps {
     }
 }
 
+/// `sps_range_extension()` (7.3.2.2.2): the coding tools beyond Main / Main 10.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpsRangeExt {
+    pub transform_skip_rotation: bool,
+    pub transform_skip_context: bool,
+    pub implicit_rdpcm: bool,
+    pub explicit_rdpcm: bool,
+    pub extended_precision: bool,
+    pub intra_smoothing_disabled: bool,
+    pub high_precision_offsets: bool,
+    pub persistent_rice_adaptation: bool,
+    pub cabac_bypass_alignment: bool,
+}
+
+impl SpsRangeExt {
+    /// Whether any tool is on.
+    pub fn any(&self) -> bool {
+        *self != SpsRangeExt::default()
+    }
+}
+
+/// `pps_range_extension()` (7.3.2.3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PpsRangeExt {
+    /// Log2MaxTransformSkipSize (2 unless the PPS says otherwise).
+    pub log2_max_transform_skip_size: u32,
+    pub cross_component_prediction: bool,
+    pub chroma_qp_offset_list_enabled: bool,
+    pub diff_cu_chroma_qp_offset_depth: u32,
+    /// chroma_qp_offset_list_len_minus1 + 1 (0 when the list is off).
+    pub chroma_qp_offset_list_len: u32,
+    pub cb_qp_offset_list: [i32; 6],
+    pub cr_qp_offset_list: [i32; 6],
+    pub log2_sao_offset_scale_luma: u32,
+    pub log2_sao_offset_scale_chroma: u32,
+}
+
+impl Default for PpsRangeExt {
+    fn default() -> Self {
+        PpsRangeExt {
+            log2_max_transform_skip_size: 2,
+            cross_component_prediction: false,
+            chroma_qp_offset_list_enabled: false,
+            diff_cu_chroma_qp_offset_depth: 0,
+            chroma_qp_offset_list_len: 0,
+            cb_qp_offset_list: [0; 6],
+            cr_qp_offset_list: [0; 6],
+            log2_sao_offset_scale_luma: 0,
+            log2_sao_offset_scale_chroma: 0,
+        }
+    }
+}
+
+impl PpsRangeExt {
+    /// Whether anything differs from a Main / Main 10 PPS.
+    pub fn any(&self) -> bool {
+        *self != PpsRangeExt::default()
+    }
+}
+
 /// Sequence parameter set.
 #[derive(Clone, Debug)]
 pub struct Sps {
@@ -470,6 +530,7 @@ pub struct Sps {
     pub vui: Option<Vui>,
     /// Range extension flags that change decoding (any set -> unsupported for now).
     pub range_extension: bool,
+    pub rext: SpsRangeExt,
     pub extension_flags: u8,
 }
 
@@ -556,13 +617,24 @@ impl Sps {
         let strong_intra_smoothing = r.read_flag()?;
         let vui = if r.read_flag()? { Some(parse_vui(&mut r, max_sub_layers_minus1)?) } else { None };
         let mut range_extension = false;
+        let mut rext = SpsRangeExt::default();
         let mut extension_flags = 0;
         if r.read_flag()? {
             extension_flags = r.read_bits(8)? as u8;
             if extension_flags & 0x80 != 0 {
                 // sps_range_extension(): any enabled tool is outside Main / Main 10
-                let bits = r.read_bits(9)?;
-                range_extension = bits != 0;
+                rext = SpsRangeExt {
+                    transform_skip_rotation: r.read_flag()?,
+                    transform_skip_context: r.read_flag()?,
+                    implicit_rdpcm: r.read_flag()?,
+                    explicit_rdpcm: r.read_flag()?,
+                    extended_precision: r.read_flag()?,
+                    intra_smoothing_disabled: r.read_flag()?,
+                    high_precision_offsets: r.read_flag()?,
+                    persistent_rice_adaptation: r.read_flag()?,
+                    cabac_bypass_alignment: r.read_flag()?,
+                };
+                range_extension = rext.any();
             }
         }
         Ok(Sps {
@@ -604,6 +676,7 @@ impl Sps {
             strong_intra_smoothing,
             vui,
             range_extension,
+            rext,
             extension_flags,
         })
     }
@@ -644,8 +717,8 @@ impl Sps {
 
     /// Features this decoder does not handle yet.
     pub fn check_supported(&self) -> Result<()> {
-        if self.chroma_format_idc != 1 {
-            return unsupported(format!("chroma_format_idc {} (only 4:2:0)", self.chroma_format_idc));
+        if !matches!(self.chroma_format_idc, 1 | 2) {
+            return unsupported(format!("chroma_format_idc {} (only 4:2:0 and 4:2:2)", self.chroma_format_idc));
         }
         if self.bit_depth_luma > 12 || self.bit_depth_chroma > 12 {
             return unsupported(format!("bit depth {}/{}", self.bit_depth_luma, self.bit_depth_chroma));
@@ -703,6 +776,7 @@ pub struct Pps {
     pub log2_parallel_merge_level: u32,
     pub slice_header_extension_present: bool,
     pub range_extension: bool,
+    pub rext: PpsRangeExt,
     pub extension_flags: u8,
 }
 
@@ -772,18 +846,31 @@ impl Pps {
         ensure!(log2_parallel_merge_level <= 6, "log2_parallel_merge_level out of range");
         let slice_header_extension_present = r.read_flag()?;
         let mut range_extension = false;
+        let mut rext = PpsRangeExt::default();
         let mut extension_flags = 0;
         if r.read_flag()? {
             extension_flags = r.read_bits(8)? as u8;
             if extension_flags & 0x80 != 0 {
-                // pps_range_extension(): treated as unsupported when it enables anything
-                let mut any = false;
+                // pps_range_extension()
                 if transform_skip {
-                    any |= r.read_ue()? != 0;
+                    rext.log2_max_transform_skip_size = r.read_ue()? + 2;
+                    ensure!(rext.log2_max_transform_skip_size <= 5, "log2_max_transform_skip_block_size out of range");
                 }
-                any |= r.read_flag()?; // cross_component_prediction
-                any |= r.read_flag()?; // chroma_qp_offset_list
-                range_extension = any;
+                rext.cross_component_prediction = r.read_flag()?;
+                rext.chroma_qp_offset_list_enabled = r.read_flag()?;
+                if rext.chroma_qp_offset_list_enabled {
+                    rext.diff_cu_chroma_qp_offset_depth = r.read_ue()?;
+                    let len = r.read_ue()? + 1;
+                    ensure!(len <= 6, "chroma_qp_offset_list_len_minus1 out of range");
+                    rext.chroma_qp_offset_list_len = len;
+                    for i in 0..len as usize {
+                        rext.cb_qp_offset_list[i] = r.read_se()?;
+                        rext.cr_qp_offset_list[i] = r.read_se()?;
+                    }
+                }
+                rext.log2_sao_offset_scale_luma = r.read_ue()?;
+                rext.log2_sao_offset_scale_chroma = r.read_ue()?;
+                range_extension = rext.any();
             }
         }
         Ok(Pps {
@@ -826,6 +913,7 @@ impl Pps {
             log2_parallel_merge_level,
             slice_header_extension_present,
             range_extension,
+            rext,
             extension_flags,
         })
     }

@@ -2,6 +2,7 @@ mod common;
 mod dxva_hevc;
 mod fallback;
 mod hardware_encode;
+mod hevc_params_probe;
 mod hevc_probe;
 mod media_foundation;
 mod mf_encode_export;

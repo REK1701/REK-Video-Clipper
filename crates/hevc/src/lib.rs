@@ -100,9 +100,11 @@ impl Plane {
     }
 }
 
-/// A decoded, cropped picture in planar 4:2:0.
+/// A decoded, cropped picture in planar 4:2:0 (or 4:2:2: see `chroma_format_idc`).
 #[derive(Clone, Debug)]
 pub struct Picture {
+    /// 1 (4:2:0) or 2 (4:2:2: the chroma planes have the luma planes' rows).
+    pub chroma_format_idc: u32,
     /// Cropped luma width.
     pub width: u32,
     /// Cropped luma height.

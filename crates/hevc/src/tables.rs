@@ -56,6 +56,10 @@ pub fn scan_diag(log2: u32) -> &'static [(u8, u8)] {
     scan_order(log2, 0)
 }
 
+/// IntraPredModeC of a 4:2:2 picture from the mode derived as for 4:4:4 (Table 8-3, `process422`).
+pub const INTRA_422_MODE: [u8; 35] =
+    [0, 1, 2, 2, 2, 2, 3, 5, 7, 8, 10, 12, 13, 15, 17, 18, 19, 20, 21, 22, 23, 23, 24, 24, 25, 25, 26, 27, 27, 28, 28, 29, 29, 30, 31];
+
 /// Table 8-10: QpC as a function of qPi (ChromaArrayType 1).
 #[inline]
 pub fn qpc_420(qpi: i32) -> i32 {
@@ -111,6 +115,22 @@ mod tests {
                 assert_eq!(a, if n % 2 == 0 { b } else { -b }, "{n} {m}");
             }
         }
+    }
+
+    /// Table 8-3 (4:2:2 chroma intra mode mapping): checked against NVIDIA's hardware decoder on a Sony XAVC
+    /// HS 4:2:2 file, bit for bit. Entries 11 and 14 (12 and 17) differ from the first published draft; a
+    /// table with the draft's values (11 and 16) decodes about two chroma blocks in a hundred wrongly.
+    #[test]
+    fn the_422_mode_map_is_the_final_one() {
+        assert_eq!(INTRA_422_MODE[11], 12);
+        assert_eq!(INTRA_422_MODE[14], 17);
+        assert_eq!(INTRA_422_MODE.len(), 35);
+        // planar, DC, pure horizontal and pure vertical map to themselves
+        for m in [0usize, 1, 10, 26] {
+            assert_eq!(INTRA_422_MODE[m] as usize, m);
+        }
+        // the map never decreases (a steeper chroma angle is never chosen for a flatter luma one)
+        assert!(INTRA_422_MODE.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]

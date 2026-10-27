@@ -128,6 +128,8 @@ pub struct Frame {
     pub height: usize,
     pub cwidth: usize,
     pub cheight: usize,
+    /// Vertical chroma subsampling shift: 1 for 4:2:0, 0 for 4:2:2 (chroma rows = luma rows).
+    pub cvs: u32,
     pub log2_ctb: u32,
     pub bit_depth: u32,
     pub bit_depth_c: u32,
@@ -148,13 +150,16 @@ fn wait<T>(cell: &OnceLock<T>) -> Option<&T> {
 }
 
 impl Frame {
-    pub fn new(id: u32, poc: i32, width: usize, height: usize, log2_ctb: u32, bit_depth: u32, bit_depth_c: u32) -> Self {
+    /// `chroma_format_idc` 1 (4:2:0) or 2 (4:2:2).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(id: u32, poc: i32, width: usize, height: usize, log2_ctb: u32, bit_depth: u32, bit_depth_c: u32, chroma_format_idc: u32) -> Self {
+        let cvs = if chroma_format_idc == 2 { 0 } else { 1 };
         let n = height.div_ceil(1 << log2_ctb);
         fn cells<S: Sample>(n: usize) -> Rows {
             S::wrap_rows((0..n).map(|_| OnceLock::new()).collect())
         }
         let rows = if stores_u8(bit_depth, bit_depth_c) { cells::<u8>(n) } else { cells::<u16>(n) };
-        Frame { id, poc, width, height, cwidth: width / 2, cheight: height / 2, log2_ctb, bit_depth, bit_depth_c, rows }
+        Frame { id, poc, width, height, cwidth: width / 2, cheight: height >> cvs, cvs, log2_ctb, bit_depth, bit_depth_c, rows }
     }
 
     pub fn num_rows(&self) -> usize {
@@ -162,6 +167,11 @@ impl Frame {
             Rows::U8(r) => r.len(),
             Rows::U16(r) => r.len(),
         }
+    }
+
+    /// The `chroma_format_idc` of the frame.
+    pub fn chroma_format_idc(&self) -> u32 {
+        if self.cvs == 0 { 2 } else { 1 }
     }
 
     /// Number of luma lines in CTB row `r`.
@@ -239,7 +249,7 @@ impl Frame {
     /// Copy a w x h window of chroma component `c` (0 = Cb, 1 = Cr) with edge replication.
     pub fn chroma_window<S: Sample>(&self, c: usize, x0: i32, y0: i32, w: usize, h: usize, out: &mut [i16], os: usize) {
         let (cw, ch) = (self.cwidth as i32, self.cheight as i32);
-        let sh = self.log2_ctb - 1;
+        let sh = self.log2_ctb - self.cvs;
         let mask = (1i32 << sh) - 1;
         for r in 0..h {
             let yy = (y0 + r as i32).clamp(0, ch - 1);
@@ -255,7 +265,7 @@ impl Frame {
     /// (8-228, 8-229): the reference window of a prediction block without copying it. False (and
     /// `rows` partly filled) when the runs are not inside the picture horizontally.
     pub fn window_rows<'f, S: Sample>(&'f self, c: usize, x0: i32, y0: i32, w: usize, rows: &mut [&'f [S]]) -> bool {
-        let (pw, ph, sh) = if c == 0 { (self.width, self.height, self.log2_ctb) } else { (self.cwidth, self.cheight, self.log2_ctb - 1) };
+        let (pw, ph, sh) = if c == 0 { (self.width, self.height, self.log2_ctb) } else { (self.cwidth, self.cheight, self.log2_ctb - self.cvs) };
         let Some(x) = usize::try_from(x0).ok().filter(|&x| x.saturating_add(w) <= pw) else { return false };
         let mask = (1usize << sh) - 1;
         let max_y = ph as i32 - 1;
@@ -286,7 +296,7 @@ impl Frame {
     /// (stride `ds`), samples outside the picture replicated from its edges (8-228, 8-229).
     #[allow(clippy::too_many_arguments)]
     pub fn copy_block<S: Sample>(&self, c: usize, x0: i32, y0: i32, w: usize, h: usize, dst: &mut [S], ds: usize) {
-        let (pw, ph, sh) = if c == 0 { (self.width, self.height, self.log2_ctb) } else { (self.cwidth, self.cheight, self.log2_ctb - 1) };
+        let (pw, ph, sh) = if c == 0 { (self.width, self.height, self.log2_ctb) } else { (self.cwidth, self.cheight, self.log2_ctb - self.cvs) };
         let inside = usize::try_from(x0).ok().filter(|&x| x.saturating_add(w) <= pw);
         for (r, d) in dst.chunks_mut(ds).take(h).enumerate() {
             let yy = y0.saturating_add(r as i32).min(ph as i32 - 1).max(0) as usize;
@@ -343,8 +353,8 @@ impl Frame {
             let Some(row) = self.row::<S>(r / ctb) else { break };
             put(&mut y, &row.y, (r % ctb) * self.width + cx, cw);
         }
-        let (ccx, ccy, ccw, cch) = (cx / 2, cy / 2, cw.div_ceil(2), ch.div_ceil(2));
-        let cctb = ctb / 2;
+        let (ccx, ccy, ccw, cch) = (cx / 2, cy >> self.cvs, cw.div_ceil(2), ch.div_ceil(1 << self.cvs));
+        let cctb = ctb >> self.cvs;
         u.reserve_exact(ccw.saturating_mul(cch));
         v.reserve_exact(ccw.saturating_mul(cch));
         for r in ccy..ccy.saturating_add(cch) {
@@ -367,7 +377,7 @@ impl Frame {
                     continue;
                 }
                 let lines = f.row_lines(r);
-                let clines = lines.div_ceil(2);
+                let clines = lines.div_ceil(1 << f.cvs);
                 f.publish(
                     r,
                     FrameRow::<S> {
@@ -387,7 +397,7 @@ impl Frame {
 
     /// A mid-grey frame with the geometry of `like`.
     pub fn gray(id: u32, poc: i32, like: &Frame) -> Frame {
-        let f = Frame::new(id, poc, like.width, like.height, like.log2_ctb, like.bit_depth, like.bit_depth_c);
+        let f = Frame::new(id, poc, like.width, like.height, like.log2_ctb, like.bit_depth, like.bit_depth_c, like.chroma_format_idc());
         f.publish_gray();
         f
     }
@@ -402,6 +412,7 @@ impl Frame {
             height: self.height,
             cwidth: self.cwidth,
             cheight: self.cheight,
+            cvs: self.cvs,
             log2_ctb: self.log2_ctb,
             bit_depth: self.bit_depth,
             bit_depth_c: self.bit_depth_c,
@@ -419,8 +430,8 @@ impl Frame {
             for r in 0..f.num_rows() {
                 let lines = f.row_lines(r);
                 let (y0, y1) = (r * ctb * f.width, (r * ctb + lines) * f.width);
-                let clines = lines.div_ceil(2);
-                let (c0, c1) = (r * ctb / 2 * f.cwidth, (r * ctb / 2 + clines) * f.cwidth);
+                let clines = lines.div_ceil(1 << f.cvs);
+                let (c0, c1) = (((r * ctb) >> f.cvs) * f.cwidth, (((r * ctb) >> f.cvs) + clines) * f.cwidth);
                 f.publish(
                     r,
                     FrameRow::<S> {
@@ -432,7 +443,7 @@ impl Frame {
                 );
             }
         }
-        let f = Frame::new(id, poc, like.width, like.height, like.log2_ctb, like.bit_depth, like.bit_depth_c);
+        let f = Frame::new(id, poc, like.width, like.height, like.log2_ctb, like.bit_depth, like.bit_depth_c, like.chroma_format_idc());
         match &f.rows {
             Rows::U8(_) => fill::<u8>(&f, y, cb, cr),
             Rows::U16(_) => fill::<u16>(&f, y, cb, cr),
@@ -558,7 +569,7 @@ mod tests {
         let crop = (2usize, 4usize, 33usize, 27usize);
         for bd in [8u32, 10] {
             let (y, cb, cr) = planes(w, h, bd, 0x9e37_79b9_7f4a_7c15 + bd as u64);
-            let like = Frame::new(0, 0, w, h, 4, bd, bd);
+            let like = Frame::new(0, 0, w, h, 4, bd, bd, 1);
             let f = Frame::from_planes(1, 0, &like, &y, &cb, &cr);
             assert_eq!(matches!(f.rows, Rows::U8(_)), bd == 8);
             assert!(f.is_complete());
@@ -597,7 +608,7 @@ mod tests {
     /// nothing instead of a panic, and a grey frame of either type is complete.
     #[test]
     fn wrong_sample_type_is_harmless() {
-        let f = Frame::new(0, 0, 32, 32, 4, 8, 8);
+        let f = Frame::new(0, 0, 32, 32, 4, 8, 8, 1);
         f.publish(0, FrameRow::<u16> { y: vec![1; 16 * 32].into(), cb: vec![1; 8 * 16].into(), cr: vec![1; 8 * 16].into(), col: Box::new([]) });
         assert!(!f.is_published(0));
         f.publish_gray();
@@ -610,7 +621,7 @@ mod tests {
         let mut dst = [5u16; 16];
         f.copy_block::<u16>(0, 0, 0, 4, 4, &mut dst, 4);
         assert!(dst.iter().all(|&v| v == 5));
-        let g = Frame::gray(1, 0, &Frame::new(0, 0, 16, 8, 4, 10, 10));
+        let g = Frame::gray(1, 0, &Frame::new(0, 0, 16, 8, 4, 10, 10, 1));
         assert!(g.is_complete());
         assert_eq!(g.row::<u16>(0).map(|r| r.cb[0]), Some(512));
         assert_eq!(g.col_mv(15, 7), ColMv::default());
