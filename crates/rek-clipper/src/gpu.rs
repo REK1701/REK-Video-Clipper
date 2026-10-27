@@ -167,16 +167,58 @@ pub fn load_video_adapter() -> Option<String> {
     v.get("adapter").and_then(|a| a.as_str()).filter(|s| !s.trim().is_empty()).map(str::to_string)
 }
 
-pub fn save_video_adapter(name: Option<&str>) {
+/// Whether the window is drawn on the chosen card as well, instead of on the card the monitors are on.
+pub fn load_video_window() -> bool {
+    let read = || -> Option<bool> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(video_file()).ok()?).ok()?;
+        v.get("window").and_then(|w| w.as_bool())
+    };
+    read().unwrap_or(false)
+}
+
+fn write_video(adapter: Option<&str>, window: bool) {
     let path = video_file();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let v = match name {
+    let mut v = match adapter {
         Some(n) => serde_json::json!({ "adapter": n }),
         None => serde_json::json!({}),
     };
+    if window && let Some(map) = v.as_object_mut() {
+        map.insert("window".into(), serde_json::json!(true));
+    }
     let _ = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default());
+}
+
+pub fn save_video_adapter(name: Option<&str>) {
+    write_video(name, load_video_window());
+}
+
+pub fn save_video_window(window: bool) {
+    write_video(load_video_adapter().as_deref(), window);
+}
+
+fn same_card(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim().to_ascii_lowercase(), b.trim().to_ascii_lowercase());
+    !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
+}
+
+/// The card to draw the window on. Presenting from a card that has no monitor on it makes the
+/// monitors' card copy every picture across (it loads that card more than drawing would), so unless
+/// the user asked for the window on the chosen card as well, it is on a card with a monitor: the
+/// chosen one when it has one, else the first of `display` (the cards that have monitors, best first).
+/// `None`: wgpu's own choice. With nothing known about the monitors the choice stands.
+pub fn window_card(choice: Option<&str>, window_too: bool, display: &[String]) -> Option<String> {
+    if display.is_empty() || window_too {
+        return choice.map(str::to_string);
+    }
+    if let Some(c) = choice
+        && display.iter().any(|d| same_card(d, c))
+    {
+        return Some(c.to_string());
+    }
+    display.first().cloned()
 }
 
 #[cfg(test)]
@@ -187,6 +229,22 @@ mod tests {
 
     fn two() -> Vec<GpuDevice> {
         parse_devices(SAMPLE)
+    }
+
+    #[test]
+    fn the_window_stays_on_a_card_with_a_monitor_unless_told_otherwise() {
+        let display = vec!["NVIDIA GeForce RTX 5060".to_string()];
+        // automatic: the card the monitors are on
+        assert_eq!(window_card(None, false, &display).as_deref(), Some("NVIDIA GeForce RTX 5060"));
+        // a card without a monitor is chosen: the window stays where the monitors are
+        assert_eq!(window_card(Some("AMD Radeon RX 9060 XT"), false, &display).as_deref(), Some("NVIDIA GeForce RTX 5060"));
+        // ... unless the user asks for the window there too
+        assert_eq!(window_card(Some("AMD Radeon RX 9060 XT"), true, &display).as_deref(), Some("AMD Radeon RX 9060 XT"));
+        // the chosen card has a monitor: it is the one
+        assert_eq!(window_card(Some("NVIDIA GeForce RTX 5060"), false, &display).as_deref(), Some("NVIDIA GeForce RTX 5060"));
+        // nothing known of the monitors (not Windows): the choice stands
+        assert_eq!(window_card(Some("X"), false, &[]).as_deref(), Some("X"));
+        assert_eq!(window_card(None, false, &[]), None);
     }
 
     #[test]

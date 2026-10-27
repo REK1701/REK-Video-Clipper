@@ -108,10 +108,15 @@ fn main() -> eframe::Result {
         }
     }
     // the graphics card chosen for editing and rendering (AI Transcript Scanner ▸ Models and graphics card)
-    filmcraft_gpu::adapter::set_preferred(rek_clipper::gpu::load_video_adapter());
-    // the video decoders use that card as well (the default adapter is the one the monitors are on)
+    // The card chosen does the work: hardware decoding and the export renderer. The window is drawn on a
+    // card with a monitor on it (the chosen one when it has one, or when the user asked for the window
+    // there too): drawn elsewhere, the monitors' card has to copy every picture across, which loaded it
+    // more than drawing there would (measured: 46 % against 4 %).
+    let card = rek_clipper::gpu::load_video_adapter();
+    filmcraft_gpu::adapter::set_preferred(rek_clipper::gpu::window_card(card.as_deref(), rek_clipper::gpu::load_video_window(), &filmcraft_platform::gpu_usage::display_adapters()));
+    filmcraft_gpu::adapter::set_render_preferred(card.clone());
     #[cfg(target_os = "windows")]
-    filmcraft_platform::media_foundation::set_preferred_adapter(rek_clipper::gpu::load_video_adapter());
+    filmcraft_platform::media_foundation::set_preferred_adapter(card);
     app_nap::disable();
     #[cfg(target_os = "linux")]
     dev_icon::ensure_dev_desktop_entry();

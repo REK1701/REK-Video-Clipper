@@ -148,6 +148,19 @@ pub fn preferred() -> Option<&'static str> {
     PREFERRED.get().and_then(|n| n.as_deref())
 }
 
+/// The graphics card for the work (the export renderer), by name (`None`: as for the window). The
+/// window is drawn by [`preferred`], which is the card the monitors are on unless the user moved it:
+/// a window drawn on another card makes the monitors' card copy every picture across.
+static RENDER_PREFERRED: OnceLock<Option<String>> = OnceLock::new();
+
+pub fn set_render_preferred(name: Option<String>) {
+    let _ = RENDER_PREFERRED.set(name.filter(|n| !n.trim().is_empty()));
+}
+
+pub fn render_preferred() -> Option<&'static str> {
+    RENDER_PREFERRED.get().and_then(|n| n.as_deref()).or_else(preferred)
+}
+
 /// [`choose`], except that the first usable adapter called `name` is taken when there is one (a
 /// card that has been removed, or cannot draw to the window, leaves the automatic choice).
 pub fn choose_preferred(candidates: &[Candidate], power: PowerPreference, name: Option<&str>) -> Option<usize> {
@@ -172,7 +185,7 @@ pub fn list() -> Vec<Candidate> {
 
 /// The adapter for the export renderer: the chosen card when there is one and it is present.
 pub fn export_adapter(instance: &wgpu::Instance) -> Option<Adapter> {
-    export_adapter_named(instance, preferred()?)
+    export_adapter_named(instance, render_preferred()?)
 }
 
 fn export_adapter_named(instance: &wgpu::Instance, name: &str) -> Option<Adapter> {

@@ -54,6 +54,8 @@ pub struct ModelsUi {
     confirm_delete: Option<String>,
     /// The card chosen for editing and rendering (`None`: automatic), as saved.
     video_choice: Option<String>,
+    /// Draw the window on the chosen card too (else on the card the monitors are on).
+    video_window: bool,
     video_loaded: bool,
     /// Cards wgpu sees: (name, backends).
     video_cards: Option<Vec<(String, String)>>,
@@ -97,6 +99,7 @@ fn ensure_devices(app: &mut FilmcraftApp) {
     if !m.video_loaded {
         m.video_loaded = true;
         m.video_choice = gpu::load_video_adapter();
+        m.video_window = gpu::load_video_window();
     }
     if m.video_cards.is_none() && m.video_rx.is_none() {
         let (tx, rx) = channel();
@@ -347,19 +350,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                 }
             });
             ui.add_space(2.0);
-            match &running {
-                Some(r) => ui.add(egui::Label::new(RichText::new(format!("In use now: {r}")).size(12.0).color(t.go_fill)).wrap()),
-                None => ui.add(egui::Label::new(RichText::new("The editor is drawing on the CPU right now.").size(12.0).color(t.text_dim)).wrap()),
-            };
-            // a change is saved at once, and used the next time the app starts
-            let wanted = video_choice.clone();
-            if wanted.is_some() && wanted != running_name {
-                let ready = cards.as_ref().is_some_and(|c| c.iter().any(|(n, _)| Some(n) == wanted.as_ref()));
-                let text = if ready { "Close and reopen the app to switch." } else { "That card was not found; the automatic choice is used." };
-                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.text_dim)).wrap());
-            } else if wanted.is_none() && cards.as_ref().is_some_and(|c| c.len() > 1) {
-                ui.add(egui::Label::new(RichText::new("More than one card is installed. Pick the one to edit and export with.").size(12.0).color(t.text_dim)).wrap());
-            }
+            let _ = (&running, &running_name);
+            video_notes(app, ui);
         });
 
         // ---- where the AI runs
@@ -665,6 +657,46 @@ fn search(app: &mut FilmcraftApp) {
     });
 }
 
+/// What the choice of card comes to, and the one option that goes with it (the window on the chosen card
+/// too). Used by the page and by the top bar's GPU button.
+pub(crate) fn video_notes(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let t = app.tokens;
+    let (choice, window_too) = {
+        let m = &app.rek.ai.mdl;
+        (m.video_choice.clone(), m.video_window)
+    };
+    let window_card = app.gpu.as_ref().map(|g| g.render_state.adapter.get_info().name);
+    let dim = |text: String| RichText::new(text).size(12.0).color(t.text_dim);
+    match &window_card {
+        Some(w) => {
+            ui.add(egui::Label::new(RichText::new(format!("Window and screen: {w}")).size(12.0).color(t.go_fill)).wrap());
+        }
+        None => {
+            ui.add(egui::Label::new(dim("The editor is drawing on the CPU right now.".into())).wrap());
+        }
+    }
+    ui.add(egui::Label::new(dim(format!("Decoding and exports: {}", choice.as_deref().unwrap_or("automatic")))).wrap());
+    let elsewhere = choice.as_deref().is_some_and(|c| window_card.as_deref().is_none_or(|w| !w.eq_ignore_ascii_case(c) && !w.contains(c) && !c.contains(w)));
+    if choice.is_some() && (elsewhere || window_too) {
+        let mut on = window_too;
+        let label = format!("Draw the window on {} too", choice.as_deref().unwrap_or(""));
+        let r = ui.checkbox(&mut on, label);
+        app.auto.add_response("rek.models.windowToo", &r, "Draw the window on the chosen card too");
+        if r.changed() {
+            gpu::save_video_window(on);
+            app.rek.ai.mdl.video_window = on;
+        }
+        ui.add(
+            egui::Label::new(dim(
+                "Off is faster when your monitors are on another card: that card then does not have to copy every picture across. Close and reopen the app to switch.".into(),
+            ))
+            .wrap(),
+        );
+    } else if choice.is_none() {
+        ui.add(egui::Label::new(dim("Automatic draws on the card your monitors are on.".into())).wrap());
+    }
+}
+
 /// The choices of the GPU button in the top bar: which card the app (the editor and its renders)
 /// uses, and where the AI chat model runs. The same choices as the page of the AI Transcript Scanner.
 pub(crate) fn picker_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -698,15 +730,8 @@ pub(crate) fn picker_ui(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if cards.is_none() {
         ui.label(RichText::new("Looking for graphics cards...").size(12.0).color(t.text_dim));
     }
-    match (&video_choice, &running_name) {
-        (Some(w), r) if r.as_deref() != Some(w.as_str()) => {
-            ui.label(RichText::new("Close and reopen the app to switch.").size(12.0).color(t.text_dim));
-        }
-        (_, Some(r)) => {
-            ui.label(RichText::new(format!("In use now: {r}")).size(12.0).color(t.go_fill));
-        }
-        _ => {}
-    }
+    let _ = &running_name;
+    video_notes(app, ui);
 
     ui.add_space(6.0);
     ui.separator();

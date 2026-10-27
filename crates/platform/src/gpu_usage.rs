@@ -17,6 +17,8 @@ pub struct Adapter {
     pub device_id: u32,
     /// Dedicated video memory.
     pub vram_mb: u64,
+    /// Monitors connected to this card.
+    pub outputs: u32,
     luid_low: u32,
     luid_high: i32,
 }
@@ -36,6 +38,14 @@ pub struct Load {
 pub fn adapters() -> &'static [Adapter] {
     static ALL: OnceLock<Vec<Adapter>> = OnceLock::new();
     ALL.get_or_init(imp::enumerate)
+}
+
+/// The names of the cards that have a monitor connected, the one with the most monitors first (the
+/// window is best drawn on one of them: a card without a monitor has to copy each picture across).
+pub fn display_adapters() -> Vec<String> {
+    let mut cards: Vec<&Adapter> = adapters().iter().filter(|a| a.outputs > 0).collect();
+    cards.sort_by_key(|a| std::cmp::Reverse(a.outputs));
+    cards.into_iter().map(|a| a.name.clone()).collect()
 }
 
 /// Samples [`adapters`]' load about once a second until it is dropped.
@@ -129,6 +139,8 @@ mod imp {
 
     /// Most cards one computer is taken to have.
     const MAX_ADAPTERS: u32 = 16;
+    /// Most monitors counted on one card.
+    const MAX_OUTPUTS: u32 = 16;
 
     pub fn enumerate() -> Vec<Adapter> {
         // SAFETY: plain DXGI factory creation, no arguments; the result is checked.
@@ -144,11 +156,14 @@ mod imp {
             }
             let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
             let name = String::from_utf16_lossy(desc.Description.get(..len).unwrap_or_default()).trim().to_string();
+            // SAFETY: `EnumOutputs` only reads the adapter; past the last monitor it is an error.
+            let outputs = (0..MAX_OUTPUTS).take_while(|&k| unsafe { adapter.EnumOutputs(k) }.is_ok()).count() as u32;
             out.push(Adapter {
                 name,
                 vendor_id: desc.VendorId,
                 device_id: desc.DeviceId,
                 vram_mb: (desc.DedicatedVideoMemory as u64) / (1024 * 1024),
+                outputs,
                 luid_low: desc.AdapterLuid.LowPart,
                 luid_high: desc.AdapterLuid.HighPart,
             });
@@ -240,7 +255,7 @@ mod tests {
     use super::*;
 
     fn adapter(low: u32) -> Adapter {
-        Adapter { name: format!("Card {low}"), vendor_id: 0x10de, device_id: 1, vram_mb: 8192, luid_low: low, luid_high: 0 }
+        Adapter { name: format!("Card {low}"), vendor_id: 0x10de, device_id: 1, vram_mb: 8192, outputs: 1, luid_low: low, luid_high: 0 }
     }
 
     #[test]
