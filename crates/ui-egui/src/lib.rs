@@ -1979,7 +1979,7 @@ impl FilmcraftApp {
             }
             header::show(self, ui, header);
         }
-        let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };
+        let status_h = if self.ui.show_status_bar { STATUS_BAR_H } else { 0.0 };
         let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
         match self.ui.mode {
             state::Mode::Edit => self.dock_area(ui, body),
@@ -2007,13 +2007,19 @@ impl FilmcraftApp {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
-        let hint = if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() };
-        ui.painter().text(egui::pos2(sb.min.x + 10.0, sb.center().y), egui::Align2::LEFT_CENTER, hint, Tokens::ui(11.0), t.text_dim);
-        let resp = ui.interact(sb, egui::Id::new("status-bar"), egui::Sense::click());
+        // the running job takes the right of the bar; the message keeps the rest and is cut at it
+        let job = self.watch_jobs(ui.ctx());
+        let job_w = if job.is_some() { STATUS_JOB_W } else { 0.0 };
+        let (hint, color) = if !self.ui.status.is_empty() { (self.ui.status.clone(), t.text) } else { (self.hint_text(), t.text_dim) };
+        let room = egui::Rect::from_min_max(sb.min, egui::pos2((sb.max.x - job_w).max(sb.min.x + 40.0), sb.max.y));
+        ui.painter().with_clip_rect(room).text(egui::pos2(sb.min.x + 12.0, sb.center().y), egui::Align2::LEFT_CENTER, hint, Tokens::ui(STATUS_TEXT), color);
+        let resp = ui.interact(room, egui::Id::new("status-bar"), egui::Sense::click());
         if resp.clicked() {
             self.ui.status.clear();
         }
-        self.job_status(ui, sb, &t);
+        if let Some(job) = job {
+            self.job_status(ui, sb, &t, &job);
+        }
     }
 
     /// The running job (export / render previews), if any; plays the rendered range when a preview
@@ -2044,29 +2050,28 @@ impl FilmcraftApp {
 
     /// Right side of the status bar: the running job (export / render previews) with a progress
     /// bar and a cancel button.
-    fn job_status(&mut self, ui: &mut egui::Ui, sb: egui::Rect, t: &Tokens) {
+    fn job_status(&mut self, ui: &mut egui::Ui, sb: egui::Rect, t: &Tokens, job: &filmcraft_engine::Job) {
         use std::sync::atomic::Ordering;
-        let Some(job) = self.watch_jobs(ui.ctx()) else { return };
         let f = job.progress.fraction().clamp(0.0, 1.0);
         let left = job.progress.eta().map(panels::left_text).unwrap_or_default();
-        let cancel = egui::Rect::from_center_size(egui::pos2(sb.max.x - 14.0, sb.center().y), egui::vec2(14.0, 14.0));
-        let bar = egui::Rect::from_min_size(egui::pos2(cancel.min.x - 128.0, sb.center().y - 3.0), egui::vec2(120.0, 6.0));
+        let cancel = egui::Rect::from_center_size(egui::pos2(sb.max.x - 16.0, sb.center().y), egui::vec2(18.0, 18.0));
+        let bar = egui::Rect::from_min_size(egui::pos2(cancel.min.x - 168.0, sb.center().y - 4.0), egui::vec2(160.0, 8.0));
         let p = ui.painter();
-        p.rect_filled(bar, 3.0, t.separator);
-        p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * f, bar.height())), 3.0, t.accent);
-        let verb = if job.label.starts_with("Rendering") { crate::i18n::t(&job.label).to_string() } else { tl!("Exporting").to_string() };
-        p.text(
-            egui::pos2(bar.min.x - 8.0, sb.center().y),
+        p.rect_filled(bar, 4.0, t.separator);
+        p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * f, bar.height())), 4.0, t.accent);
+        let verb = status_verb(&job.label);
+        p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(sb.max.x - STATUS_JOB_W, sb.min.y), egui::pos2(bar.min.x, sb.max.y))).text(
+            egui::pos2(bar.min.x - 10.0, sb.center().y),
             egui::Align2::RIGHT_CENTER,
             format!("{verb}… {:.0}%{left}", f * 100.0),
-            Tokens::ui(11.0),
-            t.text_dim,
+            Tokens::ui(STATUS_TEXT),
+            t.text,
         );
         let resp = ui.interact(cancel, egui::Id::new(("job-cancel", job.id)), egui::Sense::click());
         let c = if resp.hovered() { t.hot_text } else { t.text_dim };
-        let k = 3.5;
-        p.line_segment([cancel.center() - egui::vec2(k, k), cancel.center() + egui::vec2(k, k)], egui::Stroke::new(1.4, c));
-        p.line_segment([cancel.center() + egui::vec2(-k, k), cancel.center() + egui::vec2(k, -k)], egui::Stroke::new(1.4, c));
+        let k = 4.5;
+        p.line_segment([cancel.center() - egui::vec2(k, k), cancel.center() + egui::vec2(k, k)], egui::Stroke::new(1.6, c));
+        p.line_segment([cancel.center() + egui::vec2(-k, k), cancel.center() + egui::vec2(k, -k)], egui::Stroke::new(1.6, c));
         self.auto.add("status.job.cancel", cancel, &format!("Cancel {}", job.label));
         self.auto.add("status.job.progress", bar, &format!("{:.0}%{left}", f * 100.0));
         if resp.on_hover_text(tl!("Cancel")).clicked() {
@@ -3084,5 +3089,39 @@ mod native_menu_tests {
         app.sync_native_menu();
         assert_eq!(last(&sent, "edit.undo"), Some(false));
         assert_eq!(last(&sent, "edit.redo"), Some(true), "the undone edit can be redone");
+    }
+}
+
+/// Height of the status bar at the bottom of the window (hints, messages, the running job).
+pub const STATUS_BAR_H: f32 = 24.0;
+/// Text size of the status bar.
+const STATUS_TEXT: f32 = 12.5;
+/// Width the status bar keeps for the running job on its right (text, progress bar, cancel button).
+const STATUS_JOB_W: f32 = 460.0;
+
+/// What the status bar says a background job is doing: renders by their own label, media jobs
+/// (proxies, scene detection, project manager) by theirs, anything else is an export.
+fn status_verb(label: &str) -> String {
+    const OWN: [&str; 5] = ["Rendering", "Create Proxies", "Scrub proxy", "Scene Edit Detection", "Project Manager"];
+    if OWN.iter().any(|p| label.starts_with(p)) { crate::i18n::t(label).to_string() } else { tl!("Exporting").to_string() }
+}
+
+#[cfg(test)]
+mod status_bar_tests {
+    use super::*;
+
+    /// A proxy or scene-detection job is named by what it does; only the rest are exports.
+    #[test]
+    fn the_status_bar_names_media_jobs_instead_of_calling_them_exports() {
+        assert_eq!(status_verb("Create Proxies (3 clips)"), "Create Proxies (3 clips)");
+        assert_eq!(status_verb("Scene Edit Detection (1 clip)"), "Scene Edit Detection (1 clip)");
+        assert_eq!(status_verb("Rendering 2 preview segments"), "Rendering 2 preview segments");
+        assert_eq!(status_verb("Main Edit.mp4"), "Exporting");
+    }
+
+    /// Roomy enough to read at a glance (it was 20 points with 11-point text).
+    #[test]
+    fn the_status_bar_is_taller_than_the_old_thin_line() {
+        assert!(STATUS_BAR_H >= 24.0 && STATUS_TEXT >= 12.5);
     }
 }

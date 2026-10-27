@@ -520,3 +520,33 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
     assert_eq!(d.app().ui.export.settings.audio.sample_format(), SampleFormat::Float32);
     d.snapshot("export-sample-size-prores");
 }
+
+/// A proxy job in the status bar is named for what it does (not "Exporting"), with its progress,
+/// time left and cancel button, beside the message at the left.
+#[test]
+fn the_status_bar_shows_a_proxy_job_with_its_name() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use filmcraft_engine::Job;
+    let mut d = Driver::new("proxy-status");
+    let job = Job { id: 901, label: "Create Proxies (3 clips)".into(), progress: Default::default(), result: Default::default() };
+    job.progress.total.store(1000, Ordering::Relaxed);
+    let t0 = web_time::Instant::now() + Duration::from_secs(60);
+    for i in 0..=50u64 {
+        job.progress.done.store(i * 5, Ordering::Relaxed);
+        job.progress.eta_at(t0 + Duration::from_millis(i * 100));
+    }
+    d.app().session.jobs.push(job);
+    d.app().ui.status = "Auto Proxy: making proxies for 3 clips".into();
+    d.frames(4);
+    let label = d.ok("ui.elements", json!({"prefix": "status.job.cancel"}))[0]["label"].as_str().unwrap().to_string();
+    assert_eq!(label, "Cancel Create Proxies (3 clips)");
+    let bar = d.ok("ui.elements", json!({"prefix": "status.job.progress"}));
+    assert_eq!(bar[0]["label"], "25% · 15 s left", "{bar}");
+    // the bar is as tall as the window's bottom strip says, and the progress bar sits inside it
+    let r = &bar[0]["rect"];
+    let (y, h) = (r["y"].as_f64().unwrap_or_else(|| r[1].as_f64().unwrap()), r["h"].as_f64().unwrap_or_else(|| r[3].as_f64().unwrap()));
+    assert!(y > 0.0 && h >= 8.0, "{bar}");
+    d.snapshot("status-bar-proxy-job");
+}

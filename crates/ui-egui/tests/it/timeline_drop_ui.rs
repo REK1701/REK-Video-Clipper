@@ -22,7 +22,7 @@ fn harness() -> Harness<'static, FilmcraftApp> {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("file.newSequence", json!({"name":"Drop test","width":1280,"height":720,"fps":24})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1006.0)).build_eframe(move |_cc| FilmcraftApp::new(s));
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1010.0)).build_eframe(move |_cc| FilmcraftApp::new(s));
     for _ in 0..4 {
         step(&mut h);
     }
@@ -145,7 +145,7 @@ fn tone_dropped_on_a_video_row_goes_to_the_audio_track_without_error() {
 
 /// Empty project: no sequence yet. Dropping on the empty Timeline must import *and* make a sequence.
 fn empty_harness() -> Harness<'static, FilmcraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1006.0)).build_eframe(move |_cc| FilmcraftApp::new(Session::default()));
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1010.0)).build_eframe(move |_cc| FilmcraftApp::new(Session::default()));
     for _ in 0..4 {
         step(&mut h);
     }
@@ -309,7 +309,7 @@ fn os_cursor_hook_selects_destination_when_egui_pointer_has_no_motion() {
     // Physical pixels at 1x, with the synthetic viewport origin fixed at zero.
     h.state_mut().hooks.cursor_screen_position = Some(Box::new(move || Some((at.x.round() as i32, at.y.round() as i32))));
     if let Some(viewport) = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT) {
-        viewport.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1006.0)));
+        viewport.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1010.0)));
     }
     h.input_mut().hovered_files.push(Default::default());
     step(&mut h);

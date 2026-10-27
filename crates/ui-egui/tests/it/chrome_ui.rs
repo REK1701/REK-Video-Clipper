@@ -42,7 +42,7 @@ fn header_and_status_bar_are_shown_by_default() {
     assert!(!h.state().auto.query("header.").is_empty());
     let (top, bottom) = body_extent(&h);
     assert!(top >= 38.0, "panels start under the header: {top}");
-    assert!(bottom <= H - 20.0, "panels end above the status bar: {bottom}");
+    assert!(bottom <= H - filmcraft_ui_egui::STATUS_BAR_H, "panels end above the status bar: {bottom}");
     assert!(h.state().ui_error.is_none(), "{:?}", h.state().ui_error);
 }
 
@@ -52,7 +52,7 @@ fn hidden_header_and_status_bar_give_the_panels_the_window() {
     assert!(h.state().auto.query("header.").is_empty(), "header drawn while hidden");
     let (top, bottom) = body_extent(&h);
     assert!(top < 38.0, "panels start at the top of the window: {top}");
-    assert!(bottom > H - 20.0, "panels reach the bottom of the window: {bottom}");
+    assert!(bottom > H - filmcraft_ui_egui::STATUS_BAR_H, "panels reach the bottom of the window: {bottom}");
     assert!(h.state().ui_error.is_none(), "{:?}", h.state().ui_error);
 }
 

@@ -48,7 +48,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -32.0])
+        .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -40.0])
         .show(ctx, |ui| {
             ui.set_max_width(360.0);
             ui.label(egui::RichText::new(&title).strong());
