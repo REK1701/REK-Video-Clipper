@@ -371,7 +371,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         let keep = ((pick_w - 36.0) / 6.5).max(8.0) as usize;
         if m.is_empty() { "No model found".to_string() } else if m.chars().count() > keep { format!("{}...", m.chars().take(keep.saturating_sub(3)).collect::<String>()) } else { m.clone() }
     };
-    let presp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::new("rek-ai-model"));
+    let presp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::unique("rek-ai-model"));
     app.auto.add("rek.ai.model", picker, "AI model");
     egui::Popup::menu(&presp).show(|ui| {
         let ai = &mut app.rek.ai;

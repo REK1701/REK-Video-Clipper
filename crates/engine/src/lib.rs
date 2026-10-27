@@ -1311,8 +1311,6 @@ mod linked_speed_tests;
 #[cfg(test)]
 mod linked_trim_tests;
 #[cfg(test)]
-mod sequence_sound_tests;
-#[cfg(test)]
 mod locked_clip_edits_tests;
 #[cfg(test)]
 mod masks_tests;

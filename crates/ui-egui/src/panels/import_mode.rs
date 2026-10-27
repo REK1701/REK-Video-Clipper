@@ -34,7 +34,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let cw = 260.0;
     for (i, (title, cmd, sub, icon, to_edit)) in cards.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + vec2(24.0 + i as f32 * (cw + 16.0), 90.0), vec2(cw, 150.0));
-        let resp = ui.interact(r, egui::Id::new(("imp", *cmd)), Sense::click());
+        let resp = ui.interact(r, egui::Id::unique(("imp", *cmd)), Sense::click());
         app.auto.add(&format!("import.{cmd}"), r, title);
         let pill_bg = if resp.hovered() { t.hover } else { t.tl_header_bg };
         crate::theme::paint_chamfered(ui.painter(), r, t.chamfer, pill_bg, egui::Stroke::new(1.0, if resp.hovered() { t.go_fill } else { t.panel_line }));
@@ -69,7 +69,7 @@ fn recent(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, y: f32) -> f32 
         let row =
             Rect::from_min_size(rect.min + vec2(16.0, y + 16.0 + i as f32 * RECENT_ROW_H), vec2(560.0_f32.min(rect.width() - 32.0).max(0.0), RECENT_ROW_H));
         let name = crate::menus::recent_name(path);
-        let resp = ui.interact(row, egui::Id::new(("imp-recent", i)), Sense::click()).on_hover_text(path.as_str());
+        let resp = ui.interact(row, egui::Id::unique(("imp-recent", i)), Sense::click()).on_hover_text(path.as_str());
         app.auto.add(&format!("import.recent.{i}"), row, &name);
         if resp.hovered() {
             ui.painter().rect_filled(row, 4.0, t.hover);

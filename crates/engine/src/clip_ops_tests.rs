@@ -1194,3 +1194,4 @@ fn applied_transform_centres_its_points_in_the_clip_picture() {
         assert_eq!(m.param("position").unwrap().value.as_vec2().unwrap(), frame_centre);
     }
 }
+

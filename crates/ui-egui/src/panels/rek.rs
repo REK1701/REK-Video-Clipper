@@ -64,7 +64,7 @@ pub(crate) enum Kind {
 /// The REK Video Clipper graphic as a texture: the 64 px picture for small uses (the header), the
 /// 256 px one for big ones. Decoded once; `None` only if the embedded picture were unreadable.
 pub(crate) fn logo(ctx: &egui::Context, big: bool) -> Option<egui::TextureHandle> {
-    let id = egui::Id::new(("rek-logo", big));
+    let id = egui::Id::unique(("rek-logo", big));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return Some(t);
     }
@@ -184,7 +184,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.rek.panel_checked = true;
         let marker = rek_clipper::paths::app_data_dir().join("downloader-panel-added");
         if !marker.exists() {
-            let there = app.ui.dock.contains(crate::dock::PanelKind::Downloader) || app.ui.floating.iter().any(|g| g.panels.contains(&crate::dock::PanelKind::Downloader));
+            let there = crate::dock::LayoutExt::is_docked(&app.ui.dock, crate::dock::PanelKind::Downloader);
             if !there {
                 app.show_panel(crate::dock::PanelKind::Downloader);
                 app.show_panel(crate::dock::PanelKind::Project);
@@ -204,7 +204,7 @@ fn new_project_window(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut create = false;
     let mut browse = false;
     let mut close = false;
-    egui::Window::new(tl!("New REK Project")).id(egui::Id::new("rek-new-project")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+    egui::Window::new(tl!("New REK Project")).id(egui::Id::unique("rek-new-project")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         ui.set_width(520.0);
         egui::Grid::new("rek-new-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(tl!("Project name"));

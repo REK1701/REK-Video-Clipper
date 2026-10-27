@@ -47,7 +47,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(c) = app.ui.clear_confirm.clone() else { return };
     let (mut open, mut proceed, mut cancel) = (true, false, false);
     let names: std::collections::BTreeSet<&str> = c.uses.iter().map(|u| u.0.as_str()).collect();
-    egui::Window::new(tl!("Clear")).id(egui::Id::new("clear-confirm")).open(&mut open).collapsible(false).resizable(false).default_width(440.0).show(
+    egui::Window::new(tl!("Clear")).id(egui::Id::unique("clear-confirm")).open(&mut open).collapsible(false).resizable(false).default_width(440.0).show(
         ctx,
         |ui| {
             ui.label(if names.len() == 1 { tl!("This item is used on a timeline:") } else { tl!("These items are used on a timeline:") });

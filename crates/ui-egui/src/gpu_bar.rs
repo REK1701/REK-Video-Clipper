@@ -76,12 +76,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     // ---- the choice (only when there is something to choose between)
     if cards.len() > 1 {
         let chip = Rect::from_min_max(pos2(right - 62.0, rect.center().y - 10.0), pos2(right, rect.center().y + 10.0));
-        let resp = ui.interact(chip, egui::Id::new("gpu-chip"), Sense::click()).on_hover_text(tl!("Choose the graphics card for the app and for the AI"));
+        let resp = ui.interact(chip, egui::Id::unique("gpu-chip"), Sense::click()).on_hover_text(tl!("Choose the graphics card for the app and for the AI"));
         app.auto.add("topbar.gpu.chip", chip, "Graphics card choice");
         painter.rect_filled(chip, 10.0, if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
         painter.text(pos2(chip.min.x + 12.0, chip.center().y), Align2::LEFT_CENTER, "GPU", Tokens::ui(11.0), t.btn_text);
         crate::icons::paint(&painter, Rect::from_center_size(pos2(chip.max.x - 13.0, chip.center().y), vec2(12.0, 12.0)), crate::icons::Icon::ChevronDown, t.btn_text);
-        let open_id = egui::Id::new("gpu-picker-open");
+        let open_id = egui::Id::unique("gpu-picker-open");
         if resp.clicked() {
             ui.ctx().data_mut(|d| {
                 let open = d.get_temp::<bool>(open_id).unwrap_or(false);
@@ -139,7 +139,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         app.auto.add(&id, block, &format!("{}: {utilization:.0}%", card.name));
         let editor_here = running.as_deref().is_some_and(|r| same_card(r, &card.name));
         let ai_here = matches!(&placement, rek_clipper::gpu::Placement::Device(n) if same_card(n, &card.name));
-        ui.interact(block, egui::Id::new(("gpu-meter", i)), Sense::hover()).on_hover_ui(|ui| {
+        ui.interact(block, egui::Id::unique(("gpu-meter", i)), Sense::hover()).on_hover_ui(|ui| {
             ui.label(egui::RichText::new(&card.name).strong());
             ui.label(format!("{}: {utilization:.0}%", tl!("Busy")));
             ui.label(format!("{}: {app_utilization:.0}%   ({}: {:.0}%)", tl!("This app"), tl!("other programs"), (utilization - app_utilization).max(0.0)));

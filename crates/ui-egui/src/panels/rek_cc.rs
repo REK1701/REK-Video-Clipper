@@ -170,7 +170,7 @@ pub fn button(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, w: Which, pref
     let reading = app.rek.cc.reading.as_ref().is_some_and(|(id, _)| *id == root.0);
     let has_text = matches!(&scan, Some(Scan::Found(ts)) if ts.iter().any(|x| x.readable()));
     let usable = kept.is_some() || has_text;
-    let resp = ui.interact(r, egui::Id::new((prefix, "cc")), if usable { Sense::click() } else { Sense::hover() });
+    let resp = ui.interact(r, egui::Id::unique((prefix, "cc")), if usable { Sense::click() } else { Sense::hover() });
     let on = *app.rek.cc.flag(w) && kept.is_some();
     let fill = if !usable {
         Color32::TRANSPARENT

@@ -147,7 +147,7 @@ fn floating(app: &mut FilmcraftApp, ctx: &egui::Context) {
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("rek-titler-window"), builder, |ctx, class| {
         if class == egui::ViewportClass::EmbeddedWindow {
             let mut open = true;
-            egui::Window::new("Legacy Title Designer").id(egui::Id::new("rek-titler")).open(&mut open).default_size([1180.0, 740.0]).resizable(true).collapsible(false).show(ctx, |ui| {
+            egui::Window::new("Legacy Title Designer").id(egui::Id::unique("rek-titler")).open(&mut open).default_size([1180.0, 740.0]).resizable(true).collapsible(false).show(ctx, |ui| {
                 body(app, ui);
             });
             if !open {
@@ -193,7 +193,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let w = 20.0 + label.len() as f32 * 7.0;
         let r = Rect::from_min_size(pos2(x, top.min.y + 3.0), vec2(w, 28.0));
         let on = mode == m;
-        let resp = ui.interact(r, egui::Id::new(id), Sense::click());
+        let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
         ui.painter().rect_filled(r, 14.0, if on { t.go_fill } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(12.0), t.btn_text);
         app.auto.add(id, r, label);
@@ -211,7 +211,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     for (tp, name) in TEMPLATES {
         let w = 20.0 + name.len() as f32 * 6.6;
         let r = Rect::from_min_size(pos2(x, top.min.y + 3.0), vec2(w, 28.0));
-        let resp = ui.interact(r, egui::Id::new(("titler-tpl", name)), Sense::click());
+        let resp = ui.interact(r, egui::Id::unique(("titler-tpl", name)), Sense::click());
         ui.painter().rect_filled(r, 14.0, if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, name, Tokens::semibold(12.0), t.btn_text);
         app.auto.add(&format!("titler.template.{name}"), r, name);
@@ -232,7 +232,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ("titler.tool.pen", "Pen", Tool::Pen),
     ] {
         let r = Rect::from_min_size(pos2(tools.min.x, ty), vec2(tools.width(), 28.0));
-        let resp = ui.interact(r, egui::Id::new(id), Sense::click());
+        let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
         let on = app.ui.tool == tool;
         ui.painter().rect_filled(r, 14.0, if on { t.go_fill } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(11.0), t.btn_text);
@@ -297,7 +297,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let sy = styles.min.y + 24.0;
     for (i, st) in STYLES.iter().enumerate() {
         let r = Rect::from_min_size(pos2(sx, sy), vec2(92.0, 68.0));
-        let resp = ui.interact(r, egui::Id::new(("titler-style", i)), Sense::click());
+        let resp = ui.interact(r, egui::Id::unique(("titler-style", i)), Sense::click());
         ui.painter().rect_filled(r, 10.0, t.field_bg);
         ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0, if resp.hovered() { t.go_fill } else { t.panel_line }), StrokeKind::Inside);
         let fill = filmcraft_color::parse_hex(st.fill).map(color32).unwrap_or(Color32::WHITE);

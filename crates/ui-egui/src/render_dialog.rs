@@ -40,7 +40,7 @@ impl FilmcraftApp {
         let left = job.progress.eta().map(panels::left_text).unwrap_or_default();
         let (mut cancel, mut hide) = (false, false);
         egui::Window::new(tl!("Rendering"))
-            .id(egui::Id::new("render-dialog"))
+            .id(egui::Id::unique("render-dialog"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))

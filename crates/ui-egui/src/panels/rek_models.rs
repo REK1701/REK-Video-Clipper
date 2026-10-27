@@ -337,7 +337,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::hover());
             let picker = egui::Rect::from_min_size(row.min, vec2(row.width().max(120.0), 24.0));
             let label = video_choice.clone().unwrap_or_else(|| "Automatic (Windows decides)".to_string());
-            let resp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::new("rek-video-card"));
+            let resp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::unique("rek-video-card"));
             app.auto.add("rek.models.videoCard", picker, "Graphics card for editing and rendering");
             egui::Popup::menu(&resp).show(|ui| {
                 if ui.selectable_label(video_choice.is_none(), "Automatic (Windows decides)").clicked() {
@@ -361,7 +361,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             ui.label(RichText::new("Run the AI on").strong().size(12.5).color(t.text));
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::hover());
             let picker = egui::Rect::from_min_size(row.min, vec2((row.width() - 84.0).max(120.0), 24.0));
-            let resp = crate::widgets::dropdown_text(ui, picker, &placement_text(&placement_now), &t, egui::Id::new("rek-ai-placement"));
+            let resp = crate::widgets::dropdown_text(ui, picker, &placement_text(&placement_now), &t, egui::Id::unique("rek-ai-placement"));
             app.auto.add("rek.models.placement", picker, "Where the AI runs");
             if !busy_model {
                 egui::Popup::menu(&resp).show(|ui| {

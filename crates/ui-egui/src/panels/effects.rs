@@ -391,7 +391,7 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, preset_act
         }
         let pic = Rect::from_min_size(cell.min, vec2(cw, ch));
         let tip = if c.description.is_empty() { c.name.clone() } else { c.description.clone() };
-        let resp = ui.interact(cell, egui::Id::new(("lumetri-grid", c.saved, &c.name)), Sense::click_and_drag()).on_hover_text(tip);
+        let resp = ui.interact(cell, egui::Id::unique(("lumetri-grid", c.saved, &c.name)), Sense::click_and_drag()).on_hover_text(tip);
         ui.painter().rect_filled(cell, 3.0, if resp.hovered() { t.hover } else { t.field_bg });
         if let Some(tex) = c.texture {
             ui.painter().image(tex, pic.shrink(2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

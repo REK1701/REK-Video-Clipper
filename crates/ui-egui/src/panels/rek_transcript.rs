@@ -98,7 +98,7 @@ fn build_lines(painter: &egui::Painter, tr: &Transcript, avail: f32) -> Vec<(usi
 
 fn pill(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: &str, go: bool, enabled: bool) -> bool {
     let t = app.tokens;
-    let resp = ui.interact(r, egui::Id::new(("rek-ct", id)), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = ui.interact(r, egui::Id::unique(("rek-ct", id)), if enabled { Sense::click() } else { Sense::hover() });
     let fill = if !enabled {
         t.field_bg
     } else if go {
