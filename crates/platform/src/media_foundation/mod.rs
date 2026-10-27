@@ -30,6 +30,9 @@
 mod gpu;
 pub use gpu::set_preferred_adapter;
 #[allow(unsafe_code)]
+mod encoder;
+pub mod export;
+#[allow(unsafe_code)]
 mod mft;
 mod stream;
 
@@ -382,5 +385,68 @@ mod preferred_adapter_tests {
         let caps = super::capabilities();
         println!("{caps}");
         assert!(caps.contains(&format!("adapter: {card}")), "decoding is on {card}: {caps}");
+    }
+
+    /// Encodes a short clip on the card named in `REK_TEST_CARD` (vendor from the name: AMD or Intel) and
+    /// checks the stream: `REK_TEST_CARD="AMD Radeon RX 9060 XT" cargo test -p filmcraft-platform --lib -- --ignored
+    /// --nocapture hardware_encoder_makes_a_stream`.
+    #[test]
+    #[ignore = "needs a card with an AMD or Intel encoder"]
+    fn hardware_encoder_makes_a_stream() {
+        for hevc in [false, true] {
+            let vendor = if std::env::var("REK_TEST_CARD").unwrap_or_default().to_ascii_lowercase().contains("intel") { 0x8086 } else { 0x1002 };
+            let cfg = super::encoder::EncConfig {
+                hevc,
+                width: 1280,
+                height: 720,
+                fps: (30, 1),
+                bitrate_kbps: 6000,
+                max_bitrate_kbps: 9000,
+                cbr: false,
+                keyint: 30,
+                h264_profile: 100,
+                h264_level: None,
+                sar: None,
+                vendor,
+            };
+            let mut enc = super::encoder::Encoder::new(&cfg).expect("the encoder opens");
+            println!("{} ({}): parameter sets known up front: {}", enc.name(), if hevc { "H.265" } else { "H.264" }, enc.has_parameter_sets());
+            let (w, h) = (1280usize, 720usize);
+            let mut packets = Vec::new();
+            for i in 0..90i64 {
+                // a moving gradient, so the encoder has something to do
+                let mut nv12 = vec![128u8; w * h * 3 / 2];
+                for (k, p) in nv12[..w * h].iter_mut().enumerate() {
+                    *p = (((k % w) as i64 + i * 6) % 220) as u8 + 16;
+                }
+                packets.extend(enc.encode(&nv12, i).expect("a picture is encoded"));
+            }
+            packets.extend(enc.flush().expect("the encoder drains"));
+            let (vps, sps, pps) = enc.parameter_sets();
+            println!(
+                "{} packets, {} bytes, keys {}; vps {} sps {} pps {} bytes",
+                packets.len(),
+                packets.iter().map(|p| p.data.len()).sum::<usize>(),
+                packets.iter().filter(|p| p.key).count(),
+                vps.len(),
+                sps.len(),
+                pps.len()
+            );
+            assert_eq!(packets.len(), 90, "one packet per picture");
+            assert!(packets[0].key, "the stream starts on a key frame");
+            assert!(enc.has_parameter_sets());
+        }
+    }
+
+    /// Lists the hardware encoder MFTs of this computer (a diagnostic): `cargo test -p filmcraft-platform
+    /// -- --ignored --nocapture lists_hardware_encoders`.
+    #[test]
+    #[ignore = "diagnostic: prints what this computer has"]
+    fn lists_hardware_encoders() {
+        use windows::Win32::Media::MediaFoundation as mf;
+        let Ok(api) = super::mft::api() else { return };
+        for (name, subtype) in [("H.264", mf::MFVideoFormat_H264), ("HEVC", mf::MFVideoFormat_HEVC)] {
+            println!("{name} encoders: {:?}", super::mft::describe_encoders(api, subtype));
+        }
     }
 }

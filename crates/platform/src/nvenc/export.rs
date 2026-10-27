@@ -146,7 +146,7 @@ impl VideoEncoder for NvencEncoder {
 
 /// Why NVENC does not take this export (the software encoder does, for H.264), or the encoder's
 /// configuration.
-fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> std::result::Result<Config, String> {
+pub(crate) fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> std::result::Result<Config, String> {
     let hevc = format == Format::Hevc;
     if !(format == Format::H264 || hevc) || s.format.is_mxf() {
         return Err("only MP4 / MOV H.264 and H.265 exports".into());

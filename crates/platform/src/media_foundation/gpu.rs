@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use windows::Win32::Foundation::{HMODULE, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_STAGING, D3D11_VIDEO_DECODER_DESC, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoDevice,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11_VIDEO_DECODER_DESC, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11Texture2D, ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1};
@@ -55,6 +56,11 @@ static PREFERRED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new
 /// Set once at start-up, before anything is decoded. `None` (or a name no card has): the default adapter.
 pub fn set_preferred_adapter(name: Option<String>) {
     let _ = PREFERRED.set(name.filter(|n| !n.trim().is_empty()));
+}
+
+/// The name of the card the user chose, if any.
+pub(super) fn preferred_name() -> Option<&'static str> {
+    PREFERRED.get().and_then(|n| n.as_deref())
 }
 
 /// The chosen card's DXGI adapter, when one was chosen and is present.
@@ -242,6 +248,58 @@ impl Gpu {
         }
         Ok(())
     }
+}
+
+/// A Direct3D 11 device and its DXGI device manager on a card of PCI vendor `vendor` (the chosen one when
+/// it is of that vendor), for a hardware encoder MFT: the driver's encoder works on its own card's device.
+pub(super) fn device_for_vendor(api: &MfApi, vendor: u32) -> Result<(ID3D11Device, IMFDXGIDeviceManager), String> {
+    // SAFETY: plain DXGI calls; the factory and adapters are COM objects released when dropped.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(|e| format!("no DXGI: {e}"))?;
+    let wanted = preferred_name().map(str::to_ascii_lowercase);
+    let mut found: Option<IDXGIAdapter> = None;
+    for index in 0..16 {
+        // SAFETY: `EnumAdapters1` only reads the factory; past the last card it is an error.
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else { break };
+        // SAFETY: `GetDesc1` fills a description by value.
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
+        if desc.VendorId != vendor {
+            continue;
+        }
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(desc.Description.get(..len).unwrap_or_default()).to_ascii_lowercase();
+        let chosen = wanted.as_deref().is_some_and(|w| name.contains(w) || w.contains(&name));
+        if found.is_none() || chosen {
+            found = adapter.cast::<IDXGIAdapter>().ok();
+        }
+        if chosen {
+            break;
+        }
+    }
+    let adapter = found.ok_or_else(|| format!("no graphics card of vendor {vendor:04x}"))?;
+    let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+    let (mut device, mut context) = (None, None);
+    // SAFETY: the out-pointers refer to live locals, the adapter is a live COM object, and the feature
+    // level slice outlives the call (an explicit adapter takes the UNKNOWN driver type).
+    unsafe {
+        D3D11CreateDevice(
+            &adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )
+    }
+    .map_err(|e| format!("no Direct3D 11 device on the card: {e}"))?;
+    let device = device.ok_or("Direct3D 11 returned no device")?;
+    let mt: ID3D11Multithread = device.cast().map_err(|e| format!("no ID3D11Multithread: {e}"))?;
+    // SAFETY: a plain COM call on a live interface (it returns the previous setting).
+    let _ = unsafe { mt.SetMultithreadProtected(true) };
+    let manager = api.create_device_manager(&device)?;
+    Ok((device, manager))
 }
 
 fn adapter_name(device: &ID3D11Device) -> Option<String> {
