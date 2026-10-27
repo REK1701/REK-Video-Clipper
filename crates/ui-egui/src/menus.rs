@@ -624,6 +624,12 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
     // File ▸ Open Recent
     if let Some(i) = id.strip_prefix("file.openRecent.") {
         let path = i.parse::<usize>().ok().and_then(|i| app.session.prefs.general.recent_projects.get(i).cloned()).ok_or("no such recent project")?;
+        // a project that was moved or deleted comes off the list instead of staying there
+        #[cfg(not(target_arch = "wasm32"))]
+        if !std::path::Path::new(&path).exists() {
+            app.session.forget_recent_project(&path);
+            return Err(format!("{} is no longer there (moved or deleted), so it is off the Recent list", recent_name(&path)));
+        }
         return invoke(app, ctx, "file.open", json!({"path": path}));
     }
     if id == "file.clearRecent" {

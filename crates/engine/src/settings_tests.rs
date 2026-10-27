@@ -430,6 +430,32 @@ fn recent_projects_are_remembered() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Recent projects whose files were moved or deleted come off the list at startup (and one that fails to
+/// open is forgotten), instead of staying there to be clicked.
+#[test]
+fn recent_projects_that_are_gone_are_dropped() {
+    let dir = tmp_dir("prefs-recent-gone");
+    let mut s = demo();
+    let kept = dir.join("kept.fcproj").to_string_lossy().into_owned();
+    let moved = dir.join("moved.fcproj").to_string_lossy().into_owned();
+    let deleted = dir.join("deleted.fcproj").to_string_lossy().into_owned();
+    for p in [&kept, &moved, &deleted] {
+        s.execute("file.saveAs", json!({"path": p})).unwrap();
+    }
+    assert_eq!(s.prefs.general.recent_projects, [deleted.clone(), moved.clone(), kept.clone()]);
+    assert_eq!(s.prune_missing_recent_projects(), 0, "everything is still there");
+    std::fs::remove_file(&moved).unwrap();
+    std::fs::remove_file(&deleted).unwrap();
+    assert_eq!(s.prune_missing_recent_projects(), 2);
+    assert_eq!(s.prefs.general.recent_projects, [kept.clone()]);
+    // one that fails to open is forgotten by name; the list is left alone for a path it does not hold
+    s.forget_recent_project("/nowhere.fcproj");
+    assert_eq!(s.prefs.general.recent_projects, [kept.clone()]);
+    s.forget_recent_project(&kept);
+    assert!(s.prefs.general.recent_projects.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn media_cache_location_policy_and_clean() {
     let dir = tmp_dir("prefs-cache");

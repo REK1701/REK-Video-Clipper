@@ -23,6 +23,8 @@ struct Samples {
     intra: bool,
     resets: Arc<AtomicUsize>,
     decodes: Arc<AtomicUsize>,
+    /// Decodes wait here until another decode has started (see `intra_frames_decode_side_by_side`).
+    rendezvous: Option<Arc<AtomicUsize>>,
 }
 
 /// Outputs each picture `delay` samples late, like a frame-threaded decoder.
@@ -36,6 +38,7 @@ struct Dec {
     limited: bool,
     resets: Arc<AtomicUsize>,
     decodes: Arc<AtomicUsize>,
+    rendezvous: Option<Arc<AtomicUsize>>,
 }
 
 /// A picture whose pixel encodes its index (and, in blue, whether it is a draft picture).
@@ -47,6 +50,14 @@ fn picture((pts, draft): (i64, bool)) -> DecodedFrame {
 impl VideoDecoder for Dec {
     fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
         self.decodes.fetch_add(1, Ordering::Relaxed);
+        if let Some(inflight) = &self.rendezvous {
+            // a decode that is on its own for a whole second leaves `inflight` below 2
+            inflight.fetch_add(1, Ordering::SeqCst);
+            let start = Instant::now();
+            while inflight.load(Ordering::SeqCst) < 2 && start.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         // like H.264 draft mode: only non-reference (odd) pictures are approximate
         self.held.push_back((pts, self.draft && sample[0] % 2 == 1));
         let mut out = Vec::new();
@@ -106,12 +117,48 @@ impl VideoSamples for Samples {
             limited: filmcraft_media::cancel::background(),
             resets: self.resets.clone(),
             decodes: self.decodes.clone(),
+            rendezvous: self.rendezvous.clone(),
         }))
     }
 }
 
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default() }
+    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default(), rendezvous: None }
+}
+
+/// Playback asks for several frames of one source at once. Frames of an intra-only codec (ProRes) do not
+/// depend on each other, so they decode side by side: they were queued one behind the other for the
+/// decoder's turn, which held a 4K ProRes clip to a fraction of real time. (The first request, which
+/// makes the decoder and so learns the codec is intra-only, still takes its turn.)
+#[test]
+fn intra_frames_decode_side_by_side() {
+    let mut s = samples(40, 1, 0, true);
+    let inflight = Arc::new(AtomicUsize::new(0));
+    s.rendezvous = Some(inflight.clone());
+    let c = GopCache::new(None);
+    // the first frame makes the decoder (and finds out the codec is intra-only); it decodes alone
+    let first = std::thread::scope(|sc| {
+        let h = sc.spawn(|| c.frame(&s, 0).map(|f| index_of(&f)));
+        // its rendezvous needs a partner: a second frame, which then runs alongside it
+        std::thread::sleep(Duration::from_millis(100));
+        let partner = c.frame(&s, 5000).map(|f| index_of(&f));
+        (h.join().expect("first"), partner)
+    });
+    assert_eq!(first.0.expect("frame 0"), 0);
+    assert_eq!(first.1.expect("frame 5"), 5);
+    assert!(inflight.load(Ordering::SeqCst) >= 2, "two decodes were in flight at once");
+    // with the codec known, four requests together all run at once, nobody waits a turn
+    inflight.store(0, Ordering::SeqCst);
+    let t0 = Instant::now();
+    let (c, s) = (&c, &s);
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = (10..14).map(|i| sc.spawn(move || (i, c.frame(s, i * 1000).map(|f| index_of(&f))))).collect();
+        for h in hs {
+            let (i, got) = h.join().expect("frame thread");
+            assert_eq!(got.expect("frame"), i as usize);
+        }
+    });
+    assert!(t0.elapsed() < Duration::from_millis(800), "four intra frames took {:?}: they were decoded one at a time", t0.elapsed());
 }
 
 fn index_of(f: &VideoFrame) -> usize {

@@ -500,6 +500,8 @@ pub struct Session {
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
     pub browser: media_browser::BrowserState,
+    /// The drives the Media Browser lists (see [`media_browser::VolumeCache`]).
+    pub volume_cache: Arc<media_browser::VolumeCache>,
     /// Nesting depth of [`Session::execute`] (commands that run other commands).
     exec_depth: u32,
     /// Each media file's size and modification time when last seen (Settings ▸ Media ▸
@@ -598,6 +600,7 @@ impl Session {
             transcriber: None,
             log: Default::default(),
             browser: Default::default(),
+            volume_cache: Default::default(),
             exec_depth: 0,
             media_stamps: Default::default(),
             media_scan: None,

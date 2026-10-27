@@ -38,7 +38,7 @@ use filmcraft_time::{FrameRate, fields_to_frames, frames_to_fields};
 use crate::cea608::with_parity;
 use crate::{Cue, Document, Error, Result, scc};
 
-/// MCC files written by FilmCraft are 29.97 fps.
+/// MCC files written by REK Video Clipper are 29.97 fps.
 pub const RATE: FrameRate = FrameRate::FPS_29_97;
 const CC_COUNT: usize = 20;
 /// cc_data triplets per frame left for CEA-708 (after the two CEA-608 fields).
@@ -553,7 +553,7 @@ pub fn write_with(doc: &Document, drop_frame: bool, cea608: bool, cea708: bool) 
     let dtv = if cea708 { schedule_708(doc) } else { BTreeMap::new() };
     let mut out = String::from("File Format=MacCaption_MCC V1.0\n\n");
     out.push_str("///////////////////////////////////////////////////////////////////////////////////\n");
-    out.push_str("// Closed captions written by FilmCraft: SMPTE ST 334-2 caption distribution packets\n");
+    out.push_str("// Closed captions written by REK Video Clipper: SMPTE ST 334-2 caption distribution packets\n");
     out.push_str("// carrying CEA-608 field 1 and CEA-708 service 1 data; empty frames omitted.\n");
     out.push_str("///////////////////////////////////////////////////////////////////////////////////\n\n");
     let n = doc.cues.len() as u64;

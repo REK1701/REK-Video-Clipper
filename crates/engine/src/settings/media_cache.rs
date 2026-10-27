@@ -133,6 +133,39 @@ impl Session {
         enforce_policy(&dir, &self.prefs.media_cache, keep.as_deref(), std::time::SystemTime::now());
     }
 
+    /// Forget recent projects whose files are gone (moved, deleted, a drive that is not connected), so File ▸
+    /// Open Recent and Home list only what can be opened. Returns how many were dropped. The web build has no
+    /// files to look for and keeps its list.
+    pub fn prune_missing_recent_projects(&mut self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let before = self.prefs.general.recent_projects.len();
+            if before == 0 {
+                return 0;
+            }
+            let mut next = self.prefs.clone();
+            next.general.recent_projects.retain(|p| std::path::Path::new(p).exists());
+            let dropped = before - next.general.recent_projects.len();
+            if dropped > 0 {
+                let _ = self.set_prefs(next);
+            }
+            dropped
+        }
+    }
+
+    /// Forget one recent project (it could not be opened).
+    pub fn forget_recent_project(&mut self, path: &str) {
+        if self.prefs.general.recent_projects.iter().any(|p| p == path) {
+            let mut next = self.prefs.clone();
+            next.general.recent_projects.retain(|p| p != path);
+            let _ = self.set_prefs(next);
+        }
+    }
+
     /// Note a project file as the most recent one (General ▸ At Startup ▸ Open Most Recent).
     pub fn note_recent_project(&mut self) {
         let Some(p) = self.path.clone() else { return };

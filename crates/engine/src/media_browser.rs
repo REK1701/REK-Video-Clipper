@@ -58,6 +58,78 @@ pub struct Volume {
     pub kind: VolumeKind,
 }
 
+/// The drives the Media Browser lists, kept between frames. Asking the host for them (on Windows: is each of the
+/// 26 drive letters there?) wakes a sleeping USB disk and can take seconds, so a panel that did it every frame
+/// ran the whole interface at a fraction of its speed. The first ask is answered at once; after that the list
+/// is at most [`VOLUMES_MAX_AGE`] old and is refreshed on a worker thread (the web build has none: it asks
+/// every time, which is free there).
+#[derive(Default)]
+pub struct VolumeCache {
+    list: std::sync::Mutex<Option<(web_time::Instant, Vec<Volume>)>>,
+    refreshing: std::sync::atomic::AtomicBool,
+}
+
+/// How old the drive list may be before it is looked up again.
+pub const VOLUMES_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl VolumeCache {
+    /// The drives: the last list; when there is none yet, worked out now, unless a worker is already on it
+    /// (then an empty list, and [`Self::pending`] says so).
+    pub fn get(self: &std::sync::Arc<Self>, services: &std::sync::Arc<dyn Services>) -> Vec<Volume> {
+        let have = self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let Some((at, list)) = have else {
+            if self.refreshing.load(std::sync::atomic::Ordering::Acquire) {
+                return Vec::new();
+            }
+            let list = services.volumes();
+            *self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((web_time::Instant::now(), list.clone()));
+            return list;
+        };
+        if at.elapsed() > VOLUMES_MAX_AGE {
+            self.refresh(services);
+        }
+        list
+    }
+
+    /// Make the list look `by` older than it is (tests only).
+    #[cfg(test)]
+    pub fn age_for_test(&self, by: std::time::Duration) {
+        if let Some((at, _)) = self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+            *at -= by;
+        }
+    }
+
+    /// Whether the first lookup is still under way (the list is empty for now).
+    pub fn pending(&self) -> bool {
+        self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none()
+    }
+
+    /// Look the drives up again on a worker thread (once at a time); the next [`Self::get`] sees the result.
+    pub fn refresh(self: &std::sync::Arc<Self>, services: &std::sync::Arc<dyn Services>) {
+        use std::sync::atomic::Ordering;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let list = services.volumes();
+            *self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((web_time::Instant::now(), list));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.refreshing.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let (cache, services) = (self.clone(), services.clone());
+            let started = std::thread::Builder::new().name("filmcraft-volumes".into()).spawn(move || {
+                let list = services.volumes();
+                *cache.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((web_time::Instant::now(), list));
+                cache.refreshing.store(false, Ordering::Release);
+            });
+            if started.is_err() {
+                self.refreshing.store(false, Ordering::Release);
+            }
+        }
+    }
+}
+
 /// File types shown (the "File Types Displayed" menu).
 pub const FILE_TYPES: [(&str, &str); 6] = [
     ("all", "All Supported Files"),
@@ -282,7 +354,7 @@ fn state_json(s: &Session) -> Value {
 }
 
 fn roots(s: &mut Session, _: &Value) -> Result<Value> {
-    let vols = s.services.volumes();
+    let vols = s.volume_cache.get(&s.services);
     let (local, network): (Vec<Volume>, Vec<Volume>) = vols.into_iter().partition(|v| v.kind == VolumeKind::Local);
     let mb = &s.prefs.media_browser;
     let named = |v: &Vec<String>| v.iter().map(|p| json!({"name": base_name(p), "path": p})).collect::<Vec<_>>();
@@ -292,6 +364,7 @@ fn roots(s: &mut Session, _: &Value) -> Result<Value> {
         "network": network,
         "recent": named(&mb.recent),
         "home": s.services.home_dir(),
+        "pending": s.volume_cache.pending(),
     }))
 }
 

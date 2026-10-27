@@ -241,6 +241,10 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
                 log::warn!("auto-save and crash recovery unavailable: {e}");
             }
         }
+        // recent projects that were moved or deleted do not stay on the list
+        session.prune_missing_recent_projects();
+        // look the drives up now, off the interface's thread: a sleeping USB disk takes seconds to answer
+        session.volume_cache.refresh(&session.services);
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);

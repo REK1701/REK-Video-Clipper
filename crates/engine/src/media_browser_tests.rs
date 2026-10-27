@@ -2,6 +2,7 @@
 //! filter, navigation history, Favorites, recent directories, import and Open in Source Monitor.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -14,6 +15,8 @@ use crate::{Services, Session};
 struct FakeFs {
     dirs: Vec<String>,
     files: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// How many times the drives were looked up.
+    volume_lookups: Arc<AtomicUsize>,
 }
 
 impl FakeFs {
@@ -40,6 +43,7 @@ impl FakeFs {
                 .map(|d| d.to_string())
                 .collect(),
             files: Mutex::new(files),
+            volume_lookups: Default::default(),
         }
     }
 }
@@ -74,6 +78,7 @@ impl Services for FakeFs {
         self.list_entries(dir).map(|r| r.map(|v| v.into_iter().map(|e| e.name).collect()))
     }
     fn volumes(&self) -> Vec<Volume> {
+        self.volume_lookups.fetch_add(1, Ordering::SeqCst);
         vec![
             Volume { name: "Macintosh HD".into(), path: "/".into(), kind: VolumeKind::Local },
             Volume { name: "Card".into(), path: "/Volumes/Card".into(), kind: VolumeKind::Local },
@@ -162,6 +167,29 @@ fn navigation_back_forward_up_and_recent() {
     // up at the root fails
     s.execute("mediaBrowser.navigate", json!({"path": "/"})).unwrap();
     assert!(s.execute("mediaBrowser.navigate", json!({"up": true})).is_err());
+}
+
+#[test]
+fn the_drive_list_is_looked_up_once_not_every_frame() {
+    // The panel asks for the locations on every frame; looking drives up (a sleeping USB disk takes seconds)
+    // must not happen each time.
+    let fs = FakeFs::new();
+    let lookups = fs.volume_lookups.clone();
+    let mut s = Session::new(Arc::new(fs));
+    for _ in 0..50 {
+        let roots = s.execute("mediaBrowser.roots", json!({})).unwrap();
+        assert_eq!(roots["localDrives"].as_array().unwrap().len(), 2);
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    // once the list is stale it is looked up again, on a worker, while the old list keeps being served
+    s.volume_cache.age_for_test(media_browser::VOLUMES_MAX_AGE * 2);
+    let roots = s.execute("mediaBrowser.roots", json!({})).unwrap();
+    assert_eq!(roots["localDrives"].as_array().unwrap().len(), 2, "the old list is served meanwhile");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while lookups.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 2);
 }
 
 #[test]

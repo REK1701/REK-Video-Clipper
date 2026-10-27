@@ -262,6 +262,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 fn tree(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, dir: &str) {
     let ctx = ui.ctx().clone();
     let roots = app.session.execute("mediaBrowser.roots", json!({})).unwrap_or_default();
+    if roots["pending"].as_bool() == Some(true) {
+        // the drives are still being looked up off this thread; come back for them
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(4.0, 0.0))).id_salt("mb-tree"));
     child.set_clip_rect(r.intersect(ui.clip_rect()));
     let mut go: Option<String> = None;

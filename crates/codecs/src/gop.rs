@@ -295,6 +295,10 @@ struct Pool {
 struct Shared {
     state: Mutex<State>,
     turns: Turns,
+    /// The source's decoder only makes intra pictures (ProRes, DNxHR, MJPEG…): known once its decoder
+    /// has been made. Such frames depend on no other, so they are not queued for the decoder's turn (see
+    /// [`Turns`]) and decode side by side.
+    intra: std::sync::atomic::AtomicBool,
     pool: Arc<Pool>,
 }
 
@@ -609,6 +613,7 @@ impl GopCache {
                 draft_mode: false,
             }),
             turns: Turns::new(),
+            intra: std::sync::atomic::AtomicBool::new(false),
             pool: pool.clone(),
         });
         pool.register(&shared);
@@ -749,8 +754,9 @@ impl GopCache {
         // after the guard on every return path: dropping a decoder can block (a hardware session
         // waits for its frames in flight) and must not hold this cache's lock.
         let mut released: Vec<Box<dyn VideoDecoder>> = Vec::new();
-        // (taken before the lock and given up after it)
-        let _turn = self.shared.turns.wait(want_pts)?;
+        // (taken before the lock and given up after it) Frames that depend on others are decoded in the order
+        // they are wanted; intra-only ones have no order to keep and decode in parallel.
+        let _turn = if self.shared.intra.load(Ordering::Relaxed) { None } else { Some(self.shared.turns.wait(want_pts)?) };
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _decoding = DecodingGuard::enter(me);
         st.last_used = Instant::now();
@@ -775,6 +781,7 @@ impl GopCache {
         if st.decoder.is_none() {
             let d = s.make_decoder()?;
             st.intra = d.intra_only();
+            self.shared.intra.store(st.intra, Ordering::Relaxed);
             st.decoder = Some(d);
             st.next = usize::MAX;
             self.shared.pool.decoders.fetch_add(1, Ordering::Relaxed);
