@@ -28,6 +28,7 @@
 
 #[allow(unsafe_code)]
 mod gpu;
+pub use gpu::set_preferred_adapter;
 #[allow(unsafe_code)]
 mod mft;
 mod stream;
@@ -365,5 +366,21 @@ impl Drop for MfDecoder {
     fn drop(&mut self) {
         // the decoder MFT is released on whichever thread drops the decoder: it needs COM
         let _ = gpu::ensure_com();
+    }
+}
+
+#[cfg(test)]
+mod preferred_adapter_tests {
+    /// On a computer with the card named in `REK_TEST_CARD` (and others): decoding is set up on it, not
+    /// on the default adapter. Run alone: `REK_TEST_CARD="AMD Radeon RX 9060 XT" cargo test -p
+    /// filmcraft-platform -- --ignored decoding_follows_the_chosen_card`.
+    #[test]
+    #[ignore = "needs REK_TEST_CARD and that card"]
+    fn decoding_follows_the_chosen_card() {
+        let Ok(card) = std::env::var("REK_TEST_CARD") else { return };
+        super::set_preferred_adapter(Some(card.clone()));
+        let caps = super::capabilities();
+        println!("{caps}");
+        assert!(caps.contains(&format!("adapter: {card}")), "decoding is on {card}: {caps}");
     }
 }

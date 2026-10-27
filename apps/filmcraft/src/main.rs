@@ -109,6 +109,9 @@ fn main() -> eframe::Result {
     }
     // the graphics card chosen for editing and rendering (AI Transcript Scanner ▸ Models and graphics card)
     filmcraft_gpu::adapter::set_preferred(rek_clipper::gpu::load_video_adapter());
+    // the video decoders use that card as well (the default adapter is the one the monitors are on)
+    #[cfg(target_os = "windows")]
+    filmcraft_platform::media_foundation::set_preferred_adapter(rek_clipper::gpu::load_video_adapter());
     app_nap::disable();
     #[cfg(target_os = "linux")]
     dev_icon::ensure_dev_desktop_entry();

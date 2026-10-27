@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Foundation::{HMODULE, RPC_E_CHANGED_MODE};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_STAGING, D3D11_VIDEO_DECODER_DESC, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D, ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_P010};
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFDXGIDeviceManager, IMFSample};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::{GUID, Interface};
@@ -46,6 +46,35 @@ impl SurfaceFormat {
             Self::P010 => DXGI_FORMAT_P010,
         }
     }
+}
+
+/// The graphics card the user chose for editing and rendering, by name: decoding runs on it too, so one
+/// card does the work (the default adapter is the one the monitors are on).
+static PREFERRED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Set once at start-up, before anything is decoded. `None` (or a name no card has): the default adapter.
+pub fn set_preferred_adapter(name: Option<String>) {
+    let _ = PREFERRED.set(name.filter(|n| !n.trim().is_empty()));
+}
+
+/// The chosen card's DXGI adapter, when one was chosen and is present.
+fn preferred_adapter() -> Option<IDXGIAdapter> {
+    let wanted = PREFERRED.get()?.as_deref()?.trim().to_ascii_lowercase();
+    // SAFETY: plain DXGI calls; the factory and adapters are COM objects released when dropped.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+    for index in 0..16 {
+        // SAFETY: `EnumAdapters1` only reads the factory; past the last card it is an error.
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else { break };
+        // SAFETY: `GetDesc1` fills a description by value.
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(desc.Description.get(..len).unwrap_or_default()).trim().to_ascii_lowercase();
+        // the graphics API and DXGI do not always spell a card alike ("AMD Radeon(TM) ..."): either may hold the other
+        if !name.is_empty() && (name == wanted || name.contains(&wanted) || wanted.contains(&name)) {
+            return adapter.cast::<IDXGIAdapter>().ok();
+        }
+    }
+    None
 }
 
 thread_local! {
@@ -108,22 +137,50 @@ impl Gpu {
     fn create(api: &MfApi) -> Result<Gpu, String> {
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let (mut device, mut context) = (None, None);
-        // SAFETY: the out-pointers refer to live locals; no adapter is passed (the default one),
-        // and the feature level slice outlives the call.
-        unsafe {
-            D3D11CreateDevice(
-                None::<&IDXGIAdapter>,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
+        // On the chosen card when there is one (a card that cannot make a video device leaves the
+        // default adapter), else on the default adapter.
+        let chosen = preferred_adapter();
+        let mut made = false;
+        if let Some(adapter) = &chosen {
+            // SAFETY: the out-pointers refer to live locals, the adapter is a live COM object, and the
+            // feature level slice outlives the call (an explicit adapter takes the UNKNOWN driver type).
+            made = unsafe {
+                D3D11CreateDevice(
+                    adapter,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            }
+            .is_ok();
+            if !made {
+                log::warn!("hardware decoding: the chosen graphics card cannot make a video device; using the default one");
+                (device, context) = (None, None);
+            }
         }
-        .map_err(|e| format!("no Direct3D 11 video device: {e}"))?;
+        if !made {
+            // SAFETY: the out-pointers refer to live locals; no adapter is passed (the default one),
+            // and the feature level slice outlives the call.
+            unsafe {
+                D3D11CreateDevice(
+                    None::<&IDXGIAdapter>,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            }
+            .map_err(|e| format!("no Direct3D 11 video device: {e}"))?;
+        }
         let (device, context) = device.zip(context).ok_or("Direct3D 11 returned no device")?;
         // Decoder MFTs on other threads use this device while we copy surfaces out of it.
         let mt: ID3D11Multithread = device.cast().map_err(|e| format!("no ID3D11Multithread: {e}"))?;
