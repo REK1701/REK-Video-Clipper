@@ -38,14 +38,24 @@ fn row(plane: &[u8], stride: usize, y: usize, x: usize, len: usize) -> Result<&[
 /// shifting 10-bit samples down from the high bits). Errors when the surface is smaller than the
 /// rectangle needs.
 pub fn to_frame(src: &Biplanar, g: &Geometry) -> Result<VideoFrame, String> {
+    to_frame_as(src, g, Chroma::C420)
+}
+
+/// [`to_frame`] for a surface of `chroma` (4:2:0, or 4:2:2: NV16 / P216, whose chroma plane has the
+/// luma plane's rows).
+pub fn to_frame_as(src: &Biplanar, g: &Geometry, chroma_format: Chroma) -> Result<VideoFrame, String> {
+    if !matches!(chroma_format, Chroma::C420 | Chroma::C422) {
+        return Err("only 4:2:0 and 4:2:2 surfaces are read".into());
+    }
+    let tall = chroma_format == Chroma::C422;
     let (cx, cy, w, h) = g.crop;
     let (ox, oy, w, h) = (cx as usize, cy as usize, w as usize, h as usize);
     if w == 0 || h == 0 || !matches!(g.bits, 8 | 10) {
         return Err(format!("cannot read a {w}x{h} picture of {} bits", g.bits));
     }
     let bps = if g.bits > 8 { 2 } else { 1 };
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let (cox, coy) = (ox / 2, oy / 2);
+    let (cw, ch) = (w.div_ceil(2), if tall { h } else { h.div_ceil(2) });
+    let (cox, coy) = (ox / 2, if tall { oy } else { oy / 2 });
     let needs_rows = oy.checked_add(h).ok_or("picture size overflows")?;
     let needs_cols = ox.checked_add(w).and_then(|c| c.checked_mul(bps)).ok_or("picture size overflows")?;
     if src.rows < needs_rows || src.stride < needs_cols || src.stride < (cox + cw) * 2 * bps {
@@ -63,7 +73,7 @@ pub fn to_frame(src: &Biplanar, g: &Geometry) -> Result<VideoFrame, String> {
             u.extend(pairs.iter().map(|p| p[0]));
             v.extend(pairs.iter().map(|p| p[1]));
         }
-        PixelData::Yuv8 { planes: [Arc::new(yp), Arc::new(u), Arc::new(v)], chroma: Chroma::C420, alpha: None }
+        PixelData::Yuv8 { planes: [Arc::new(yp), Arc::new(u), Arc::new(v)], chroma: chroma_format, alpha: None }
     } else {
         let shift = 16 - g.bits;
         let mut yp = pool::take_u16(w * h);
@@ -76,7 +86,7 @@ pub fn to_frame(src: &Biplanar, g: &Geometry) -> Result<VideoFrame, String> {
             u.extend(quads.iter().map(|q| u16::from_le_bytes([q[0], q[1]]) >> shift));
             v.extend(quads.iter().map(|q| u16::from_le_bytes([q[2], q[3]]) >> shift));
         }
-        PixelData::Yuv16 { planes: [Arc::new(yp), Arc::new(u), Arc::new(v)], chroma: Chroma::C420, bits: g.bits, alpha: None }
+        PixelData::Yuv16 { planes: [Arc::new(yp), Arc::new(u), Arc::new(v)], chroma: chroma_format, bits: g.bits, alpha: None }
     };
     Ok(VideoFrame { width: w as u32, height: h as u32, data, color: g.color, par: g.par, pts: filmcraft_time::Tick::ZERO })
 }
@@ -120,6 +130,23 @@ mod tests {
         assert_eq!(*bits, 10);
         assert_eq!(&planes[0][..], &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!((&planes[1][..], &planes[2][..]), (&[500, 502][..], &[501, 503][..]));
+    }
+
+    #[test]
+    fn nv16_chroma_has_the_luma_rows() {
+        // 4x4 picture, stride 4: four luma rows, four chroma rows (two Cb / Cr pairs each)
+        let luma: Vec<u8> = (0..16).collect();
+        let chroma: Vec<u8> = (100..116).collect();
+        let f = to_frame_as(&Biplanar { luma: &luma, chroma: &chroma, stride: 4, rows: 4 }, &geometry((0, 0, 4, 4), 8), Chroma::C422).unwrap();
+        let PixelData::Yuv8 { planes, chroma: c, .. } = &f.data else { panic!("8-bit") };
+        assert_eq!(*c, Chroma::C422);
+        assert_eq!(planes[1].len(), 2 * 4, "half the width, every row");
+        assert_eq!(&planes[1][..], &[100, 102, 104, 106, 108, 110, 112, 114]);
+        assert_eq!(&planes[2][..], &[101, 103, 105, 107, 109, 111, 113, 115]);
+        // a 4:2:0 sized chroma plane is too short for 4:2:2
+        let short = to_frame_as(&Biplanar { luma: &luma, chroma: &chroma[..8], stride: 4, rows: 4 }, &geometry((0, 0, 4, 4), 8), Chroma::C422);
+        assert!(short.is_err());
+        assert!(to_frame_as(&Biplanar { luma: &luma, chroma: &chroma, stride: 4, rows: 4 }, &geometry((0, 0, 4, 4), 8), Chroma::C444).is_err());
     }
 
     #[test]

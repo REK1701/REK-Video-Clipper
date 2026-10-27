@@ -64,11 +64,14 @@ mod directx {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod cuda {
+/// A retained CUDA primary context (NVENC on Linux, and NVDEC on Linux and Windows).
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub mod cuda {
     use super::c_void;
     use std::marker::PhantomData;
     use std::rc::Rc;
+    /// The CUDA driver library of this system.
+    const LIBRARY: &str = if cfg!(target_os = "windows") { "nvcuda.dll" } else { "libcuda.so.1" };
     type Init = unsafe extern "C" fn(u32) -> i32;
     type GetDevice = unsafe extern "C" fn(*mut i32, i32) -> i32;
     type Retain = unsafe extern "C" fn(*mut *mut c_void, i32) -> i32;
@@ -94,12 +97,13 @@ mod cuda {
     }
 
     impl Device {
+        #[cfg(target_os = "linux")]
         pub const KIND: u32 = super::super::ffi::NV_ENC_DEVICE_TYPE_CUDA;
         pub fn new() -> Result<Self, String> {
             // SAFETY: CUDA driver API signatures from NVIDIA's public Driver API reference.
             // Resolve all symbols before retaining; keep the library alive until after release.
             unsafe {
-                let library = libloading::Library::new("libcuda.so.1").map_err(|e| format!("no NVIDIA CUDA driver: {e}"))?;
+                let library = libloading::Library::new(LIBRARY).map_err(|e| format!("no NVIDIA CUDA driver: {e}"))?;
                 let init: libloading::Symbol<Init> = library.get(b"cuInit\0").map_err(|e| e.to_string())?;
                 let get: libloading::Symbol<GetDevice> = library.get(b"cuDeviceGet\0").map_err(|e| e.to_string())?;
                 let retain: libloading::Symbol<Retain> = library.get(b"cuDevicePrimaryCtxRetain\0").map_err(|e| e.to_string())?;
@@ -125,6 +129,7 @@ mod cuda {
                 Ok(Self { context, ordinal, release, _library: library })
             }
         }
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         pub fn as_raw(&self) -> *mut c_void {
             self.context
         }

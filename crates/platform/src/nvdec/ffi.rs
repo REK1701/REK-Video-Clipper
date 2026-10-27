@@ -30,8 +30,12 @@ use std::ffi::{c_int, c_uint, c_ulong, c_void};
 pub const cudaVideoCodec_H264: c_int = 4;
 pub const cudaVideoCodec_HEVC: c_int = 8;
 pub const cudaVideoChromaFormat_420: c_int = 1;
+pub const cudaVideoChromaFormat_422: c_int = 2;
 pub const cudaVideoSurfaceFormat_NV12: c_int = 0;
 pub const cudaVideoSurfaceFormat_P016: c_int = 1;
+/// 4:2:2 semi-planar, 8-bit and 16-bit (10-bit samples in the high bits): Blackwell's 4:2:2 decoders.
+pub const cudaVideoSurfaceFormat_NV16: c_int = 4;
+pub const cudaVideoSurfaceFormat_P216: c_int = 5;
 pub const cudaVideoDeinterlaceMode_Weave: c_int = 0;
 pub const cudaVideoCreate_PreferCUVID: c_ulong = 4;
 pub const CUVID_PKT_ENDOFSTREAM: c_ulong = 1;

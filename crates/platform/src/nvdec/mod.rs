@@ -1,10 +1,12 @@
-//! Hardware decoding through NVDEC (Linux, NVIDIA's proprietary driver).
+//! Hardware decoding through NVDEC (Linux and Windows, NVIDIA's driver).
 //!
 //! Unlike VA-API, NVDEC brings its own stream parser (`libnvcuvid`): [`cuvid::Session`] is fed
 //! Annex B access units and returns pictures in presentation order, read back from the GPU through
 //! the CUDA driver. Both libraries are loaded at run time; without them there is no NVDEC decoder,
-//! never a failure to start. H.264 8-bit and HEVC 8- / 10-bit, 4:2:0 progressive; everything else
-//! stays with VA-API or in software.
+//! never a failure to start. H.264 and HEVC, 8- / 10-bit, 4:2:0 progressive, and 4:2:2 (camera files:
+//! Sony XAVC) on the GPUs whose decoder does it (Blackwell): the GPU's capabilities decide, and what
+//! it declines stays with the other decoders or in software. On Windows it sits behind Media
+//! Foundation / DXVA and takes what they decline.
 //!
 //! The FFI is in [`ffi`] (declarations) and [`cuvid`] (calls); the rest of this module is safe code.
 
@@ -39,11 +41,9 @@ impl NvDecoder {
     /// A decoder for the stream `info` describes, or why NVDEC does not take it on this system.
     pub fn new(info: NalStreamInfo) -> std::result::Result<Self, String> {
         let bits = info.bit_depth_luma;
-        let taken = match info.codec {
-            NalCodec::H264 => bits == 8,
-            NalCodec::Hevc => matches!(bits, 8 | 10),
-        };
-        if !taken || info.chroma_format_idc != 1 || info.bit_depth_chroma != bits || info.interlaced {
+        // what the GPU's decoder takes is up to its capabilities (Blackwell does 4:2:2 and 10-bit
+        // H.264 as well; older cards decline those streams there)
+        if !matches!(bits, 8 | 10) || !matches!(info.chroma_format_idc, 1 | 2) || info.bit_depth_chroma != bits || info.interlaced {
             return Err(format!(
                 "{} chroma format {} at {bits}/{}-bit is not taken",
                 if info.interlaced { "interlaced" } else { "progressive" },
@@ -52,7 +52,7 @@ impl NvDecoder {
             ));
         }
         let geometry = Geometry { crop: info.crop, bits, color: info.color, par: info.par };
-        let session = cuvid::Session::new(info.codec, info.coded, geometry, info.reorder)?;
+        let session = cuvid::Session::new(info.codec, info.coded, geometry, info.reorder, info.chroma_format_idc)?;
         let name = match info.codec {
             NalCodec::H264 => "NVDEC H.264",
             NalCodec::Hevc => "NVDEC HEVC",

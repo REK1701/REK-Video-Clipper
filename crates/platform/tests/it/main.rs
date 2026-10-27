@@ -5,6 +5,7 @@ mod hardware_encode;
 mod hevc_probe;
 mod media_foundation;
 mod mf_encode_export;
+mod nvdec_422;
 mod nvenc;
 mod nvenc_export;
 mod nvenc_hevc;

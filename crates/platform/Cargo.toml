@@ -41,6 +41,8 @@ objc2-video-toolbox = "0.3.2"
 # Windows: Media Foundation decoder MFTs + Direct3D 11 / DXVA through the official `windows` bindings
 # (MIT OR Apache-2.0; already in the lockfile through wgpu / winit).
 [target.'cfg(target_os = "windows")'.dependencies]
+# NVIDIA's NVDEC (nvcuvid.dll) and the CUDA driver (nvcuda.dll) are loaded at run time, as on Linux
+libloading = "0.8"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

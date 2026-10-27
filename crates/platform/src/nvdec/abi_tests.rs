@@ -4,6 +4,21 @@
 //! below, constant values, and the video-signal byte with each bit-field set alone.
 use super::ffi::*;
 use std::mem::{align_of, offset_of, size_of};
+/// On Windows (LLP64) the header's `unsigned long` is 4 bytes, so the structures that hold one have
+/// other layouts than the Linux ones below; those that do not are the same, and decoding a real
+/// stream (tests/it/nvdec_422.rs) checks the rest against the driver.
+#[cfg(target_os = "windows")]
+#[test]
+fn layouts_that_do_not_hold_an_unsigned_long_match_the_header() {
+    assert_eq!(size_of::<std::ffi::c_ulong>(), 4);
+    assert_eq!((size_of::<CUVIDEOFORMAT>(), align_of::<CUVIDEOFORMAT>()), (64, 4));
+    assert_eq!(offset_of!(CUVIDEOFORMAT, chroma_format), 40);
+    assert_eq!((size_of::<CUVIDDECODECAPS>(), align_of::<CUVIDDECODECAPS>()), (88, 4));
+    assert_eq!(offset_of!(CUVIDDECODECAPS, nOutputFormatMask), 26);
+    assert_eq!((size_of::<FrameRate>(), align_of::<FrameRate>()), (8, 4));
+    assert_eq!((size_of::<ShortRect>(), align_of::<ShortRect>()), (8, 2));
+}
+#[cfg(target_os = "linux")]
 #[test]
 fn layouts_match_the_header() {
     assert_eq!(offset_of!(CUVIDPICPARAMS, nBitstreamDataLen), 24, "CUVIDPICPARAMS.nBitstreamDataLen");
@@ -122,6 +137,9 @@ fn constants_match_the_header() {
     assert_eq!(cudaVideoCodec_H264 as i64, 4);
     assert_eq!(cudaVideoCodec_HEVC as i64, 8);
     assert_eq!(cudaVideoChromaFormat_420 as i64, 1);
+    assert_eq!(cudaVideoChromaFormat_422 as i64, 2);
+    assert_eq!(cudaVideoSurfaceFormat_NV16 as i64, 4);
+    assert_eq!(cudaVideoSurfaceFormat_P216 as i64, 5);
     assert_eq!(cudaVideoSurfaceFormat_NV12 as i64, 0);
     assert_eq!(cudaVideoSurfaceFormat_P016 as i64, 1);
     assert_eq!(cudaVideoDeinterlaceMode_Weave as i64, 0);

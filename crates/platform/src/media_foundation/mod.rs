@@ -95,6 +95,11 @@ pub fn capabilities() -> String {
         ("AV1 profile 0", d3d::D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
         ("AV1 profile 1", d3d::D3D11_DECODER_PROFILE_AV1_VLD_PROFILE1),
         ("AV1 profile 2", d3d::D3D11_DECODER_PROFILE_AV1_VLD_PROFILE2),
+        ("HEVC Main 12", windows::core::GUID::from_u128(0x1a72925f_0c2c_4f15_96fb_b17d1473603f)),
+        ("HEVC Main 4:2:2 10", windows::core::GUID::from_u128(0x0bac4fe5_1532_4429_a854_f84de04953db)),
+        ("HEVC Main 4:2:2 12", windows::core::GUID::from_u128(0x55bcac81_f311_4093_a7d0_1cbc0b849bee)),
+        ("HEVC Main 4:4:4", windows::core::GUID::from_u128(0x4008018f_f537_4b36_98cf_61af8a2c1a33)),
+        ("HEVC Main 4:4:4 10", windows::core::GUID::from_u128(0x0dabeffa_4458_4602_bc03_0795659d617c)),
     ] {
         out += &format!("DXVA {name}: {}\n", profiles.contains(&guid));
     }

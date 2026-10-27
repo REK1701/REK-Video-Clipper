@@ -73,7 +73,13 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   4:2:2 H.264 / HEVC on chips that support it; Windows Media Foundation and Linux decline them, and
   there is no software fallback, so the clip fails. Premiere decodes them everywhere (and in
   hardware on Apple silicon, Intel and NVIDIA Blackwell).
-- **Impact:** camera originals from most current cameras do not open on Windows or Linux.
+- **Done (REK Video Clipper):** NVDEC now decodes 4:2:2 HEVC / H.264 on Windows and Linux on NVIDIA
+  Blackwell GPUs (RTX 50): a Sony 4:2:2 10-bit 4K 59.94p XAVC HS file decodes at real-time speed
+  (`crates/platform/tests/it/nvdec_422.rs`). Still missing: a software decoder for 4:2:2 / HEVC
+  RExt (no GPU without 4:2:2 decoding, e.g. AMD today and older NVIDIA, opens these files), and
+  H.264 High 10 / 4:2:2 in software.
+- **Impact:** camera originals from most current cameras do not open on Windows or Linux without a
+  GPU that decodes them.
 - **Estimate:** H.264 High 10 + High 4:2:2 (chroma geometry, deblocking, transforms) 15–25 h;
   HEVC Main 4:2:2 10 (RExt subset) 15–25 h. Doc: [codec-parity.md](codec-parity.md).
 
