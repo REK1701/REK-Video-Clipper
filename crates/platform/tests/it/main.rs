@@ -1,4 +1,5 @@
 mod common;
+mod dxva_hevc;
 mod fallback;
 mod hardware_encode;
 mod hevc_probe;

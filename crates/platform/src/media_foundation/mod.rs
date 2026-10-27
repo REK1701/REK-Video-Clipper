@@ -30,6 +30,8 @@
 mod gpu;
 pub use gpu::set_preferred_adapter;
 #[allow(unsafe_code)]
+pub mod dxva;
+#[allow(unsafe_code)]
 mod encoder;
 pub mod export;
 #[allow(unsafe_code)]

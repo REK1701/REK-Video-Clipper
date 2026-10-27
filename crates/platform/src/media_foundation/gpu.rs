@@ -41,7 +41,7 @@ impl SurfaceFormat {
         }
     }
 
-    fn dxgi(self) -> DXGI_FORMAT {
+    pub(super) fn dxgi(self) -> DXGI_FORMAT {
         match self {
             Self::Nv12 => DXGI_FORMAT_NV12,
             Self::P010 => DXGI_FORMAT_P010,
@@ -203,6 +203,26 @@ impl Gpu {
         !self.lost.load(Ordering::Relaxed) && unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
     }
 
+    /// The Direct3D 11 device (for the DXVA decoder, which makes its own surfaces).
+    pub(super) fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// The device's video interface.
+    pub(super) fn video(&self) -> &ID3D11VideoDevice {
+        &self.video
+    }
+
+    /// The immediate context, to be used only while holding [`Gpu::gate`]'s guard.
+    pub(super) fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+
+    /// Hold this while using the immediate context: decoder threads share it.
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The adapter's description (for logs).
     pub fn name(&self) -> &str {
         &self.name
@@ -345,6 +365,33 @@ impl Readback {
                 .map_err(|e| format!("decoder output is not a 2D texture: {e}"))?;
             (tex.ok_or("decoder output has no texture")?, dxgi.GetSubresourceIndex().map_err(|e| format!("no subresource index: {e}"))?)
         };
+        self.read_surface(gpu, &tex, index, format, f)
+    }
+
+    /// Copy subresource `index` of `tex` (a decoder's texture array) into system memory and hand it to `f`.
+    pub fn read_surface<R>(
+        &mut self,
+        gpu: &Gpu,
+        tex: &ID3D11Texture2D,
+        index: u32,
+        format: SurfaceFormat,
+        f: impl FnOnce(&Biplanar) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let r = self.read_texture(gpu, tex, index, format, f);
+        if r.is_err() {
+            gpu.note_failure();
+        }
+        r
+    }
+
+    fn read_texture<R>(
+        &mut self,
+        gpu: &Gpu,
+        tex: &ID3D11Texture2D,
+        index: u32,
+        format: SurfaceFormat,
+        f: impl FnOnce(&Biplanar) -> Result<R, String>,
+    ) -> Result<R, String> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: a plain COM call writing a descriptor struct.
         unsafe { tex.GetDesc(&mut desc) };
@@ -362,7 +409,7 @@ impl Readback {
         // row for `Height` luma rows followed by `Height / 2` chroma rows (the NV12 / P010 staging
         // layout), valid until `Unmap`, which runs before this block ends.
         unsafe {
-            gpu.context.CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, index, None);
+            gpu.context.CopySubresourceRegion(staging, 0, 0, 0, 0, tex, index, None);
             gpu.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("cannot map the decoded surface: {e}"))?;
         }
         let result = (|| {

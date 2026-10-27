@@ -35,6 +35,8 @@ mod annexb;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
 pub mod cursor;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub mod dxva;
 pub mod gpu_usage;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
@@ -227,6 +229,17 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     match media_foundation::MfDecoder::new(info.clone()) {
         Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
         Err(why) => {
+            // HEVC without the Windows decoder (the HEVC Video Extensions): the GPU's own decoder, through DXVA
+            if let filmcraft_codecs::hw::StreamInfo::Nal(nal) = &info
+                && nal.codec == filmcraft_codecs::hw::NalCodec::Hevc
+            {
+                match media_foundation::dxva::DxvaDecoder::new(nal.clone()) {
+                    Ok(dxva) => return Some(Ok(Box::new(HybridDecoder::new(Box::new(dxva), entry.clone(), info)))),
+                    Err(direct) => log::info!("hardware decoding declined for hevc video: {why}; DXVA: {direct}"),
+                }
+                filmcraft_codecs::hw::note_hw_declined();
+                return None;
+            }
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined();
             None
