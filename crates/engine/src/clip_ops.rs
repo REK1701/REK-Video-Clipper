@@ -646,21 +646,17 @@ fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
         settings.height = *height;
         settings.frame_rate = *rate;
     }
-    let channels = media_root(&s.project, first).and_then(|(_, m, _)| m.info.audio().map(|a| a.channels)).unwrap_or(2);
-    let n_audio = media_root(&s.project, first)
-        .map(|(_, m, _)| {
-            crate::commands::audio_placement_specs(m.interpret.audio_channels.as_ref().map_or(&[], |a| a.clips.as_slice()), m.info.audio_streams.len()).len()
-        })
-        .unwrap_or(1);
+    // the sequence's sound is the clip's: its master and track type, and a track for each audio clip
+    let sound = crate::commands::sequence_sound_for(&s.project, first);
+    let n_audio = sound.map_or(1, |(_, n)| n);
     let n0 = s.history.undo.len();
     let name = pi.name.clone();
     let bin = s.project.root.parent_of(first).filter(|b| *b != s.project.root.id);
     let seq = s.edit("New Sequence From Clip", |pr, st| {
         let id = pr.new_sequence(&name, settings, 1, n_audio.max(1), bin);
-        if channels == 1
-            && let Some(q) = pr.sequence_mut(id)
-        {
-            q.settings.audio_master = AudioChannels::Stereo;
+        if let (Some((format, _)), Some(q)) = (sound, pr.sequence_mut(id)) {
+            q.settings.audio_master = format;
+            q.audio_tracks.iter_mut().for_each(|t| t.channels = format);
         }
         st.active_sequence = Some(id);
         if !st.open_sequences.contains(&id) {

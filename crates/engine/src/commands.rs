@@ -709,6 +709,22 @@ pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     st
 }
 
+/// What a sequence made from `item` has for sound: the channel format of its master and of its audio
+/// tracks (what the source is: a 5.1 file makes a 5.1 sequence, a mono file a stereo one, which takes
+/// mono clips) and how many audio tracks it needs (one per audio clip the source edits in as: one,
+/// unless Modify ▸ Audio Channels splits it into several or the file has several audio streams).
+/// `None` for an item that is not media (a sequence, an adjustment layer): the usual defaults stand.
+pub(crate) fn sequence_sound_for(p: &Project, item: ItemId) -> Option<(filmcraft_project::AudioChannels, usize)> {
+    let (_, m, _) = p.resolve_media(item)?;
+    m.info.audio()?;
+    let channels = m.info.audio().map_or(2, |a| a.channels) as u16;
+    let format = m.interpret.audio_channels.as_ref().map_or_else(|| filmcraft_project::AudioChannelMap::file_default(channels).format, |a| a.format);
+    let clips: &[Vec<u16>] = m.interpret.audio_channels.as_ref().map_or(&[], |a| a.clips.as_slice());
+    let count = audio_placement_specs(clips, m.info.audio_streams.len()).len().max(1);
+    let master = if format == filmcraft_project::AudioChannels::Mono { filmcraft_project::AudioChannels::Stereo } else { format };
+    Some((master, count))
+}
+
 /// Import bytes as a media item (engine-level; the UI reads files through services).
 pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
@@ -1352,8 +1368,17 @@ fn build() -> Vec<CommandSpec> {
                 };
                 st.preset = format!("{}x{} {}", st.width, st.height, st.frame_rate.label());
                 st.validate().map_err(|e| bad("file.newSequence", e))?;
+                // made from a clip: the sequence is that clip's kind of sound (a 5.1 file gives a 5.1
+                // master and one 5.1 track), not the preset's three stereo tracks
+                let sound = from_ids.first().and_then(|i| sequence_sound_for(&s.project, *i));
+                if let Some((master, _)) = sound
+                    && p.get("mix").is_none()
+                {
+                    st.audio_master = master;
+                }
+                let track_type = track_type.or(sound.map(|(master, _)| master));
                 let nv = checked_u32_p(p, "video", "file.newSequence")?.unwrap_or(3);
-                let na = checked_u32_p(p, "audio", "file.newSequence")?.unwrap_or(3);
+                let na = checked_u32_p(p, "audio", "file.newSequence")?.unwrap_or(sound.map_or(3, |(_, n)| n as u32));
                 if nv > 256 || na > 256 {
                     return Err(bad("file.newSequence", "at most 256 video and 256 audio tracks are supported"));
                 }

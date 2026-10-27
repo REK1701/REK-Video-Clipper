@@ -1478,6 +1478,8 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
     let hw = app.ui.timeline.header_w;
     let tg = app.session.targeting();
     let mut actions: Vec<(String, Value)> = Vec::new();
+    // commands with a dialog of their own, which the menus open
+    let mut dialogs: Vec<(String, Value)> = Vec::new();
     let mut vo_action = None;
     for r in rows {
         let Some(tr) = seq.track(r.track) else { continue };
@@ -1658,15 +1660,57 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
             app.auto.add(&format!("timeline.track.{label}.name"), name_rect.intersect(visible), &tr.name);
         }
         // the menu of the whole header (the part over its lower right is the `hdr` widget below)
-        let track_menu = |app: &mut FilmcraftApp, ui: &mut egui::Ui| {
+        let track_menu = |app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Vec<(String, Value)>, dialogs: &mut Vec<(String, Value)>| {
             let rename = ui.button(tl!("Rename Track"));
             app.auto.add(&format!("timeline.track.{label}.menu.rename"), rename.rect, "Rename Track");
             if rename.clicked() {
                 app.tl.renaming_track = Some((r.track, tr.name.clone(), true));
                 ui.close();
             }
+            ui.separator();
+            // the tracks: one more of this kind just above (video) or below (audio) this one, with
+            // this one's channel type, or by the dialogs of Sequence ▸ Add Tracks… / Delete Tracks…
+            let video = r.kind == TrackKind::Video;
+            let (key, after_key) = if video { ("video", "videoAfter") } else { ("audio", "audioAfter") };
+            let add = ui.button(tl!("Add Track"));
+            app.auto.add(&format!("timeline.track.{label}.menu.addTrack"), add.rect, "Add Track");
+            if add.clicked() {
+                let mut params = json!({ key: 1, after_key: r.index + 1 });
+                if video {
+                    params["audio"] = json!(0);
+                } else {
+                    params["video"] = json!(0);
+                    params["audioType"] = json!(match tr.channels {
+                        filmcraft_project::AudioChannels::Mono => "mono",
+                        filmcraft_project::AudioChannels::Stereo => "stereo",
+                        filmcraft_project::AudioChannels::Surround51 => "5.1",
+                        filmcraft_project::AudioChannels::Adaptive => "adaptive",
+                    });
+                }
+                actions.push(("sequence.addTracks".into(), params));
+                ui.close();
+            }
+            let add_many = ui.button(tl!("Add Tracks…"));
+            app.auto.add(&format!("timeline.track.{label}.menu.addTracks"), add_many.rect, "Add Tracks…");
+            if add_many.clicked() {
+                dialogs.push(("sequence.addTracks".into(), json!({})));
+                ui.close();
+            }
+            let spare = seq.tracks(r.kind).len() > 1;
+            let delete = ui.add_enabled(spare, egui::Button::new(tl!("Delete Track")));
+            app.auto.add(&format!("timeline.track.{label}.menu.deleteTrack"), delete.rect, "Delete Track");
+            if delete.clicked() {
+                actions.push(("sequence.deleteTracks".into(), json!({ key: r.track.0 })));
+                ui.close();
+            }
+            let delete_many = ui.button(tl!("Delete Tracks…"));
+            app.auto.add(&format!("timeline.track.{label}.menu.deleteTracks"), delete_many.rect, "Delete Tracks…");
+            if delete_many.clicked() {
+                dialogs.push(("sequence.deleteTracks".into(), json!({})));
+                ui.close();
+            }
         };
-        hmenu.context_menu(|ui| track_menu(app, ui));
+        hmenu.context_menu(|ui| track_menu(app, ui, &mut actions, &mut dialogs));
         // an audio track says what it is: Mono / Stereo / 5.1 / Adaptive
         if r.kind == TrackKind::Audio && hrect.height() >= 54.0 {
             let (word, tip) = match tr.channels {
@@ -1699,7 +1743,15 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
             }
             if eresp.dragged() {
-                let d = eresp.drag_delta().y * if r.kind == TrackKind::Video { -1.0 } else { 1.0 };
+                // Every track of a kind has the one height, so the edge grabbed moves by the height's
+                // change times the number of tracks between it and the divider. Divide the pointer's
+                // movement by that, so the edge follows the pointer.
+                let between = match (r.kind, name) {
+                    (TrackKind::Video, "resizeTop") => seq.video_tracks.len(),
+                    (TrackKind::Video, _) => r.index,
+                    (_, _) => r.index + 1,
+                };
+                let d = eresp.drag_delta().y * if r.kind == TrackKind::Video { -1.0 } else { 1.0 } / between.max(1) as f32;
                 let h = if r.kind == TrackKind::Video { &mut app.ui.timeline.video_track_h } else { &mut app.ui.timeline.audio_track_h };
                 *h = (*h + d).clamp(22.0, 220.0);
             }
@@ -1709,7 +1761,7 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
             egui::Id::new(("hdr", r.track.0)),
             Sense::click(),
         );
-        resp.context_menu(|ui| track_menu(app, ui));
+        resp.context_menu(|ui| track_menu(app, ui, &mut actions, &mut dialogs));
         if resp.double_clicked() {
             if resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).is_some_and(|pos| name_rect.contains(pos)) {
                 // on the name: change it (elsewhere on the header, the track's height toggles)
@@ -1725,6 +1777,11 @@ fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, rows:
     for (cmd, params) in actions {
         if let Err(e) = app.session.execute(&cmd, params) {
             app.ui.status = e.to_string();
+        }
+    }
+    for (cmd, params) in dialogs {
+        if let Err(e) = crate::menus::invoke(app, ui.ctx(), &cmd, params) {
+            app.ui.status = e;
         }
     }
     if let Some(a) = vo_action {

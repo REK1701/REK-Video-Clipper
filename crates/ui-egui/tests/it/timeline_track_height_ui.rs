@@ -84,12 +84,14 @@ fn the_top_edge_of_the_highest_video_track_resizes_the_video_tracks() {
     let (top, _) = d.labels();
     let (v0, a0) = d.heights();
     // dragging the outer edge up makes the video tracks taller, as the line below it does
-    d.drag(&format!("timeline.track.{top}.resizeTop"), 0.5, -15.0);
+    // (every track changes height, so the edge moves by that times the tracks below it: the pointer
+    // moves three times the change here)
+    d.drag(&format!("timeline.track.{top}.resizeTop"), 0.5, -45.0);
     let (v1, a1) = d.heights();
     assert!(v1 > v0 + 5.0, "video tracks grow: {v0} -> {v1}");
     assert_eq!(a1, a0, "audio tracks are left alone");
     // and down makes them shorter again
-    d.drag(&format!("timeline.track.{top}.resizeTop"), 0.5, 15.0);
+    d.drag(&format!("timeline.track.{top}.resizeTop"), 0.5, 45.0);
     assert!(d.heights().0 < v1 - 5.0);
     // the line below it still works the same way
     let v2 = d.heights().0;
@@ -104,12 +106,12 @@ fn the_bottom_edge_of_the_last_audio_track_resizes_the_audio_tracks_from_either_
     let id = format!("timeline.track.{last}.resize");
     let (v0, a0) = d.heights();
     // from just past the line, in the empty space below the last track
-    d.drag(&id, 0.9, 15.0);
+    d.drag(&id, 0.9, 45.0);
     let (v1, a1) = d.heights();
     assert!(a1 > a0 + 5.0, "audio tracks grow: {a0} -> {a1}");
     assert_eq!(v1, v0, "video tracks are left alone");
     // and from just inside it
-    d.drag(&id, 0.1, -15.0);
+    d.drag(&id, 0.1, -45.0);
     assert!(d.heights().1 < a1 - 5.0);
 }
 

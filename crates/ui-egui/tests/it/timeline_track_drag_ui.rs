@@ -185,3 +185,71 @@ fn rename_track_command_trims_caps_and_restores_the_default() {
     let bad = d.harness.state_mut().session.execute("timeline.renameTrack", json!({"track": 999_999_999u64, "name": "x"}));
     assert!(bad.is_err(), "no such track");
 }
+
+fn row_rect(d: &Driver, track: filmcraft_project::TrackId) -> egui::Rect {
+    d.harness.state().tl.layout.as_ref().unwrap().rows.iter().find(|r| r.track == track).unwrap().rect
+}
+
+/// Every track of a kind has one height, so dragging a track's edge moves that edge by the height's
+/// change times the tracks between it and the divider: the edge must still follow the pointer.
+#[test]
+fn a_dragged_track_edge_follows_the_pointer() {
+    // the demo's sequence has three video tracks
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"timeline": {"pps": 40.0, "scroll": 0.0}}));
+    d.frames(3);
+    let v3 = d.seq().video_tracks[2].id;
+
+    // the bottom edge of V3 has two tracks between it and the divider
+    let before = row_rect(&d, v3);
+    let edge = d.rect("timeline.track.V3.resize");
+    let (x, y) = (edge[0] + edge[2] / 2.0, edge[1] + edge[3] / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x, "y": y + 16.0}, "steps": 8}));
+    d.frames(3);
+    let moved = row_rect(&d, v3).max.y - before.max.y;
+    assert!((moved - 16.0).abs() <= 2.0, "the bottom edge of V3 moved {moved} for a 16 point drag");
+
+}
+
+/// Right-click a track's header, then an item of its menu.
+fn header_menu(d: &mut Driver, track: &str, item: &str) {
+    let name = d.rect(&format!("timeline.track.{track}.name"));
+    d.ok("ui.click", json!({"x": name[0] + 10.0, "y": name[1] + name[3] / 2.0, "button": "right"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": format!("timeline.track.{track}.menu.{item}")}));
+    d.frames(3);
+}
+
+#[test]
+fn a_tracks_menu_adds_and_deletes_tracks() {
+    let (mut d, _, _) = with_one_clip();
+    let before = d.seq();
+    assert_eq!((before.video_tracks.len(), before.audio_tracks.len()), (2, 2));
+
+    // Add Track: one more video track just above V1
+    header_menu(&mut d, "V1", "addTrack");
+    let after = d.seq();
+    assert_eq!(after.video_tracks.len(), 3);
+    assert_eq!(after.video_tracks[0].id, before.video_tracks[0].id);
+    assert_ne!(after.video_tracks[1].id, before.video_tracks[1].id, "the new track is the one above V1");
+    assert_eq!(after.audio_tracks.len(), 2, "no audio track");
+
+    // and below the sound's track, of its kind
+    header_menu(&mut d, "A1", "addTrack");
+    let after = d.seq();
+    assert_eq!(after.audio_tracks.len(), 3);
+    assert_eq!(after.audio_tracks[0].id, before.audio_tracks[0].id);
+
+    // Delete Track: the one that was added above V1
+    let added = d.seq().video_tracks[1].id;
+    header_menu(&mut d, "V2", "deleteTrack");
+    let after = d.seq();
+    assert_eq!(after.video_tracks.len(), 2);
+    assert!(after.video_tracks.iter().all(|t| t.id != added));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.seq().video_tracks.len(), 3, "one undo brings it back");
+
+    // the dialogs of Sequence ▸ Add Tracks… and Delete Tracks…
+    header_menu(&mut d, "V1", "addTracks");
+    assert!(d.rect("addTracks.ok")[2] > 0.0, "the Add Tracks dialog is open");
+}
