@@ -288,3 +288,105 @@ fn export_and_import_go_through_host_services() {
     assert_eq!(s2.presets.user.len(), 1);
     assert!(s2.execute("presets.import", json!({"path": "/exports/missing.prfpset"})).is_err());
 }
+
+fn bin_of(s: &Session, name: &str) -> String {
+    s.presets.find(name).unwrap().bin
+}
+
+/// Presets bins (Premiere: New Presets Bin, Rename, Delete, move a preset into a bin): bins nest,
+/// names are checked, renaming and deleting carry what is inside, and they persist.
+#[test]
+fn presets_bins_nest_rename_delete_and_persist() {
+    let (mut s, clips) = demo();
+    let dir = std::env::temp_dir().join(format!("filmcraft-presets-bins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    s.presets.set_dir(&dir);
+    s.state.selection = vec![clips[0]];
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("presets.save", json!({"name": "Flip", "keyframes": "none"})).unwrap();
+    assert_eq!(bin_of(&s, "Flip"), "");
+    // names: no separator, no empty, no duplicate, an existing parent, a limited depth
+    for bad in ["", "  ", "A/B"] {
+        assert!(s.execute("presets.newBin", json!({"name": bad})).is_err(), "{bad:?}");
+    }
+    assert_eq!(s.execute("presets.newBin", json!({"name": "Looks"})).unwrap()["bin"], "Looks");
+    assert!(s.execute("presets.newBin", json!({"name": "Looks"})).is_err(), "duplicate");
+    assert!(s.execute("presets.newBin", json!({"name": "X", "parent": "Nope"})).is_err(), "missing parent");
+    s.execute("presets.newBin", json!({"name": "Grades", "parent": "Looks"})).unwrap();
+    s.execute("presets.newBin", json!({"name": "Deep", "parent": "Looks/Grades"})).unwrap();
+    s.execute("presets.newBin", json!({"name": "Deeper", "parent": "Looks/Grades/Deep"})).unwrap();
+    assert!(s.execute("presets.newBin", json!({"name": "Too deep", "parent": "Looks/Grades/Deep/Deeper"})).is_err());
+    // save into a bin, move between bins, built-ins stay put
+    assert!(s.execute("presets.save", json!({"name": "Lost", "bin": "Nope"})).is_err());
+    s.execute("presets.save", json!({"name": "Invert Here", "bin": "Looks/Grades", "keyframes": "none"})).unwrap();
+    assert_eq!(bin_of(&s, "Invert Here"), "Looks/Grades");
+    s.execute("presets.move", json!({"name": "Flip", "bin": "Looks"})).unwrap();
+    assert_eq!(bin_of(&s, "Flip"), "Looks");
+    assert!(s.execute("presets.move", json!({"name": "Fade In", "bin": "Looks"})).is_err(), "built-in");
+    assert!(s.execute("presets.move", json!({"name": "Flip", "bin": "Nope"})).is_err());
+    // a preset in a bin still applies
+    s.execute("presets.apply", json!({"preset": "Invert Here", "clips": [clips[1].0]})).unwrap();
+    assert!(item(&s, clips[1]).effects.iter().any(|e| e.effect == "invert"));
+    // renaming a bin carries its sub-bins and presets
+    s.execute("presets.renameBin", json!({"bin": "Looks", "to": "Mine"})).unwrap();
+    assert_eq!(bin_of(&s, "Flip"), "Mine");
+    assert_eq!(bin_of(&s, "Invert Here"), "Mine/Grades");
+    assert!(s.presets.bins.contains(&"Mine/Grades/Deep/Deeper".to_string()));
+    assert!(s.execute("presets.renameBin", json!({"bin": "Mine", "to": "a/b"})).is_err());
+    s.execute("presets.newBin", json!({"name": "Other"})).unwrap();
+    assert!(s.execute("presets.renameBin", json!({"bin": "Mine", "to": "Other"})).is_err(), "taken");
+    // everything persists, and a fresh library reads it back
+    let mut lib = crate::presets::PresetLibrary::default();
+    lib.set_dir(&dir);
+    assert_eq!(lib.bins.len(), 5, "{:?}", lib.bins);
+    assert_eq!(lib.find("Invert Here").unwrap().bin, "Mine/Grades");
+    assert_eq!(lib.bins_in(""), vec!["Mine".to_string(), "Other".to_string()]);
+    assert_eq!(lib.bins_in("Mine"), vec!["Mine/Grades".to_string()]);
+    // export carries the bins; import into a clean library recreates them
+    let file = dir.join("bins.json");
+    s.execute("presets.export", json!({"path": file.to_str().unwrap(), "names": ["Invert Here"]})).unwrap();
+    let (mut t, _) = demo();
+    t.execute("presets.import", json!({"path": file.to_str().unwrap()})).unwrap();
+    assert_eq!(t.presets.find("Invert Here").unwrap().bin, "Mine/Grades");
+    assert!(t.presets.bins.contains(&"Mine".to_string()) && t.presets.bins.contains(&"Mine/Grades".to_string()));
+    // delete takes the bin, the bins in it and their presets
+    let r = s.execute("presets.deleteBin", json!({"bin": "Mine"})).unwrap();
+    assert_eq!(r["deletedPresets"], 2);
+    assert!(s.presets.find("Flip").is_none() && s.presets.find("Invert Here").is_none());
+    assert_eq!(s.presets.bins, vec!["Other".to_string()]);
+    assert!(s.execute("presets.deleteBin", json!({"bin": "Mine"})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A preset file is untrusted: hostile bin paths are dropped, a preset names the bin it needs, and
+/// the number of bins is capped.
+#[test]
+fn preset_files_with_bad_bins_are_repaired() {
+    let (mut s, clips) = demo();
+    s.state.selection = vec![clips[0]];
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("presets.save", json!({"name": "P", "keyframes": "none"})).unwrap();
+    let file = std::env::temp_dir().join(format!("filmcraft-presets-badbins-{}.json", std::process::id()));
+    s.execute("presets.export", json!({"path": file.to_str().unwrap(), "names": ["P"]})).unwrap();
+    let base: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let import = |bins: Vec<String>, preset_bin: &str| {
+        let mut v = base.clone();
+        v["bins"] = json!(bins);
+        v["presets"][0]["bin"] = json!(preset_bin);
+        std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
+        let (mut t, _) = demo();
+        t.execute("presets.import", json!({"path": file.to_str().unwrap()})).unwrap();
+        t
+    };
+    // bad paths are dropped (bins are only labels, never file paths, so `..` is just a name), a bin a preset names is created, one in a too-deep path goes to the top
+    let t = import(["", "a//b", "../x", "ok", "ok/deep", "1/2/3/4/5/6"].iter().map(|b| b.to_string()).collect(), "missing/bin");
+    assert_eq!(t.presets.find("P").unwrap().bin, "missing/bin");
+    assert!(t.presets.bins.contains(&"ok/deep".to_string()) && t.presets.bins.contains(&"missing/bin".to_string()));
+    assert!(!t.presets.bins.iter().any(|b| b.is_empty() || b.contains("//") || b.split('/').count() > 4), "{:?}", t.presets.bins);
+    let t = import(Vec::new(), "1/2/3/4/5/6");
+    assert_eq!(t.presets.find("P").unwrap().bin, "", "a bin that cannot exist is not used");
+    // the number of bins is capped
+    let t = import((0..1200).map(|i| format!("bin{i}")).collect(), "");
+    assert!(t.presets.bins.len() <= 500, "{}", t.presets.bins.len());
+    let _ = std::fs::remove_file(&file);
+}

@@ -642,6 +642,8 @@ fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let faded = if creative_on { f(e, "faded_film", cx) / 100.0 } else { 0.0 };
     let st = color(e, "shadow_tint", cx);
     let ht = color(e, "highlight_tint", cx);
+    // Tint Balance: + lets the highlight tint reach into the shadows, − the shadow tint into the highlights
+    let tint_balance = if creative_on { f(e, "tint_balance", cx) / 100.0 } else { 0.0 };
     let va = if vignette_on { f(e, "vignette_amount", cx) } else { 0.0 };
     let vmid = f(e, "vignette_midpoint", cx) / 100.0;
     let vround = f(e, "vignette_roundness", cx) / 100.0;
@@ -695,6 +697,7 @@ fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         // split tone
         if creative_on {
             let l2 = (0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]).clamp(0.0, 1.0);
+            let l2 = (l2 + 0.5 * tint_balance).clamp(0.0, 1.0);
             for k in 0..3 {
                 v[k] += (st[k] - 0.5) * 0.3 * (1.0 - l2) + (ht[k] - 0.5) * 0.3 * l2;
             }

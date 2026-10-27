@@ -300,6 +300,14 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   (and occlusion edges are soft), Lumetri HDR-aware maths, multicam paging beyond 16 angles,
   redesigned 26.0 mask tools (a stored, re-editable
   corner radius: rounding bakes fillets into the path, so a rounded corner cannot be re-rounded later).
+- **Missing (Lumetri Color panel, against Premiere's):** the White Balance Selector (an eyedropper on
+  the Program monitor), Basic Correction's Auto button, HSL Secondary's Set Color eyedropper (add /
+  remove colour) and its Correction group's Contrast and Sharpen, a maximum for the Saturation key (only
+  a minimum exists). Lumetri curves, wheels, HSL, LUTs, Tint Balance and Sharpen run on the CPU; the GPU
+  path falls back to it for those (correct, slower on heavy grades).
+- **Missing (effects workflow):** effects on a whole track in Effect Controls (#623: an audio track's
+  effects show only in the Audio Track Mixer; video tracks have none, as in Premiere, which uses adjustment
+  layers), saving a mixer track effect as a preset, a confirmation when deleting a Presets bin.
 - **Have:** Optical Flow time interpolation synthesises motion-compensated in-between frames (dense
   coarse-to-fine Lucas–Kanade, CPU; #780); Morph Cut morphs the subject along that optical flow
   instead of cross-dissolving (CPU; #805); Transform shutter angle motion blur (#415); Ultra Key
@@ -307,7 +315,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   with circular fillets (`masks.add` `cornerRadius`, `masks.roundCorners`, every path keyframe;
   #813), from an on-monitor corner-roundness handle with a live preview (one undo step per drag;
   #844); Shift snaps pen mask segments and dragged-out Bézier handles to 45° steps (#853), and
-  Shift constrains vertex and whole-mask drags to 45° steps from the press point (#1408).
+  Shift constrains vertex and whole-mask drags to 45° steps from the press point (#1408); Save Preset
+  from Effect Controls (one or several picked effects), the Lumetri Color panel and the audio Fx
+  editors, Presets bins (new, rename, delete, move, drag), Lumetri Presets ▸ Saved Looks with
+  thumbnails; Lumetri Creative Shadow Tint, Highlight Tint and Tint Balance.
 - **Estimate:** 60–110 h.
 
 ## G19. Speech to text off in release builds

@@ -440,7 +440,7 @@ fn entry_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Respon
                 ui.close();
             }
         }
-        if ui.button(tl!("Reveal in Finder")).clicked() {
+        if ui.button(crate::panels::menu_dialogs::reveal_label()).clicked() {
             let _ = crate::panels::menu_dialogs::open_path(app, &ctx, &e.path, true);
             ui.close();
         }

@@ -741,7 +741,7 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
             actions.push(("file.save".into(), json!({})));
         }
         item(ui, "refreshProject", tl!("Refresh Project"), false, None);
-        if item(ui, "revealProject", tl!("Reveal Project in Finder…"), has_project_path, None) {
+        if item(ui, "revealProject", crate::panels::menu_dialogs::reveal_project_label(), has_project_path, None) {
             actions.push(("projectPanel.revealProject".into(), json!({})));
         }
         ui.separator();

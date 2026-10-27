@@ -529,7 +529,17 @@ impl FxOp {
 
                 let hsl_on = b(e, "hsl_on");
 
-                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
+                // Tint Balance is applied by the CPU grade only
+                let tint_balance = if creative_on { f(e, "tint_balance", cx) } else { 0.0 };
+                let gpu_capable = !is_hdr
+                    && !has_input_lut
+                    && !has_look_lut
+                    && look == 0
+                    && sharpen.abs() <= 1e-3
+                    && !has_curves
+                    && !has_wheels
+                    && !hsl_on
+                    && tint_balance.abs() <= 1e-3;
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;

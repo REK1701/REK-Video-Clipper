@@ -1243,3 +1243,40 @@ fn dragging_clips_onto_new_item_makes_a_matching_sequence() {
     assert_eq!(sequences(&mut d), n0 + 2);
     assert_eq!(clips(&mut d), 2, "the whole selection is placed");
 }
+
+/// Clear on an item that is on a timeline asks first: the dialog names the item and the sequence,
+/// Cancel leaves everything, Proceed removes the item and its clips, and one undo brings both back.
+#[test]
+fn clearing_an_item_on_a_timeline_asks_first() {
+    let mut d = Driver::demo();
+    let ocean = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id).expect("demo clip");
+    let clips = |d: &mut Driver| -> usize {
+        let q = d.app().session.active_sequence().unwrap();
+        q.all_tracks().flat_map(|t| t.items.iter()).filter(|c| c.item == ocean).count()
+    };
+    let on = clips(&mut d);
+    assert!(on > 0);
+    d.exec("project.select", json!({"items": [ocean.0]}));
+    d.frames(2);
+    // Cancel: the dialog closes and nothing changed
+    d.click("project.button.project.delete");
+    assert!(d.has("clearConfirm.ok") && d.has("clearConfirm.list"), "the question is asked");
+    assert!(d.app().session.project.item(ocean).is_some(), "nothing is cleared before the answer");
+    let shown = d.app().ui.clear_confirm.clone().unwrap();
+    assert_eq!(shown.items, vec![ocean.0]);
+    assert!(shown.uses.iter().any(|u| u.0 == "Ocean_Sunset.mp4" && u.2 == on), "{shown:?}");
+    d.click("clearConfirm.cancel");
+    assert!(!d.has("clearConfirm.ok"));
+    assert!(d.app().session.project.item(ocean).is_some());
+    assert_eq!(clips(&mut d), on);
+    // Proceed: the item and its clips go
+    d.exec("project.select", json!({"items": [ocean.0]}));
+    d.click("project.button.project.delete");
+    d.click("clearConfirm.ok");
+    assert!(d.app().session.project.item(ocean).is_none());
+    assert_eq!(clips(&mut d), 0);
+    assert!(!d.has("clearConfirm.ok"));
+    d.exec("edit.undo", json!({}));
+    assert!(d.app().session.project.item(ocean).is_some());
+    assert_eq!(clips(&mut d), on);
+}

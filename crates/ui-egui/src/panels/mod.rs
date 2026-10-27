@@ -116,6 +116,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
     }
 }
 
+pub mod clear_confirm;
 pub mod source_drag;
 pub mod source_range;
 

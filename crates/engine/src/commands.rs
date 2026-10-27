@@ -3525,104 +3525,13 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("project.delete", "Clear", [], Some("Delete"), r#"{"items":[id]?}"#, has_project_selection, |s, p| {
+            // A bin named here goes with everything in it, and what is on a timeline leaves it (crate::clear).
             let asked: Vec<ItemId> = p
                 .get("items")
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect())
                 .unwrap_or_else(|| s.state.project_selection.clone());
-            // A bin named here goes with everything in it, as in the Project panel of any editor.
-            let root = s.project.root.id;
-            let named: Vec<filmcraft_project::BinId> =
-                asked.iter().map(|i| filmcraft_project::BinId(i.0)).filter(|b| *b != root && s.project.root.find_bin(*b).is_some()).collect();
-            // a bin inside another named bin goes with that one
-            let bins: Vec<filmcraft_project::BinId> = named
-                .iter()
-                .copied()
-                .filter(|b| !named.iter().any(|o| o != b && s.project.root.find_bin(*o).is_some_and(|o| o.find_bin(*b).is_some())))
-                .collect();
-            let mut items: Vec<ItemId> = asked.iter().copied().filter(|i| !named.contains(&filmcraft_project::BinId(i.0))).collect();
-            for b in &bins {
-                if let Some(bin) = s.project.root.find_bin(*b) {
-                    bin.all_items(&mut items);
-                }
-            }
-            items.sort_by_key(|i| i.0);
-            items.dedup();
-            let mut used = std::collections::HashSet::new();
-            for it in s.project.sequences().filter(|it| !items.contains(&it.id)) {
-                if let Some(q) = it.as_sequence() {
-                    for t in q.all_tracks() {
-                        for clip in t
-                            .items
-                            .iter()
-                            .filter(|clip| !items.contains(&clip.item) || s.project.item(clip.item).is_some_and(|item| matches!(item.kind, ItemKind::Media(_))))
-                        {
-                            // Preserve the whole valid file-backed chain, not just its root.
-                            if !s.project.resolve_media(clip.item).is_some_and(|(_, media, _)| matches!(media.media, MediaRef::File { .. })) {
-                                continue;
-                            }
-                            let mut id = clip.item;
-                            for _ in 0..16 {
-                                used.insert(id);
-                                match s.project.item(id).map(|item| &item.kind) {
-                                    Some(ItemKind::Subclip { parent, .. }) => id = *parent,
-                                    _ => break,
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            let mut gone = Vec::new();
-            let mut offlined = Vec::new();
-            let mut retained_subclips = Vec::new();
-            for i in items {
-                let keep = used.contains(&i)
-                    && s.project.item(i).and_then(filmcraft_project::ProjectItem::as_media).is_some_and(|m| matches!(m.media, MediaRef::File { .. }));
-                if keep {
-                    offlined.push(i);
-                } else if used.contains(&i) && s.project.item(i).is_some_and(|item| matches!(item.kind, ItemKind::Subclip { .. })) {
-                    retained_subclips.push(i);
-                } else {
-                    gone.push(i);
-                }
-            }
-            s.edit("Clear", |pr, st| {
-                for i in &offlined {
-                    if let Some(m) = pr.item_mut(*i).and_then(filmcraft_project::ProjectItem::as_media_mut) {
-                        m.offline = true;
-                    }
-                }
-                for b in &bins {
-                    pr.root.remove_bin(*b);
-                }
-                for i in offlined.iter().chain(&retained_subclips) {
-                    if pr.root.parent_of(*i).is_none() {
-                        pr.root.children.push(filmcraft_project::BinEntry::Item(*i));
-                    }
-                }
-                for i in &gone {
-                    pr.items.remove(i);
-                    pr.root.remove_item(*i);
-                }
-                let seq_ids: Vec<ItemId> = pr.sequences().map(|q| q.id).collect();
-                for sid in seq_ids {
-                    if let Some(q) = pr.sequence_mut(sid) {
-                        for t in q.all_tracks_mut() {
-                            t.items.retain(|x| !gone.contains(&x.item));
-                            filmcraft_edit::remove_orphan_transitions(t);
-                        }
-                    }
-                }
-                st.project_selection.clear();
-                Ok(())
-            })?;
-            for i in gone.iter().chain(&offlined) {
-                s.media.remove(*i);
-            }
-            crate::relink::refresh(s);
-            s.fix_state();
-            Ok(json!({"items": gone.len(), "bins": bins.len(), "offline": offlined.len()}))
+            crate::clear::clear(s, &asked)
         }),
         cmd!("project.moveToBin", "Move to Bin", [], None, r#"{"items":[id|binId]?,"bin":binId|null}"#, always, |s, p| {
             let items: Vec<ItemId> = match p.get("items").and_then(Value::as_array) {
@@ -3720,6 +3629,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
     v.extend(crate::presets::commands());
+    v.extend(crate::clear::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());
     v.extend(crate::panels::commands());

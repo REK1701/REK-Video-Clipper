@@ -552,13 +552,13 @@ fn clear_deletes_a_bin_with_everything_in_it() {
     select(&mut s);
     // an empty bin, by its id: gone, nothing else touched
     let r = s.execute("project.delete", json!({"items": [empty]})).unwrap();
-    assert_eq!(r, json!({"items": 0, "bins": 1, "offline": 0}));
+    assert_eq!(r, json!({"items": 0, "bins": 1, "clips": 0}));
     assert!(s.project.root.find_bin(filmcraft_project::BinId(empty)).is_none());
     assert_eq!(s.project.items.len(), before);
     // a bin holding a sub-bin holding a clip: all three go
     select(&mut s);
     let r = s.execute("project.delete", json!({"items": [outer]})).unwrap();
-    assert_eq!(r, json!({"items": 1, "bins": 1, "offline": 0}));
+    assert_eq!((r["items"].as_u64(), r["bins"].as_u64()), (Some(1), Some(1)));
     assert!(s.project.root.find_bin(filmcraft_project::BinId(outer)).is_none());
     assert!(s.project.root.find_bin(filmcraft_project::BinId(inner)).is_none());
     assert!(s.project.item(ocean).is_none());
@@ -570,7 +570,7 @@ fn clear_deletes_a_bin_with_everything_in_it() {
     // the clip, its bin and the bin around it all named: each counted once
     select(&mut s);
     let r = s.execute("project.delete", json!({"items": [ocean.0, inner, outer]})).unwrap();
-    assert_eq!(r, json!({"items": 1, "bins": 1, "offline": 0}));
+    assert_eq!((r["items"].as_u64(), r["bins"].as_u64()), (Some(1), Some(1)));
     assert_eq!(s.project.items.len(), before - 1);
     s.execute("edit.undo", json!({})).unwrap();
     // the project's own top bin is never cleared
@@ -580,8 +580,10 @@ fn clear_deletes_a_bin_with_everything_in_it() {
     assert_eq!(s.project.items.len(), before);
 }
 
+/// Clearing media that is on a timeline takes its clips off the timeline too, instead of leaving the
+/// media offline; `project.usage` says where it is used first, and one undo puts it all back.
 #[test]
-fn deleting_media_used_on_the_timeline_makes_it_offline() {
+fn deleting_media_used_on_the_timeline_removes_its_clips() {
     let mut s = Session::default();
     s.execute("file.newProject", json!({"name": "Offline"})).unwrap();
     s.execute("file.newSequence", json!({"name": "Seq", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
@@ -591,19 +593,26 @@ fn deleting_media_used_on_the_timeline_makes_it_offline() {
         .as_u64()
         .unwrap();
     s.execute("timeline.place", json!({"item": item, "track": "V1", "time": 0})).unwrap();
-    let clips_before = s.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items.len();
+    let clips_on = |s: &Session| s.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items.len();
+    assert_eq!(clips_on(&s), 1);
+    let u = s.execute("project.usage", json!({"items": [item]})).unwrap();
+    assert_eq!(u["clips"], 1);
+    assert_eq!(u["uses"][0]["name"], "Clip");
+    assert_eq!(u["uses"][0]["sequenceName"], "Seq");
     let r = s.execute("project.delete", json!({"items": [item]})).unwrap();
-    assert_eq!(r["offline"], 1);
-    assert_eq!(r["items"], 0);
-    assert!(s.project.item(ItemId(item)).unwrap().as_media().unwrap().offline);
-    assert_eq!(s.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items.len(), clips_before);
+    assert_eq!((r["items"].as_u64(), r["clips"].as_u64()), (Some(1), Some(1)));
+    assert!(s.project.item(ItemId(item)).is_none());
+    assert_eq!(clips_on(&s), 0, "the clip left the timeline");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.item(ItemId(item)).is_some());
+    assert_eq!(clips_on(&s), 1, "one undo puts the media and its clip back");
+
     let unused = s
         .execute("file.newOfflineFile", json!({"name": "Spare", "seconds": 1, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16}))
         .unwrap()["item"]
         .as_u64()
         .unwrap();
     let r = s.execute("project.delete", json!({"items": [unused]})).unwrap();
-    assert_eq!(r["items"], 1);
-    assert_eq!(r["offline"], 0);
+    assert_eq!((r["items"].as_u64(), r["clips"].as_u64()), (Some(1), Some(0)));
     assert!(s.project.item(ItemId(unused)).is_none());
 }

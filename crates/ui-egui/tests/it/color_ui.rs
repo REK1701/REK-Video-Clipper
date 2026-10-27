@@ -428,3 +428,26 @@ fn saved_lumetri_looks_are_listed_applied_renamed_and_deleted() {
     d.click("effects.presetMenu.delete");
     assert!(d.exec("presets.list", json!({}))["presets"].as_array().unwrap().iter().all(|p| p["name"] != "Moodier"));
 }
+
+/// Creative ▸ Adjustments has Shadow Tint, Highlight Tint and Tint Balance (as Premiere's panel);
+/// the swatch and the slider edit the effect, and clicking a tint's label resets it.
+#[test]
+fn lumetri_creative_has_shadow_and_highlight_tints_and_their_balance() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.frames(3);
+    d.click("lumetri.section.Creative");
+    let ids = d.ids("lumetri.param.");
+    for id in ["lumetri.param.shadow_tint", "lumetri.param.highlight_tint", "lumetri.param.tint_balance"] {
+        assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
+    }
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "lumetri", "param": "tint_balance", "value": 40.0}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "lumetri", "param": "shadow_tint", "value": [0.8, 0.5, 0.4, 1.0]}));
+    d.frames(3);
+    let e = lumetri(&mut d, clip);
+    assert_eq!(e["params"]["tint_balance"]["value"], json!("Float(40.0)"), "{e}");
+    d.snapshot("color-lumetri-creative-tints", None);
+}

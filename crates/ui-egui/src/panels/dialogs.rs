@@ -12,6 +12,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     crate::panels::graphics_templates::show(app, ctx);
     crate::panels::presets::save_dialog(app, ctx);
     crate::panels::presets::rename_dialog(app, ctx);
+    crate::panels::presets::bin_dialog(app, ctx);
+    crate::panels::clear_confirm::show(app, ctx);
     crate::panels::audio_fx_editor::show(app, ctx);
     crate::panels::multicam::show_dialog(app, ctx);
     crate::panels::multicam::show_edit_cameras(app, ctx);

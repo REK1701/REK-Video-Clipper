@@ -142,6 +142,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             {
                 slider(ui, &e, mt, id, label, None, &t, &mut actions, clip, idx);
             }
+            // split toning: the tints of the shadows and of the highlights, and where one gives way to the other
+            for (id, label) in [("shadow_tint", tl!("Shadow Tint")), ("highlight_tint", tl!("Highlight Tint"))] {
+                let r = tint_row(ui, &e, mt, id, label, &t, &mut actions, clip, idx);
+                auto_rows.push((format!("lumetri.param.{id}"), r, label));
+            }
+            let r = slider(ui, &e, mt, "tint_balance", tl!("Tint Balance"), None, &t, &mut actions, clip, idx);
+            auto_rows.push(("lumetri.param.tint_balance".into(), r, "Tint Balance"));
         }
         if open_section(ui, app, &e, "Curves", "curves_on", "curves", &mut sections) {
             sub(ui, &t, tl!("RGB Curves"));
@@ -288,6 +295,30 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             app.ui.status = err.to_string();
         }
     }
+}
+
+/// A colour swatch row (Shadow Tint, Highlight Tint): the swatch opens a picker; a click on the
+/// label resets it to neutral grey (no tint). Returns the row's rect.
+#[allow(clippy::too_many_arguments)]
+fn tint_row(ui: &mut egui::Ui, e: &EffectInstance, mt: Tick, id: &str, label: &str, t: &Tokens, actions: &mut Actions, clip: ClipId, idx: usize) -> Rect {
+    let c = match e.param(id).map(|p| p.value_at(mt)) {
+        Some(ParamValue::Color(c)) => c,
+        _ => [0.5, 0.5, 0.5, 1.0],
+    };
+    let mut r = Rect::NOTHING;
+    ui.horizontal(|ui| {
+        let l = ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(label).color(t.text_dim)).sense(Sense::click()));
+        if l.on_hover_text(tl!("Click to reset (no tint)")).clicked() {
+            actions.push(json!({"clip": clip.0, "effect": idx, "param": id, "value": [0.5, 0.5, 0.5, 1.0]}));
+        }
+        let mut rgba = egui::Rgba::from_rgba_unmultiplied(c[0], c[1], c[2], 1.0);
+        let resp = egui::color_picker::color_edit_button_rgba(ui, &mut rgba, egui::color_picker::Alpha::Opaque);
+        if resp.changed() {
+            actions.push(json!({"clip": clip.0, "effect": idx, "param": id, "value": [rgba.r(), rgba.g(), rgba.b(), 1.0]}));
+        }
+        r = resp.rect;
+    });
+    r
 }
 
 fn open_section(

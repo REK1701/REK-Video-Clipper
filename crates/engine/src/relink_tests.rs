@@ -295,7 +295,7 @@ fn jobs_list_reports_an_exports_offline_media() {
 }
 
 #[test]
-fn deleting_bin_keeps_subclip_source_but_removes_unused_media() {
+fn deleting_a_bin_takes_its_sources_and_their_subclips_off_the_timeline() {
     let root = tmp_dir("delete-bin-used-media");
     let (path, items) = saved_project(&root);
     let mut s = open(&path);
@@ -313,13 +313,18 @@ fn deleting_bin_keeps_subclip_source_but_removes_unused_media() {
     let bin = p.add_bin("Sources", None);
     p.move_to_bin(&items, Some(bin)).unwrap();
     let before = s.active_sequence().unwrap().clone();
+    let uses = s.execute("project.usage", json!({"items": [bin.0]})).unwrap();
+    assert!(uses["clips"].as_u64().unwrap() > 0, "{uses}");
     s.execute("project.delete", json!({"items": [bin.0, items[0].0, bin.0]})).unwrap();
-    assert_eq!(s.active_sequence().unwrap(), &before);
+    // the source, the subclip made from it and every clip of them are gone
     assert!(s.project.root.find_bin(bin).is_none());
-    assert!(s.project.item(items[0]).unwrap().as_media().unwrap().offline);
+    assert!(s.project.item(items[0]).is_none());
     assert!(s.project.item(items[1]).is_none());
-    assert!(s.project.resolve_media(sub).unwrap().1.offline);
+    assert!(s.project.item(sub).is_none());
+    let left: usize = s.active_sequence().unwrap().all_tracks().map(|t| t.items.len()).sum();
+    assert_eq!(left, 0);
     s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap(), &before);
     assert_eq!(s.project.root.parent_of(items[0]), Some(bin));
     assert!(s.project.item(items[1]).is_some());
     let _ = std::fs::remove_dir_all(root);
@@ -362,7 +367,7 @@ fn deleting_subclip_and_source_does_not_keep_an_unused_source() {
 }
 
 #[test]
-fn deleting_bin_preserves_intermediate_subclip_needed_by_surviving_clip() {
+fn deleting_a_bin_removes_nested_subclips_made_from_its_sources() {
     let root = tmp_dir("delete-intermediate-subclip");
     let (path, items) = saved_project(&root);
     let mut s = open(&path);
@@ -383,10 +388,11 @@ fn deleting_bin_preserves_intermediate_subclip_needed_by_surviving_clip() {
     p.move_to_bin(&[items[0], parent], Some(bin)).unwrap();
     let before = s.active_sequence().unwrap().clone();
     s.execute("project.delete", json!({"items": [bin.0]})).unwrap();
-    assert_eq!(s.active_sequence().unwrap(), &before);
-    assert!(s.project.resolve_media(outer).is_some(), "the surviving nested subclip must still resolve");
-    assert!(s.project.resolve_media(outer).unwrap().1.offline);
+    // nothing is left that names a source that is gone
+    assert!(s.project.item(parent).is_none() && s.project.item(outer).is_none());
+    assert!(s.active_sequence().unwrap().all_tracks().all(|t| t.items.iter().all(|c| s.project.item(c.item).is_some())));
     s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap(), &before);
     assert_eq!(s.project.root.parent_of(parent), Some(bin));
     let _ = std::fs::remove_dir_all(root);
 }

@@ -414,6 +414,25 @@ Dialog ids: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `p
 `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.browse`,
 `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
+## Clearing project items
+
+Clear (Project panel ▸ Clear, Delete, the trash button, an item's or a bin's menu) removes the items
+and bins you chose, everything in those bins, and the subclips made from any of them. Anything of
+that which is on a timeline leaves the timeline too (the clips and the transitions they leave
+orphaned); media is never left behind as offline. One undo step puts it all back.
+
+The Project panel asks before it clears something that is on a timeline: a dialog names each item
+and the sequence it is used in, with the clip counts, and offers **Clear and Remove from Timeline**
+or Cancel (Escape cancels). Items that are not on a timeline are cleared at once. Scripts and agents
+run `project.delete` directly, without the question; `project.usage {items?}` is the read-only
+query behind the dialog (`{items, bins, clips, uses: [{item, name, sequence, sequenceName, clips}]}`),
+and `project.delete` returns `{items, bins, clips}` (clips removed from timelines).
+
+**Reveal** (Project panel and Media Browser menus, Reveal Project) opens the system's file manager on
+the file and is labelled for it: Reveal in Finder on macOS, Reveal in Explorer on Windows. On Windows
+it runs `explorer /select,"<path>"` with the path in backslashes and quoted, so paths with spaces
+work.
+
 ## Effect presets
 
 Effect presets (Effects panel ▸ Presets) are saved with Save Preset… from every place that edits a
@@ -421,16 +440,28 @@ clip's effect: Effect Controls (right-click the effect), the Lumetri Color panel
 or right-click the header) and the audio Clip Fx Editor windows. A saved Lumetri Color effect is also
 listed as a look under Effects ▸ Lumetri Presets ▸ Saved Looks, with a thumbnail like the built-in
 looks. Right-click a user preset to apply, rename, delete or export it (`presets.apply`,
-`presets.rename`, `presets.delete`, `presets.export`). Presets are not part of the project. Built-in presets are defined in code (`filmcraft_engine::presets`); user
+`presets.rename`, `presets.delete`, `presets.export`). Presets are not part of the project.
+
+**Bins.** The Presets folder holds the user's bins, as in Premiere: right-click Presets (or a bin)
+▸ New Presets Bin, a bin's menu renames or deletes it (with what is in it), and a preset moves into a
+bin from its menu (Move to Bin ▸) or by dragging it onto the bin. Bins nest four deep; a bin name has
+no `/` and at most 64 characters; preset names are unique across all bins; built-in presets stay at
+the top. Commands: `presets.newBin`, `presets.renameBin`, `presets.deleteBin`, `presets.move`, and a
+`bin` parameter on `presets.save`.
+
+**Several effects.** Ctrl / Shift-click effects in Effect Controls to pick them together; Save Preset
+on one of them saves all picked effects of that clip as one preset.
+
+Built-in presets are defined in code (`filmcraft_engine::presets`); user
 presets live in `<data dir>/effect-presets.json`, and `presets.export` / `presets.import` read and
 write the same JSON format:
 
 ```json
 {"format": "filmcraft.effect-presets", "version": 1, "presets": [
   {"name": "My Vignette", "description": "", "keyframes": "AnchorToIn",
-   "source_duration": 2540160000000, "source_size": [1920, 1080],
+   "source_duration": 2540160000000, "source_size": [1920, 1080], "bin": "Looks/Mine",
    "effects": [ /* EffectInstance, exactly as in .fcproj: effect, enabled, params, masks */ ]}
-]}
+], "bins": ["Looks", "Looks/Mine"]}
 ```
 
 Keyframe times are relative to the in point of the clip the preset was saved from

@@ -181,3 +181,33 @@ fn hsl_refine_blur_softens_the_key() {
     let speck = img.get(3, 3);
     assert!(speck[0] > speck[1], "speckle left alone after denoise: {speck:?}");
 }
+
+/// Creative ▸ Tint Balance moves where the shadow tint gives way to the highlight tint: at 0 a dark
+/// pixel takes mostly the shadow tint, at +100 the highlight tint reaches into the shadows, at −100
+/// the shadow tint reaches into the highlights. 0 is the old split tone, unchanged.
+#[test]
+fn tint_balance_moves_the_split_between_the_shadow_and_highlight_tints() {
+    let tints = |balance: f64| {
+        lumetri(&[
+            ("shadow_tint", ParamValue::Color([0.9, 0.5, 0.5, 1.0])),
+            ("highlight_tint", ParamValue::Color([0.5, 0.5, 0.9, 1.0])),
+            ("tint_balance", F(balance)),
+        ])
+    };
+    // (red - blue) of a dark and of a bright grey pixel after the grade (display-referred, SDR)
+    let tone = |e: &EffectInstance, v: f32| {
+        let mut img = Image::new(1, 1);
+        img.px.copy_from_slice(&[v, v, v, 1.0]);
+        apply(&mut img, e, &cx(WorkingSpace::Rec709));
+        img.px[0] - img.px[2]
+    };
+    let (dark, bright) = (0.02, 0.8);
+    let neutral = (tone(&tints(0.0), dark), tone(&tints(0.0), bright));
+    assert!(neutral.0 > 0.0 && neutral.1 < 0.0, "shadows go red, highlights blue: {neutral:?}");
+    let toward_highlights = (tone(&tints(100.0), dark), tone(&tints(100.0), bright));
+    assert!(toward_highlights.0 < neutral.0 && toward_highlights.1 < neutral.1, "the blue highlight tint spreads down: {toward_highlights:?}");
+    let toward_shadows = (tone(&tints(-100.0), dark), tone(&tints(-100.0), bright));
+    assert!(toward_shadows.0 > neutral.0 && toward_shadows.1 > neutral.1, "the red shadow tint spreads up: {toward_shadows:?}");
+    // an untouched grade (no tints, no balance) leaves grey grey
+    assert!(tone(&lumetri(&[]), bright).abs() < 1e-4);
+}

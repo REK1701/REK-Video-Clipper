@@ -568,6 +568,16 @@ pub struct UiState {
     /// Rename Preset dialog: (the preset's name, the new name); open when Some.
     #[serde(default)]
     pub rename_preset: Option<(String, String)>,
+    /// New Presets Bin / Rename Bin dialog: (`"new"` or `"rename"`, the parent bin or the bin, the name).
+    #[serde(default)]
+    pub bin_dialog: Option<(String, String, String)>,
+    /// Effects picked together in Effect Controls (Ctrl / Shift-click an effect), as `clip:index`
+    /// keys; Save Preset saves them as one preset.
+    #[serde(default)]
+    pub fx_multi: Vec<String>,
+    /// Clear asks first when what it clears is on a timeline (open when Some).
+    #[serde(default)]
+    pub clear_confirm: Option<ClearConfirm>,
     /// Open Clip / Track Fx Editor windows (graphical audio-effect editors).
     #[serde(default)]
     pub audio_fx_editors: Vec<crate::panels::audio_fx_editor::FxTarget>,
@@ -637,6 +647,15 @@ pub struct MaskPenDraft {
     pub clip: u64,
     pub effect: usize,
     pub points: Vec<[f64; 4]>,
+}
+
+/// The Clear question: the Project items to clear, and where they are used (item name, sequence
+/// name, clips).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClearConfirm {
+    pub items: Vec<u64>,
+    pub clips: usize,
+    pub uses: Vec<(String, String, usize)>,
 }
 
 /// Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
@@ -1019,6 +1038,9 @@ impl Default for UiState {
             mask_pen: None,
             save_preset: None,
             rename_preset: None,
+            bin_dialog: None,
+            fx_multi: Vec::new(),
+            clear_confirm: None,
             audio_fx_editors: Vec::new(),
             sync_dialog: None,
             multicam_record: true,

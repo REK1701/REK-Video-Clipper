@@ -48,8 +48,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     egui::ScrollArea::vertical().id_salt("fx-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
         for &top in tops {
             if top == "Presets" {
-                let any = app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, &filter));
-                if any && folder_row(app, ui, top, 0, &filter) {
+                if !crate::panels::presets::any_match(app, &filter) {
+                    continue;
+                }
+                let (open, resp) = folder_row_resp(app, ui, top, 0, &filter, None);
+                if let Some(a) = crate::panels::presets::top_menu(app, &resp) {
+                    preset_action = Some(a);
+                }
+                if open {
                     preset_action = crate::panels::presets::folder_rows(app, ui, &filter).or(preset_action.take());
                 }
                 continue;
@@ -154,6 +160,12 @@ pub(crate) fn tree_x(depth: usize) -> f32 {
 }
 
 fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize, filter: &str) -> bool {
+    folder_row_resp(app, ui, key, depth, filter, None).0
+}
+
+/// A folder row: whether it is open and its response (for a menu or a drop). `label` replaces the
+/// name taken from `key` (a bin inside a bin is keyed by its whole path).
+pub(crate) fn folder_row_resp(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize, filter: &str, label: Option<&str>) -> (bool, egui::Response) {
     let t = app.tokens;
     let open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == key);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
@@ -170,7 +182,7 @@ fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize
     icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 18.0, r.center().y), vec2(13.0, 13.0)), Icon::Folder, t.text_dim);
     // a sub-folder key is `<top>/<folder>`; folder names may themselves contain a slash
     // (Audio Effects ▸ Noise Reduction/Restoration), so split once, after the top folder
-    let name = if depth == 0 { key } else { key.split_once('/').map_or(key, |(_, folder)| folder) };
+    let name = label.unwrap_or(if depth == 0 { key } else { key.split_once('/').map_or(key, |(_, folder)| folder) });
     ui.painter().text(pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(name), Tokens::ui(12.0), t.text);
     app.auto.add(&format!("effects.folder.{key}"), r, name);
     if resp.clicked() {
@@ -180,7 +192,7 @@ fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize
             app.ui.expanded_fx.push(key.to_string());
         }
     }
-    open
+    (open, resp)
 }
 
 /// Right-click menu of a Lumetri preset: Apply to Selected Clips (automation id

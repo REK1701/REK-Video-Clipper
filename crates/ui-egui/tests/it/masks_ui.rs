@@ -561,3 +561,114 @@ fn presets_bin_drag_and_save_dialog() {
     assert_eq!(mine["masks"], 1);
     d.rect("effects.preset.My Vignette");
 }
+
+fn preset_bin(d: &mut Driver, name: &str) -> String {
+    let l = d.exec("presets.list", json!({}));
+    l["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .map(|p| p["bin"].as_str().unwrap().to_string())
+        .unwrap_or_else(|| panic!("no preset {name}: {l}"))
+}
+
+fn type_into(d: &mut Driver, id: &str, text: &str) {
+    d.ok("ui.click", json!({"id": id}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": text}));
+}
+
+/// The Presets bin has user bins like Premiere's: New Presets Bin from the folder's menu, a preset
+/// moves into one from its menu or by dragging it, a bin renames and deletes from its menu; and
+/// Ctrl / Shift-click picks several effects in Effect Controls, which Save Preset saves as one preset.
+#[test]
+fn presets_bins_and_multi_effect_presets_in_the_effects_panel() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let id = seq["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("effects.apply", json!({"effect": "invert"}));
+    d.exec("presets.save", json!({"name": "Flip", "keyframes": "none"}));
+    d.ok("ui.click", json!({"id": "effects.folder.Presets"}));
+    d.frames(2);
+    // New Presets Bin from the Presets folder's menu
+    d.ok("ui.click", json!({"id": "effects.folder.Presets", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effects.presetsMenu.newBin"}));
+    d.frames(2);
+    type_into(&mut d, "presetBin.name", "Mine");
+    d.ok("ui.click", json!({"id": "presetBin.ok"}));
+    d.frames(3);
+    d.rect("effects.folder.Presets/Mine");
+    // Move to Bin ▸ Mine, from the preset's menu
+    d.ok("ui.click", json!({"id": "effects.preset.Flip", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effects.presetMenu.moveToBin"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effects.presetMenu.moveTo.Mine"}));
+    d.frames(3);
+    assert_eq!(preset_bin(&mut d, "Flip"), "Mine");
+    // inside the closed bin the preset's row is gone; open the bin and it is there
+    d.ok("ui.click", json!({"id": "effects.folder.Presets/Mine"}));
+    d.frames(2);
+    d.rect("effects.preset.Flip");
+    // a nested bin, made from the bin's menu
+    d.ok("ui.click", json!({"id": "effects.folder.Presets/Mine", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effects.binMenu.newBin"}));
+    d.frames(2);
+    type_into(&mut d, "presetBin.name", "Inner");
+    d.ok("ui.click", json!({"id": "presetBin.ok"}));
+    d.frames(3);
+    d.rect("effects.folder.Presets/Mine/Inner");
+    // drag the preset onto the nested bin
+    let (fx, fy) = d.center("effects.preset.Flip");
+    let (bx, by) = d.center("effects.folder.Presets/Mine/Inner");
+    d.ok("ui.drag", json!({"from": {"x": fx, "y": fy}, "to": {"x": bx, "y": by}, "steps": 10}));
+    d.frames(3);
+    assert_eq!(preset_bin(&mut d, "Flip"), "Mine/Inner");
+    d.shot("presets-bins");
+    // rename the outer bin: everything inside follows
+    d.ok("ui.click", json!({"id": "effects.folder.Presets/Mine", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effects.binMenu.rename"}));
+    d.frames(2);
+    type_into(&mut d, "presetBin.name", "Looks");
+    d.ok("ui.click", json!({"id": "presetBin.ok"}));
+    d.frames(3);
+    assert_eq!(preset_bin(&mut d, "Flip"), "Looks/Inner");
+    d.rect("effects.folder.Presets/Looks");
+    // delete it: the bins and the presets in them go
+    d.ok("ui.click", json!({"id": "effects.folder.Presets/Looks", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effects.binMenu.delete"}));
+    d.frames(3);
+    let l = d.exec("presets.list", json!({}));
+    assert!(l["bins"].as_array().unwrap().is_empty() && l["presets"].as_array().unwrap().iter().all(|p| p["name"] != "Flip"), "{l}");
+
+    // several effects picked in Effect Controls are saved as one preset
+    d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
+    d.frames(3);
+    for fx in ["motion", "opacity", "time_remap"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+        d.frames(2);
+    }
+    let shift = json!({"shift": true});
+    d.ok("ui.click", json!({"id": "effectControls.effect.invert"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur", "modifiers": shift}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur.savePreset"}));
+    d.frames(2);
+    type_into(&mut d, "savePreset.name", "Both");
+    d.ok("ui.click", json!({"id": "savePreset.ok"}));
+    d.frames(3);
+    let l = d.exec("presets.list", json!({}));
+    let both = l["presets"].as_array().unwrap().iter().find(|p| p["name"] == "Both").unwrap_or_else(|| panic!("{l}")).clone();
+    let fx: Vec<String> = both["effects"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect();
+    assert_eq!(fx.len(), 2, "{both}");
+}

@@ -437,6 +437,7 @@ fn build_effects() -> Vec<EffectDef> {
                 grp(fs("creative_sat", "Saturation", 100.0, (0.0, 200.0), (0.0, 200.0), "", 1), "Creative"),
                 grp(col("shadow_tint", "Shadow Tint", [0.5, 0.5, 0.5, 1.0]), "Creative"),
                 grp(col("highlight_tint", "Highlight Tint", [0.5, 0.5, 0.5, 1.0]), "Creative"),
+                grp(f("tint_balance", "Tint Balance", 0.0, -100.0, 100.0, ""), "Creative"),
                 grp(b("curves_on", "Curves", true), "Curves"),
                 grp(curve("curve_luma", "Luma Curve", false), "Curves"),
                 grp(curve("curve_red", "Red Curve", false), "Curves"),

@@ -15,7 +15,11 @@
 //!   `{"format": "filmcraft.effect-presets", "version": 1, "presets": [EffectPreset…]}`.
 //!
 //! Commands: `presets.list`, `presets.save`, `presets.apply` (undoable), `presets.delete`,
-//! `presets.rename`, `presets.export`, `presets.import`.
+//! `presets.rename`, `presets.export`, `presets.import`; and the bins of the Presets bin
+//! (Premiere: New Presets Bin, Rename, Delete, drag a preset into a bin): `presets.newBin`,
+//! `presets.renameBin`, `presets.deleteBin` (the bin and the presets in it) and `presets.move`.
+//! A preset's `bin` is `""` (the top) or `Parent/Child`; bins nest four deep, a bin name has no `/`,
+//! and preset names are unique across all bins.
 
 use std::path::{Path, PathBuf};
 
@@ -72,6 +76,10 @@ pub struct EffectPreset {
     #[serde(default = "hd")]
     pub source_size: (u32, u32),
     pub effects: Vec<EffectInstance>,
+    /// The Presets bin it is in: "" for the top of the Presets bin, `Parent/Child` for a bin
+    /// inside another. Built-in presets stay at the top.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bin: String,
     /// Built-in (not saved, cannot be deleted).
     #[serde(skip)]
     pub builtin: bool,
@@ -98,12 +106,50 @@ struct PresetFile {
     format: String,
     version: u32,
     presets: Vec<EffectPreset>,
+    /// The bins (`Parent/Child` paths) the presets are in, and empty ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bins: Vec<String>,
+}
+
+/// Most bins a library holds, how deep they nest and how long a bin's name is: a preset file is
+/// untrusted input.
+const MAX_BINS: usize = 500;
+const MAX_BIN_DEPTH: usize = 4;
+const MAX_BIN_NAME: usize = 64;
+
+/// A bin name as typed: trimmed, not empty, no `/` (the path separator), not too long.
+fn bin_name(name: &str) -> Option<String> {
+    let n = name.trim();
+    (!n.is_empty() && !n.contains('/') && n.chars().count() <= MAX_BIN_NAME).then(|| n.to_string())
+}
+
+/// Is `path` (`A/B`) made of valid names, no deeper than allowed?
+fn valid_bin_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.len() <= MAX_BIN_DEPTH && parts.iter().all(|p| bin_name(p).is_some_and(|n| n == *p))
+}
+
+/// Parent of a bin path ("" for a top-level bin).
+pub fn bin_parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |x| x.0)
+}
+
+/// The last name of a bin path.
+pub fn bin_leaf(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |x| x.1)
+}
+
+/// Is `path` the bin `bin` or inside it?
+pub fn in_bin(path: &str, bin: &str) -> bool {
+    path == bin || path.strip_prefix(bin).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// User presets (+ where they persist).
 #[derive(Default)]
 pub struct PresetLibrary {
     pub user: Vec<EffectPreset>,
+    /// The user's bins, as `Parent/Child` paths (every parent is in the list too).
+    pub bins: Vec<String>,
     /// Bumped whenever the user presets change (thumbnails of saved looks are cached by it).
     pub revision: u64,
     dir: Option<PathBuf>,
@@ -116,7 +162,12 @@ impl PresetLibrary {
         let path = data_dir.join(LIBRARY_FILE);
         if let Ok(bytes) = std::fs::read(&path) {
             match parse_file(&bytes) {
-                Ok(p) => self.user = p,
+                Ok((p, bins)) => {
+                    self.user = p;
+                    self.bins.clear();
+                    self.merge_bins(bins);
+                    self.repair_bins();
+                }
                 Err(e) => log::warn!("{}: {e}", path.display()),
             }
         }
@@ -126,8 +177,47 @@ impl PresetLibrary {
         self.revision = self.revision.wrapping_add(1);
         let Some(d) = &self.dir else { return Ok(()) };
         let _ = std::fs::create_dir_all(d);
-        let bytes = file_bytes(&self.user);
+        let bytes = file_bytes(&self.user, &self.bins);
         filmcraft_format::atomic_write(&d.join(LIBRARY_FILE), &bytes).map_err(|e| e.to_string())
+    }
+    /// Add bins (and the bins they are in), skipping invalid paths and past the limit.
+    fn merge_bins(&mut self, bins: impl IntoIterator<Item = String>) {
+        for b in bins {
+            if !valid_bin_path(&b) {
+                continue;
+            }
+            let mut path = String::new();
+            for part in b.split('/') {
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(part);
+                if !self.bins.contains(&path) && self.bins.len() < MAX_BINS {
+                    self.bins.push(path.clone());
+                }
+            }
+        }
+    }
+    /// After reading a file: every preset's bin exists (created), or the preset moves to the top.
+    fn repair_bins(&mut self) {
+        let wanted: Vec<String> = self.user.iter().map(|p| p.bin.clone()).filter(|b| !b.is_empty()).collect();
+        self.merge_bins(wanted);
+        let bins = self.bins.clone();
+        for p in &mut self.user {
+            if !p.bin.is_empty() && !bins.contains(&p.bin) {
+                p.bin.clear();
+            }
+        }
+    }
+    /// Is `path` the top (`""`) or an existing user bin?
+    pub fn has_bin(&self, path: &str) -> bool {
+        path.is_empty() || self.bins.iter().any(|b| b == path)
+    }
+    /// The bins directly inside `parent` (`""` = the top of the Presets bin), by name.
+    pub fn bins_in(&self, parent: &str) -> Vec<String> {
+        let mut v: Vec<String> = self.bins.iter().filter(|b| bin_parent(b) == parent).cloned().collect();
+        v.sort_by_key(|b| bin_leaf(b).to_lowercase());
+        v
     }
     /// Built-in and user presets (user presets shadow built-ins of the same name).
     pub fn all(&self) -> Vec<EffectPreset> {
@@ -140,12 +230,13 @@ impl PresetLibrary {
     }
 }
 
-fn file_bytes(presets: &[EffectPreset]) -> Vec<u8> {
-    let f = PresetFile { format: FILE_FORMAT.into(), version: 1, presets: presets.to_vec() };
+fn file_bytes(presets: &[EffectPreset], bins: &[String]) -> Vec<u8> {
+    let f = PresetFile { format: FILE_FORMAT.into(), version: 1, presets: presets.to_vec(), bins: bins.to_vec() };
     serde_json::to_vec_pretty(&f).unwrap_or_default()
 }
 
-fn parse_file(bytes: &[u8]) -> std::result::Result<Vec<EffectPreset>, String> {
+/// The presets and the bins a preset file holds.
+fn parse_file(bytes: &[u8]) -> std::result::Result<(Vec<EffectPreset>, Vec<String>), String> {
     let f: PresetFile = serde_json::from_slice(bytes).map_err(|e| format!("not an effect preset file: {e}"))?;
     if f.format != FILE_FORMAT {
         return Err(format!("not an effect preset file (format `{}`)", f.format));
@@ -158,7 +249,7 @@ fn parse_file(bytes: &[u8]) -> std::result::Result<Vec<EffectPreset>, String> {
             return Err(format!("preset `{}` uses an effect this build doesn't have", p.name));
         }
     }
-    Ok(f.presets)
+    Ok((f.presets, f.bins))
 }
 
 // ---------------------------------------------------------------- built-ins
@@ -206,6 +297,7 @@ fn preset(name: &str, description: &str, keyframes: KeyframeMode, secs: f64, eff
         source_duration: Tick((secs * TICKS_PER_SECOND as f64) as i64),
         source_size: hd(),
         effects,
+        bin: String::new(),
         builtin: true,
     }
 }
@@ -294,6 +386,7 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
         source_duration: media_len(it),
         source_size: size,
         effects,
+        bin: String::new(),
         builtin: false,
     }
 }
@@ -429,7 +522,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "presets.save",
             "Save Preset",
-            r#"{"clip":id?,"effects":[index]?,"name":str,"description":str?,"keyframes":"scale"|"anchorIn"|"anchorOut"|"none"?}"#,
+            r#"{"clip":id?,"effects":[index]?,"name":str,"description":str?,"keyframes":"scale"|"anchorIn"|"anchorOut"|"none"?,"bin":str?}"#,
             has_seq,
             save,
             true,
@@ -437,6 +530,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("presets.apply", "Apply Preset", r#"{"preset":str,"clips":[id]?}"#, has_seq, apply, true),
         spec("presets.delete", "Delete Preset", r#"{"name":str}"#, always, delete, true),
         spec("presets.rename", "Rename Preset", r#"{"name":str,"to":str}"#, always, rename, true),
+        spec("presets.newBin", "New Presets Bin", r#"{"name":str,"parent":str?}"#, always, new_bin, true),
+        spec("presets.renameBin", "Rename Presets Bin", r#"{"bin":str,"to":str}"#, always, rename_bin, true),
+        spec("presets.deleteBin", "Delete Presets Bin", r#"{"bin":str}"#, always, delete_bin, true),
+        spec("presets.move", "Move Preset to Bin", r#"{"name":str,"bin":str}"#, always, move_preset, true),
         spec("presets.export", "Export Presets", r#"{"path":str,"names":[str]?}"#, always, export, false),
         spec("presets.import", "Import Presets", r#"{"path":str}"#, always, import, true),
     ]
@@ -447,6 +544,7 @@ fn preset_json(p: &EffectPreset) -> Value {
         "name": p.name,
         "description": p.description,
         "builtin": p.builtin,
+        "bin": p.bin,
         "keyframes": p.keyframes.label(),
         "effects": p.effects.iter().map(|e| e.def().map(|d| d.name).unwrap_or(e.effect.as_str()).to_string()).collect::<Vec<_>>(),
         "animated": p.effects.iter().any(|e| e.is_animated()),
@@ -455,7 +553,7 @@ fn preset_json(p: &EffectPreset) -> Value {
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    Ok(json!({"presets": s.presets.all().iter().map(preset_json).collect::<Vec<_>>()}))
+    Ok(json!({"presets": s.presets.all().iter().map(preset_json).collect::<Vec<_>>(), "bins": s.presets.bins}))
 }
 
 fn clip_size(s: &Session, it: &TrackItem) -> (u32, u32) {
@@ -490,7 +588,12 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mt = it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)));
     let size = clip_size(s, it);
-    let preset = capture(it, &idx, &name, str_p(p, "description").unwrap_or(""), mode, mt, size);
+    let bin = str_p(p, "bin").unwrap_or("");
+    if !s.presets.has_bin(bin) {
+        return Err(bad("presets.save", format!("no bin `{bin}`")));
+    }
+    let mut preset = capture(it, &idx, &name, str_p(p, "description").unwrap_or(""), mode, mt, size);
+    preset.bin = bin.to_string();
     let out = preset_json(&preset);
     s.presets.user.retain(|x| x.name != name);
     s.presets.user.push(preset);
@@ -564,7 +667,7 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
 fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("presets.export", "need `path`"))?;
     let all = s.presets.all();
-    let chosen: Vec<EffectPreset> = match p.get("names").and_then(Value::as_array) {
+    let mut chosen: Vec<EffectPreset> = match p.get("names").and_then(Value::as_array) {
         Some(n) => {
             let names: Vec<&str> = n.iter().filter_map(Value::as_str).collect();
             let v: Vec<EffectPreset> = all.into_iter().filter(|x| names.contains(&x.name.as_str())).collect();
@@ -578,20 +681,100 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     if chosen.is_empty() {
         return Err(bad("presets.export", "no presets to export"));
     }
+    // the bins the chosen presets are in travel with them (built-ins are always at the top)
+    let mut bins: Vec<String> = Vec::new();
+    for c in chosen.iter_mut() {
+        if c.builtin {
+            c.bin.clear();
+        } else if !c.bin.is_empty() && !bins.contains(&c.bin) {
+            bins.push(c.bin.clone());
+        }
+    }
     // through the host: atomic on the desktop, a download on the web (no filesystem there)
-    s.services.write_file(path, &file_bytes(&chosen)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    s.services.write_file(path, &file_bytes(&chosen, &bins)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "count": chosen.len()}))
 }
 
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("presets.import", "need `path`"))?;
     let bytes = s.services.read_file(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let presets = parse_file(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let (presets, bins) = parse_file(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let names: Vec<String> = presets.iter().map(|x| x.name.clone()).collect();
     for pr in presets {
         s.presets.user.retain(|x| x.name != pr.name);
         s.presets.user.push(pr);
     }
+    s.presets.merge_bins(bins);
+    s.presets.repair_bins();
     s.presets.persist().map_err(EngineError::Other)?;
     Ok(json!({"imported": names}))
+}
+
+// ---------------------------------------------------------------- bins
+
+fn new_bin(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_p(p, "name").and_then(bin_name).ok_or_else(|| bad("presets.newBin", "need a `name` (no `/`, at most 64 characters)"))?;
+    let parent = str_p(p, "parent").unwrap_or("");
+    if !s.presets.has_bin(parent) {
+        return Err(bad("presets.newBin", format!("no bin `{parent}`")));
+    }
+    let path = if parent.is_empty() { name } else { format!("{parent}/{name}") };
+    if !valid_bin_path(&path) {
+        return Err(bad("presets.newBin", format!("bins nest at most {MAX_BIN_DEPTH} deep")));
+    }
+    if s.presets.bins.contains(&path) {
+        return Err(bad("presets.newBin", format!("a bin named `{path}` exists")));
+    }
+    if s.presets.bins.len() >= MAX_BINS {
+        return Err(bad("presets.newBin", "too many bins"));
+    }
+    s.presets.bins.push(path.clone());
+    s.presets.persist().map_err(EngineError::Other)?;
+    Ok(json!({"bin": path}))
+}
+
+fn rename_bin(s: &mut Session, p: &Value) -> Result<Value> {
+    let bin = str_p(p, "bin").filter(|b| s.presets.bins.iter().any(|x| x == b)).ok_or_else(|| bad("presets.renameBin", "no such bin"))?.to_string();
+    let to = str_p(p, "to").and_then(bin_name).ok_or_else(|| bad("presets.renameBin", "need `to` (no `/`, at most 64 characters)"))?;
+    let new = if bin_parent(&bin).is_empty() { to } else { format!("{}/{to}", bin_parent(&bin)) };
+    if new == bin {
+        return Ok(json!({"bin": new}));
+    }
+    if s.presets.bins.contains(&new) {
+        return Err(bad("presets.renameBin", format!("a bin named `{new}` exists")));
+    }
+    let swap = |path: &str| format!("{new}{}", &path[bin.len()..]);
+    for b in s.presets.bins.iter_mut().filter(|b| in_bin(b, &bin)) {
+        *b = swap(b);
+    }
+    for pr in s.presets.user.iter_mut().filter(|x| in_bin(&x.bin, &bin)) {
+        pr.bin = swap(&pr.bin);
+    }
+    s.presets.persist().map_err(EngineError::Other)?;
+    Ok(json!({"bin": new}))
+}
+
+/// Delete a bin with the bins and presets in it, as Premiere's Delete does.
+fn delete_bin(s: &mut Session, p: &Value) -> Result<Value> {
+    let bin = str_p(p, "bin").filter(|b| s.presets.bins.iter().any(|x| x == b)).ok_or_else(|| bad("presets.deleteBin", "no such bin"))?.to_string();
+    let before = s.presets.user.len();
+    s.presets.user.retain(|x| !in_bin(&x.bin, &bin));
+    s.presets.bins.retain(|b| !in_bin(b, &bin));
+    let removed = before - s.presets.user.len();
+    s.presets.persist().map_err(EngineError::Other)?;
+    Ok(json!({"deletedPresets": removed}))
+}
+
+fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_p(p, "name").ok_or_else(|| bad("presets.move", "need `name`"))?;
+    let bin = str_p(p, "bin").ok_or_else(|| bad("presets.move", "need `bin` (\"\" for the top)"))?;
+    if !s.presets.has_bin(bin) {
+        return Err(bad("presets.move", format!("no bin `{bin}`")));
+    }
+    let Some(pr) = s.presets.user.iter_mut().find(|x| x.name == name) else {
+        return Err(bad("presets.move", if builtin_presets().iter().any(|b| b.name == name) { "built-in presets stay at the top" } else { "no such preset" }));
+    };
+    pr.bin = bin.to_string();
+    s.presets.persist().map_err(EngineError::Other)?;
+    Ok(Value::Null)
 }

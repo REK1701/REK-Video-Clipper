@@ -112,7 +112,12 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("projectPanel.manageViewPresets", "Manage Saved View Presets", [], None),
     uic!("projectPanel.freeformOptions", "Freeform View Options…", [], None),
     uic!("projectPanel.saveArrangement", "Save Arrangement…", [], None),
+    #[cfg(target_os = "macos")]
     uic!("projectPanel.revealProject", "Reveal Project in Finder…", [], None),
+    #[cfg(windows)]
+    uic!("projectPanel.revealProject", "Reveal Project in Explorer…", [], None),
+    #[cfg(not(any(target_os = "macos", windows)))]
+    uic!("projectPanel.revealProject", "Reveal Project in File Manager…", [], None),
     uic!("projectPanel.newPanel", "New Project Panel", ["Window"], None),
     uic!("textPanel.prevWord", "Navigate to Previous Word", [], None),
     uic!("textPanel.nextWord", "Navigate to Next Word", [], None),

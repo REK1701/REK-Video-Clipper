@@ -7,7 +7,11 @@
 //! Editor windows. User presets can be renamed, deleted and exported from their right-click menu;
 //! a saved Lumetri Color effect is also listed under Lumetri Presets ▸ Saved Looks (`effects.rs`).
 //!
-//! Automation ids: `effects.preset.<name>`, `effects.presetMenu.<item>`, `savePreset.name`, `savePreset.description`,
+//! The Presets bin has user bins like Premiere's (right-click Presets ▸ New Presets Bin; a bin's menu
+//! renames and deletes it; Move to Bin ▸ in a preset's menu, or drag the preset onto a bin).
+//!
+//! Automation ids: `effects.preset.<name>`, `effects.presetMenu.<item>`, `effects.presetsMenu.<item>`,
+//! `effects.binMenu.<item>`, `effects.folder.Presets/<bin>`, `presetBin.name|ok|cancel`, `savePreset.name`, `savePreset.description`,
 //! `savePreset.keyframes.<scale|anchorIn|anchorOut|none>`, `savePreset.ok`, `savePreset.cancel`.
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
@@ -19,20 +23,95 @@ use crate::native_dialogs::FileDialog;
 use crate::state::SavePresetDraft;
 use crate::theme::Tokens;
 
-/// The rows of the Presets folder (inside the Effects panel's scroll area).
-pub fn folder_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> Option<(String, String)> {
-    let t = app.tokens;
+/// Does anything in the Presets bin match the search? (Without one: always, the built-ins are there.)
+pub fn any_match(app: &FilmcraftApp, filter: &str) -> bool {
+    filter.is_empty()
+        || app.session.presets.all().iter().any(|p| crate::i18n::matches_query(&p.name, filter))
+        || app.session.presets.bins.iter().any(|b| crate::i18n::matches_query(filmcraft_engine::presets::bin_leaf(b), filter))
+}
+
+/// Does bin `bin` hold a preset or a bin matching the search?
+fn bin_matches(app: &FilmcraftApp, bin: &str, filter: &str) -> bool {
+    use filmcraft_engine::presets::{bin_leaf, in_bin};
+    filter.is_empty()
+        || app.session.presets.bins.iter().any(|b| in_bin(b, bin) && crate::i18n::matches_query(bin_leaf(b), filter))
+        || app.session.presets.user.iter().any(|p| in_bin(&p.bin, bin) && crate::i18n::matches_query(&p.name, filter))
+}
+
+/// Right-click menu of the Presets folder row: New Presets Bin…, Import Presets….
+pub fn top_menu(app: &mut FilmcraftApp, resp: &egui::Response) -> Option<(String, String)> {
     let mut action = None;
-    for p in app.session.presets.all() {
-        if !crate::i18n::matches_query(&p.name, filter) {
+    resp.context_menu(|ui| {
+        let b = ui.button(tl!("New Presets Bin"));
+        app.auto.add("effects.presetsMenu.newBin", b.rect, "New Presets Bin");
+        if b.clicked() {
+            app.ui.bin_dialog = Some(("new".into(), String::new(), String::new()));
+            ui.close();
+        }
+        let b = ui.button(tl!("Import Presets…"));
+        app.auto.add("effects.presetsMenu.import", b.rect, "Import Presets…");
+        if b.clicked() {
+            action = Some(("presets.import".to_string(), String::new()));
+            ui.close();
+        }
+    });
+    action
+}
+
+/// The rows of the Presets folder (inside the Effects panel's scroll area): the user's bins, then
+/// the presets at the top.
+pub fn folder_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> Option<(String, String)> {
+    let all = app.session.presets.all();
+    let mut action = None;
+    rows_in(app, ui, filter, &all, "", 0, &mut action);
+    action
+}
+
+/// The bins inside `parent` (a folder at tree depth `depth`), each with what is in it, then the
+/// presets that are directly in `parent`.
+fn rows_in(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    filter: &str,
+    all: &[filmcraft_engine::presets::EffectPreset],
+    parent: &str,
+    depth: usize,
+    action: &mut Option<(String, String)>,
+) {
+    use filmcraft_engine::presets::bin_leaf;
+    let t = app.tokens;
+    for bin in app.session.presets.bins_in(parent) {
+        if !bin_matches(app, &bin, filter) {
             continue;
         }
+        let key = format!("Presets/{bin}");
+        let (open, resp) = crate::panels::effects::folder_row_resp(app, ui, &key, depth + 1, filter, Some(bin_leaf(&bin)));
+        // a preset dragged onto the bin moves into it
+        if let Some(name) = crate::panels::dragged_effect(ui).and_then(|e| e.strip_prefix("preset:").map(str::to_string))
+            && ui.rect_contains_pointer(resp.rect)
+        {
+            ui.painter().rect_stroke(resp.rect, 2.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+            if ui.input(|i| i.pointer.any_released()) {
+                if let Err(e) = app.session.execute("presets.move", json!({"name": name, "bin": bin})) {
+                    app.ui.status = e.to_string();
+                }
+                crate::panels::clear_drag(ui);
+            }
+        }
+        if let Some(a) = bin_menu(app, &resp, &bin) {
+            *action = Some(a);
+        }
+        if open {
+            rows_in(app, ui, filter, all, &bin, depth + 1, action);
+        }
+    }
+    for p in all.iter().filter(|p| p.bin == parent && crate::i18n::matches_query(&p.name, filter)) {
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
         if resp.hovered() {
             ui.painter().rect_filled(r, 0.0, t.hover);
         }
-        // inside the Presets folder: icon and label one level deeper than it (#2329)
-        let x = r.min.x + crate::panels::effects::tree_x(1) + 18.0;
+        // inside its folder: icon and label one level deeper than it (#2329)
+        let x = r.min.x + crate::panels::effects::tree_x(depth + 1) + 18.0;
         icons::paint(
             ui.painter(),
             Rect::from_center_size(pos2(x, r.center().y), vec2(13.0, 13.0)),
@@ -47,12 +126,38 @@ pub fn folder_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> O
             crate::panels::start_drag_effect(ui, &format!("preset:{}", p.name));
         }
         if resp.double_clicked() {
-            action = Some(("presets.apply".to_string(), p.name.clone()));
+            *action = Some(("presets.apply".to_string(), p.name.clone()));
         }
         if let Some(a) = row_menu(app, &resp, &p.name, p.builtin) {
-            action = Some(a);
+            *action = Some(a);
         }
     }
+}
+
+/// Right-click menu of a bin: New Presets Bin (inside it), Rename Bin…, Delete Bin. Automation ids
+/// `effects.binMenu.<item>`.
+fn bin_menu(app: &mut FilmcraftApp, resp: &egui::Response, bin: &str) -> Option<(String, String)> {
+    let mut action = None;
+    resp.context_menu(|ui| {
+        let mut item = |ui: &mut egui::Ui, id: &str, label: &str| -> bool {
+            let b = ui.button(label);
+            app.auto.add(&format!("effects.binMenu.{id}"), b.rect, label);
+            let clicked = b.clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        if item(ui, "newBin", tl!("New Presets Bin")) {
+            app.ui.bin_dialog = Some(("new".into(), bin.to_string(), String::new()));
+        }
+        if item(ui, "rename", tl!("Rename Bin…")) {
+            app.ui.bin_dialog = Some(("rename".into(), bin.to_string(), filmcraft_engine::presets::bin_leaf(bin).to_string()));
+        }
+        if item(ui, "delete", tl!("Delete Bin")) {
+            action = Some(("presets.deleteBin".to_string(), bin.to_string()));
+        }
+    });
     action
 }
 
@@ -78,8 +183,75 @@ pub fn row_menu(app: &mut FilmcraftApp, resp: &egui::Response, name: &str, built
         }
         item(ui, "export", tl!("Export Preset…"), "presets.export", true);
         item(ui, "import", tl!("Import Presets…"), "presets.import", false);
+        // Move to Bin ▸ (the top of the Presets bin, or one of the user's bins)
+        let moves: Vec<(String, String)> = if builtin {
+            Vec::new()
+        } else {
+            std::iter::once((String::new(), tl!("Presets").to_string())).chain(app.session.presets.bins.iter().map(|b| (b.clone(), b.clone()))).collect()
+        };
+        if !moves.is_empty() {
+            let current = app.session.presets.user.iter().find(|p| p.name == name).map(|p| p.bin.clone()).unwrap_or_default();
+            let menu = ui.menu_button(tl!("Move to Bin"), |ui| {
+                for (bin, label) in &moves {
+                    let b = ui.add_enabled(*bin != current, egui::Button::new(label));
+                    app.auto.add(&format!("effects.presetMenu.moveTo.{bin}"), b.rect, label);
+                    if b.clicked() {
+                        if let Err(e) = app.session.execute("presets.move", json!({"name": name, "bin": bin})) {
+                            app.ui.status = e.to_string();
+                        }
+                        ui.close();
+                    }
+                }
+            });
+            app.auto.add("effects.presetMenu.moveToBin", menu.response.rect, "Move to Bin");
+        }
     });
     action
+}
+
+/// The New Presets Bin / Rename Bin dialog (`UiState::bin_dialog` = kind, the parent or the bin,
+/// the name). Automation ids `presetBin.name`, `presetBin.ok`, `presetBin.cancel`.
+pub fn bin_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some((kind, target, mut name)) = app.ui.bin_dialog.clone() else { return };
+    let (mut open, mut close, mut apply) = (true, false, false);
+    let title = if kind == "new" { tl!("New Presets Bin") } else { tl!("Rename Bin") };
+    egui::Window::new(title).id(egui::Id::new("Presets Bin")).open(&mut open).collapsible(false).resizable(false).default_width(300.0).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(tl!("Name:"));
+            let r = ui.text_edit_singleline(&mut name);
+            app.auto.add("presetBin.name", r.rect, "Name");
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let c = ui.button(tl!("Cancel"));
+            app.auto.add("presetBin.cancel", c.rect, "Cancel");
+            let o = ui.add_enabled(!name.trim().is_empty(), egui::Button::new(tl!("OK")));
+            app.auto.add("presetBin.ok", o.rect, "OK");
+            apply = o.clicked();
+            close = apply || c.clicked();
+        });
+    });
+    app.ui.bin_dialog = if close || !open { None } else { Some((kind.clone(), target.clone(), name.clone())) };
+    if apply {
+        let r = if kind == "new" {
+            let p = json!({"name": name.trim(), "parent": target});
+            app.session.execute("presets.newBin", p)
+        } else {
+            app.session.execute("presets.renameBin", json!({"bin": target, "to": name.trim()}))
+        };
+        match r {
+            // the folder a new bin is made in opens, so what was just made is in view
+            Ok(_) if kind == "new" => {
+                for k in std::iter::once("Presets".to_string()).chain((!target.is_empty()).then(|| format!("Presets/{target}"))) {
+                    if !app.ui.expanded_fx.contains(&k) {
+                        app.ui.expanded_fx.push(k);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => app.ui.status = e.to_string(),
+        }
+    }
 }
 
 /// The Rename Preset dialog (`presets.rename`). Automation ids `renamePreset.name`,
@@ -119,6 +291,7 @@ pub fn run(app: &mut FilmcraftApp, cmd: &str, name: &str) {
     let r = match cmd {
         "presets.apply" => app.session.execute(cmd, json!({"preset": name})),
         "presets.delete" => app.session.execute(cmd, json!({"name": name})),
+        "presets.deleteBin" => app.session.execute(cmd, json!({"bin": name})),
         "presets.rename" => {
             app.ui.rename_preset = Some((name.to_string(), name.to_string()));
             return;

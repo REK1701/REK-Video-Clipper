@@ -113,6 +113,28 @@ pub fn software_renderer(app: &FilmcraftApp) -> bool {
     filmcraft_engine::project_tools::canonical_renderer(&app.session.project.settings.renderer) == filmcraft_engine::project_tools::RENDERER_SOFTWARE
 }
 
+/// Menu text of Reveal for this system: its own file manager's name (Finder on macOS, Explorer on Windows).
+pub fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Reveal in Finder")
+    } else if cfg!(windows) {
+        tl!("Reveal in Explorer")
+    } else {
+        tl!("Reveal in File Manager")
+    }
+}
+
+/// Reveal Project, as [`reveal_label`].
+pub fn reveal_project_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Reveal Project in Finder…")
+    } else if cfg!(windows) {
+        tl!("Reveal Project in Explorer…")
+    } else {
+        tl!("Reveal Project in File Manager…")
+    }
+}
+
 /// Hand a path to the operating system (open it in its default application, or reveal it in the
 /// file manager). The host hook does it on the desktop; otherwise the path is opened as a
 /// `file://` URL.

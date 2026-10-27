@@ -391,13 +391,7 @@ fn open_path(path: &str, reveal: bool) -> Result<(), String> {
         c.arg(path);
         c
     } else if cfg!(target_os = "windows") {
-        let mut c = std::process::Command::new("explorer");
-        if reveal {
-            c.arg(format!("/select,{path}"));
-        } else {
-            c.arg(path);
-        }
-        c
+        explorer_command(path, reveal)
     } else {
         // Linux file managers have no select-file flag: open the parent folder instead.
         let mut c = std::process::Command::new("xdg-open");
@@ -406,6 +400,31 @@ fn open_path(path: &str, reveal: bool) -> Result<(), String> {
         c
     };
     cmd.spawn().map(|_| ()).map_err(|e| format!("can't open {path}: {e}"))
+}
+
+/// The text after `explorer` that selects `path` in its folder. Explorer wants backslashes, and the
+/// path in quotes after the comma; Rust's own quoting of an argument would put the quotes around
+/// the whole `/select,…` instead, which Explorer does not understand for a path with spaces.
+fn explorer_select_arg(path: &str) -> String {
+    format!("/select,\"{}\"", path.replace('/', "\\"))
+}
+
+#[cfg(windows)]
+fn explorer_command(path: &str, reveal: bool) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new("explorer");
+    if reveal {
+        c.raw_arg(explorer_select_arg(path));
+    } else {
+        c.arg(path.replace('/', "\\"));
+    }
+    c
+}
+
+/// (Never reached off Windows: `open_path` picks the command by the target.)
+#[cfg(not(windows))]
+fn explorer_command(_path: &str, _reveal: bool) -> std::process::Command {
+    std::process::Command::new("explorer")
 }
 
 /// The GPU export frame renderer (filmcraft-gpu's off-screen compositor behind filmcraft-export's
@@ -573,5 +592,21 @@ mod tests {
         let project = super::project_patterns();
         assert_eq!(project.first().map(String::as_str), Some("fcproj"));
         assert!(project.iter().any(|e| e == "[fF][cC][pP][rR][oO][jJ]"), "{project:?}");
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::explorer_select_arg;
+
+    /// Explorer selects the file only when the path after `/select,` is quoted and uses backslashes;
+    /// the paths of the user's media have spaces and sometimes forward slashes.
+    #[test]
+    fn explorer_selects_a_path_with_spaces_and_slashes() {
+        assert_eq!(
+            explorer_select_arg(r"J:\The Survivors-Into the Outlands\Master Clips\Scene 6\Proxies\Scene 6-Shot 3-Take 2_Proxy.mp4"),
+            r#"/select,"J:\The Survivors-Into the Outlands\Master Clips\Scene 6\Proxies\Scene 6-Shot 3-Take 2_Proxy.mp4""#
+        );
+        assert_eq!(explorer_select_arg("G:/REK Video Clipper Tests/a b.mp4"), r#"/select,"G:\REK Video Clipper Tests\a b.mp4""#);
     }
 }

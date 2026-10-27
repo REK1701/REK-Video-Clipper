@@ -211,7 +211,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 };
                 let key = format!("{}:{}", clip.0, idx);
                 let open = !app.ui.collapsed_fx.contains(&key);
-                let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
+                let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx))
+                    || app.ui.fx_multi.contains(&key);
                 let (r, resp) = bui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::click());
                 if selected {
                     bui.painter().rect_filled(crate::panels::effect_controls::row_fill(r), 0.0, t.row_selected);
@@ -257,6 +258,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         app.ui.collapsed_fx.retain(|k| *k != key);
                     }
                 } else if resp.clicked() && !fxresp.clicked() && !rresp.clicked() {
+                    // Ctrl / Shift-click picks several effects (Save Preset saves them together); a plain click picks one
+                    if bui.input(|i| i.modifiers.command || i.modifiers.shift) {
+                        if app.ui.fx_multi.is_empty()
+                            && let Some(cur) = app.session.state.selected_effect.as_ref().filter(|s| s.clip == clip).and_then(|s| s.index(&it.effects))
+                        {
+                            app.ui.fx_multi.push(format!("{}:{}", clip.0, cur));
+                        }
+                        match app.ui.fx_multi.iter().position(|k| *k == key) {
+                            Some(p) => {
+                                app.ui.fx_multi.remove(p);
+                            }
+                            None => app.ui.fx_multi.push(key.clone()),
+                        }
+                    } else {
+                        app.ui.fx_multi.clear();
+                    }
                     actions.push(("effects.select".into(), json!({"clip": clip.0, "effect": idx})));
                 }
                 let mut save_preset = false;
@@ -274,7 +291,17 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                 });
                 if save_preset {
-                    crate::panels::presets::open_save(app, clip.0, vec![idx], def.name);
+                    // the effects picked together (when this one is among them), else just this one
+                    let prefix = format!("{}:", clip.0);
+                    let mut group: Vec<usize> =
+                        app.ui.fx_multi.iter().filter_map(|k| k.strip_prefix(&prefix)?.parse().ok()).filter(|i| *i < it.effects.len()).collect();
+                    group.sort_unstable();
+                    group.dedup();
+                    if group.len() > 1 && group.contains(&idx) {
+                        crate::panels::presets::open_save(app, clip.0, group, "Custom Preset");
+                    } else {
+                        crate::panels::presets::open_save(app, clip.0, vec![idx], def.name);
+                    }
                 }
                 if !open {
                     continue;
@@ -288,7 +315,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let mut local = def_param.clone();
                     if e.effect == "channel_volume" {
                         match (channels, local.id) {
-                            (1, "right" | "center" | "lfe" | "left_surround" | "right_surround") | (2, "center" | "lfe" | "left_surround" | "right_surround") => continue,
+                            (1, "right" | "center" | "lfe" | "left_surround" | "right_surround")
+                            | (2, "center" | "lfe" | "left_surround" | "right_surround") => continue,
                             (1, "left") => local.label = "Mono",
                             _ => {}
                         }
