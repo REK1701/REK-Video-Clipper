@@ -229,7 +229,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 .frames
                 .get_plan(&key)
                 .map(|p| (key, p))
-                .or_else(|| app.frames.nearest_plan(key, 6))
+                .or_else(|| app.frames.nearest_plan(key, if playing { crate::frames::play_lag_frames(rate.as_f64()) } else { 6 }))
                 .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))));
             match found {
                 Some((k, plan)) => (app.gpu_present(k, &plan).map(|(id, _)| id), Some(k)),
@@ -264,7 +264,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         // REK media frame: one continuous rounded border (teal when this monitor has focus) and a
         // small indigo accent cap on its top edge.
         if !compare {
-            let is_focus = (which == Which::Program && app.ui.focused == crate::dock::PanelKind::Program) || (which == Which::Source && app.ui.focused == crate::dock::PanelKind::Source);
+            let is_focus = (which == Which::Program && app.ui.focused == crate::dock::PanelKind::Program)
+                || (which == Which::Source && app.ui.focused == crate::dock::PanelKind::Source);
             let border = if is_focus { t.go_fill } else { t.track_target };
             let frame = pic.expand(6.0);
             ui.painter().rect_stroke(frame, 16.0, Stroke::new(3.0, border), egui::StrokeKind::Outside);

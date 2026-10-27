@@ -34,7 +34,9 @@ fn a_422_camera_file_decodes_on_the_gpu() {
     let mut dump = Vec::new();
     let mut hashes = String::new();
     for i in start..start + count {
-        let f = src.video_frame(FrameRequest { time: rate.tick_of(i), scale: 1.0 }).unwrap_or_else(|e| panic!("frame {i}: {e}"));
+        let draft = std::env::var("REK_TEST_422_DRAFT").is_ok();
+        let f = filmcraft_media::cancel::with_draft(draft, || src.video_frame(FrameRequest { time: rate.tick_of(i), scale: 1.0 }))
+            .unwrap_or_else(|e| panic!("frame {i}: {e}"));
         if std::env::var("REK_TEST_422_DUMP").is_ok()
             && let PixelData::Yuv16 { planes, .. } = &f.data
         {

@@ -175,6 +175,8 @@ struct State {
     /// used the decoder since it was made: it is given up as soon as another background request
     /// is done, whatever the caches' recency.
     background: bool,
+    /// The draft mode the decoder was last set to (see [`VideoDecoder::draft_restarts`]).
+    draft_mode: bool,
 }
 
 impl State {
@@ -292,7 +294,68 @@ struct Pool {
 /// The part of a [`GopCache`] its pool reaches.
 struct Shared {
     state: Mutex<State>,
+    turns: Turns,
     pool: Arc<Pool>,
+}
+
+/// Requests for frames of one source wait for its decoder here, the earliest frame first. A decoder
+/// works through a stream in order, but playback asks for several frames at once from several
+/// workers: with a plain lock the one that got there first decodes up to its (possibly far later) frame
+/// while the frames before it, which the playhead needs first, wait behind it, and by the time they are
+/// handed out they are late and thrown away.
+struct Turns {
+    state: Mutex<TurnState>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct TurnState {
+    busy: bool,
+    waiting: Vec<i64>,
+}
+
+/// The decoder's turn, given up on drop.
+struct Turn<'a>(&'a Turns);
+
+impl Turns {
+    fn new() -> Self {
+        Turns { state: Mutex::new(TurnState::default()), changed: std::sync::Condvar::new() }
+    }
+
+    /// Wait until the decoder is free and `pts` is the earliest frame asked for. `Cancelled` when the
+    /// request is cancelled while it waits.
+    fn wait(&self, pts: i64) -> crate::Result<Turn<'_>> {
+        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        g.waiting.push(pts);
+        loop {
+            if !g.busy && g.waiting.iter().min() == Some(&pts) {
+                if let Some(k) = g.waiting.iter().position(|&p| p == pts) {
+                    g.waiting.swap_remove(k);
+                }
+                g.busy = true;
+                return Ok(Turn(self));
+            }
+            if filmcraft_media::cancel::cancelled() {
+                if let Some(k) = g.waiting.iter().position(|&p| p == pts) {
+                    g.waiting.swap_remove(k);
+                }
+                // the others may now be the earliest
+                self.changed.notify_all();
+                return Err(CodecError::Cancelled);
+            }
+            // (a cancellation does not wake a waiter: look again soon)
+            g = self.changed.wait_timeout(g, Duration::from_millis(20)).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        g.busy = false;
+        drop(g);
+        self.0.changed.notify_all();
+    }
 }
 
 impl Drop for Shared {
@@ -531,7 +594,9 @@ impl GopCache {
                 last_used: Instant::now(),
                 pin: i64::MIN,
                 background: false,
+                draft_mode: false,
             }),
+            turns: Turns::new(),
             pool: pool.clone(),
         });
         pool.register(&shared);
@@ -672,6 +737,8 @@ impl GopCache {
         // after the guard on every return path: dropping a decoder can block (a hardware session
         // waits for its frames in flight) and must not hold this cache's lock.
         let mut released: Vec<Box<dyn VideoDecoder>> = Vec::new();
+        // (taken before the lock and given up after it)
+        let _turn = self.shared.turns.wait(want_pts)?;
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _decoding = DecodingGuard::enter(me);
         st.last_used = Instant::now();
@@ -735,7 +802,8 @@ impl GopCache {
         // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
         // playback wants those frames anyway.
         let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
-        let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.out_max));
+        let flipped = st.draft_mode != draft && st.decoder.as_ref().is_some_and(|d| d.draft_restarts());
+        let continuing = running && !flipped && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.out_max));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             // The container's sync flags may be wrong for the codec (an MP4 without `stss` marks
@@ -760,6 +828,7 @@ impl GopCache {
             return Err(CodecError::Decode("no video decoder".into()));
         };
         decoder.set_draft(draft);
+        st.draft_mode = draft;
         while st.next < limit {
             if filmcraft_media::cancel::cancelled() {
                 // The decoder state stays consistent (`next`, `out_max`): a later request continues.

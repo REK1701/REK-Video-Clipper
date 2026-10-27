@@ -79,6 +79,43 @@ pub mod cuda {
     type Push = unsafe extern "C" fn(*mut c_void) -> i32;
     type Pop = unsafe extern "C" fn(*mut *mut c_void) -> i32;
     type CopyToHost = unsafe extern "C" fn(*mut c_void, u64, usize) -> i32;
+    type HostAlloc = unsafe extern "C" fn(*mut *mut c_void, usize) -> i32;
+    type HostFree = unsafe extern "C" fn(*mut c_void) -> i32;
+
+    /// Page-locked host memory: a copy from the GPU into it runs at the bus's speed, several times
+    /// faster than into ordinary (pageable) memory, which the driver has to stage. Free it with the
+    /// device's context current (drop it where the decoder is destroyed).
+    pub struct PinnedBuffer {
+        ptr: *mut c_void,
+        len: usize,
+        free: HostFree,
+    }
+
+    // SAFETY: the block is plain memory owned by this value; the driver functions that make and free it
+    // are thread-safe given the context is current on the calling thread.
+    unsafe impl Send for PinnedBuffer {}
+
+    impl PinnedBuffer {
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        /// The memory as bytes (what the last copy into it wrote, then older contents).
+        pub fn as_slice(&self) -> &[u8] {
+            // SAFETY: `ptr` is a live allocation of `len` bytes that nothing else writes while this borrow lives.
+            unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+        }
+    }
+
+    impl Drop for PinnedBuffer {
+        fn drop(&mut self) {
+            // SAFETY: `ptr` came from `cuMemAllocHost` and is freed once, here.
+            let st = unsafe { (self.free)(self.ptr) };
+            if st != 0 {
+                log::warn!("cuMemFreeHost failed ({st})");
+            }
+        }
+    }
 
     /// A thread-local context stack entry; it cannot move to another thread.
     pub struct Current<'a> {
@@ -148,16 +185,34 @@ pub mod cuda {
             }
         }
 
-        /// Copy a driver-owned device address into a bounded host slice. CUDA validates
-        /// the source device range; the destination is always a live writable Rust slice.
-        pub fn copy_to_host(&self, source: u64, destination: &mut [u8]) -> Result<(), String> {
+        /// `len` bytes of page-locked host memory (see [`PinnedBuffer`]).
+        pub fn alloc_pinned(&self, len: usize) -> Result<PinnedBuffer, String> {
             let _current = self.push_current()?;
-            source.checked_add(u64::try_from(destination.len()).map_err(|_| "CUDA copy length overflows")?).ok_or("CUDA copy address overflows")?;
-            // SAFETY: the synchronous copy writes at most destination.len() bytes to its
-            // live buffer. The CUDA context and library remain live through the call.
+            // SAFETY: signatures match the CUDA driver headers; the context is current and the library is retained.
+            unsafe {
+                let alloc: HostAlloc = *self._library.get(b"cuMemAllocHost_v2 ").map_err(|e| e.to_string())?;
+                let free: HostFree = *self._library.get(b"cuMemFreeHost ").map_err(|e| e.to_string())?;
+                let mut ptr = std::ptr::null_mut();
+                let st = alloc(&mut ptr, len);
+                if st != 0 || ptr.is_null() {
+                    return Err(format!("cuMemAllocHost failed ({st})"));
+                }
+                Ok(PinnedBuffer { ptr, len, free })
+            }
+        }
+
+        /// Copy `len` bytes of a driver-owned device address into `dest`.
+        pub fn copy_to_pinned(&self, source: u64, dest: &mut PinnedBuffer, len: usize) -> Result<(), String> {
+            if len > dest.len {
+                return Err("CUDA copy is larger than its buffer".into());
+            }
+            source.checked_add(u64::try_from(len).map_err(|_| "CUDA copy length overflows")?).ok_or("CUDA copy address overflows")?;
+            let _current = self.push_current()?;
+            // SAFETY: the synchronous copy writes `len <= dest.len` bytes into the live allocation; the
+            // context and library are live through the call.
             let st = unsafe {
-                let copy: CopyToHost = *self._library.get(b"cuMemcpyDtoH_v2\0").map_err(|e| e.to_string())?;
-                copy(destination.as_mut_ptr().cast(), source, destination.len())
+                let copy: CopyToHost = *self._library.get(b"cuMemcpyDtoH_v2 ").map_err(|e| e.to_string())?;
+                copy(dest.ptr, source, len)
             };
             if st != 0 {
                 return Err(format!("cuMemcpyDtoH failed ({st})"));

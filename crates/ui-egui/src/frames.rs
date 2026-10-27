@@ -431,6 +431,17 @@ pub const PREROLL_FRAMES: i64 = 6;
 pub const SCRUB_KEEP_S: f64 = 2.0;
 pub const PREROLL_TIMEOUT_S: f64 = 0.5;
 
+/// How far behind the playhead (seconds) a frame asked for during forward playback is still worth
+/// finishing and showing. A source that delivers each frame a little late (a decoder that cannot quite
+/// keep up) used to have every frame cancelled for being behind the playhead, so nothing was ever shown
+/// and the picture froze while the audio went on; a picture a fraction of a second old shows the motion.
+pub const PLAY_LAG_S: f64 = 0.5;
+
+/// [`PLAY_LAG_S`] in frames of `fps`.
+pub fn play_lag_frames(fps: f64) -> i64 {
+    (fps.max(1.0) * PLAY_LAG_S).ceil() as i64
+}
+
 /// Which frames playback asks for, given the per-frame render cost (s), the displayed frame rate
 /// and the worker count: `(lead, stride)`. While the workers keep up, every frame from the
 /// playhead on (`(1, 1)`). When they cannot (CPU effects slower than real time), `lead` is the
@@ -654,7 +665,9 @@ impl FrameServer {
         }
         let (target, rev, cur) = (key.target, key.revision, key.frame);
         let span = (lead + ahead * stride) * step + 26;
-        self.retain_queue(|k| k.target != target || (k.revision == rev && (k.frame - cur) * dir >= 0 && (k.frame - cur).abs() < span));
+        // forward play keeps frames up to PLAY_LAG_S behind the playhead (see there); reverse play skips nothing
+        let lag = if dir > 0 && !preroll { play_lag_frames(fps) } else { 0 };
+        self.retain_queue(|k| k.target != target || (k.revision == rev && (k.frame - cur) * dir >= -lag && (k.frame - cur).abs() < span.max(lag + 1)));
     }
 
     /// Whether playback can start at `key`: the next [`PREROLL_FRAMES`] frames (up to `last`)
@@ -1103,7 +1116,8 @@ mod tests {
         assert!(!draft_playback(true, 1.0, true), "full resolution is never draft");
         assert!(!draft_playback(false, 0.5, true), "a paused frame is never draft");
         assert!(!draft_playback(true, 0.5, false), "off unless enabled");
-        assert!(!filmcraft_engine::autosave::Preferences::default().playback.draft_decode, "off by default");
+        // on by default: a 4K source plays at half size from the GPU or with the cheaper in-loop filters (Settings > Playback)
+        assert!(filmcraft_engine::autosave::Preferences::default().playback.draft_decode, "on by default");
     }
 
     #[test]

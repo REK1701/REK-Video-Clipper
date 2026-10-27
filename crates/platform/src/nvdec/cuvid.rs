@@ -9,7 +9,7 @@ use filmcraft_frame::VideoFrame;
 
 use super::ffi::*;
 use crate::biplanar::{Biplanar, Geometry, to_frame_as};
-use crate::nvenc::device::cuda::Device;
+use crate::nvenc::device::cuda::{Device, PinnedBuffer};
 
 const MAX_SURFACES: u32 = 64;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
@@ -129,6 +129,13 @@ struct State {
     delay: u32,
     surfaces: u32,
     mapped: Cell<Option<u64>>,
+    /// Reduced-resolution output wanted (draft playback): the decoder scales to half size on the GPU.
+    reduced: bool,
+    /// Whether the decoder in use was made for half-size output, and the size of its pictures.
+    created_reduced: bool,
+    out: (u32, u32),
+    /// Page-locked memory the pictures are copied into (kept between pictures; freed where the decoder is).
+    pinned: std::cell::RefCell<Option<PinnedBuffer>>,
     pending: Vec<CUVIDPARSERDISPINFO>,
     ready: Vec<(i64, VideoFrame)>,
     error: Option<String>,
@@ -176,11 +183,18 @@ impl State {
         let bottom = i16::try_from(self.coded.1).map_err(|_| "NVDEC height overflows")?;
         // Explicit full coded rectangles prevent the parser's display crop being applied twice.
         info.display_area = ShortRect { left: 0, top: 0, right, bottom };
-        info.target_rect = info.display_area;
+        // Draft playback shows at most half the picture's size: the GPU scales it down before the copy
+        // (a frame crosses the bus at a quarter of the size). Only for sizes that halve evenly.
+        let (x, y, w, h) = self.geometry.crop;
+        let reduced = self.reduced && [self.coded.0, self.coded.1, x, y, w, h].iter().all(|v| v % 4 == 0);
+        let out = if reduced { (self.coded.0 / 2, self.coded.1 / 2) } else { self.coded };
+        let target_right = i16::try_from(out.0).map_err(|_| "NVDEC width overflows")?;
+        let target_bottom = i16::try_from(out.1).map_err(|_| "NVDEC height overflows")?;
+        info.target_rect = ShortRect { left: 0, top: 0, right: target_right, bottom: target_bottom };
         info.OutputFormat = output_format(self.geometry.bits, self.chroma);
         info.DeinterlaceMode = cudaVideoDeinterlaceMode_Weave;
-        info.ulTargetWidth = info.ulWidth;
-        info.ulTargetHeight = info.ulHeight;
+        info.ulTargetWidth = c_ulong::from(out.0);
+        info.ulTargetHeight = c_ulong::from(out.1);
         info.ulNumOutputSurfaces = 1;
         // SAFETY: the context is current throughout the parser call; info and the out-pointer
         // are live. The decoder is owned by Session until explicitly destroyed.
@@ -189,6 +203,8 @@ impl State {
             return Err("NVDEC returned a null decoder".into());
         }
         self.surfaces = surfaces;
+        self.created_reduced = reduced;
+        self.out = out;
         i32::try_from(surfaces).map_err(|_| "NVDEC surface count overflows".into())
     }
     fn display(&mut self, info: &CUVIDPARSERDISPINFO) -> Result<i32, String> {
@@ -236,9 +252,9 @@ impl State {
         if address == 0 {
             return Err("NVDEC returned a null mapped address".into());
         }
-        let (luma_size, total) = mapped_layout(self.coded, self.geometry.bits, pitch, self.chroma)?;
-        let picture_bytes = (self.coded.0 as usize)
-            .checked_mul(self.coded.1 as usize)
+        let (luma_size, total) = mapped_layout(self.out, self.geometry.bits, pitch, self.chroma)?;
+        let picture_bytes = (self.out.0 as usize)
+            .checked_mul(self.out.1 as usize)
             .and_then(|n| {
                 n.checked_mul(match (self.geometry.bits == 10, self.chroma == 2) {
                     (false, _) => 2,
@@ -253,16 +269,25 @@ impl State {
             return Err("NVDEC output queue exceeds its memory limit".into());
         }
         address.checked_add(u64::try_from(total).map_err(|_| "NVDEC mapped size overflows")?).ok_or("NVDEC mapped address overflows")?;
-        let mut host = Vec::new();
-        host.try_reserve_exact(total).map_err(|e| format!("NVDEC readback allocation failed: {e}"))?;
-        host.resize(total, 0);
         // SAFETY: Session's separately boxed device outlives State and every synchronous callback;
         // it is immutable, and the CUDA context is current. No mutable Device references exist.
         let device = unsafe { self.device.as_ref() }.ok_or("NVDEC CUDA device is missing")?;
-        device.copy_to_host(address, &mut host)?;
-        let luma = host.get(..luma_size).ok_or("NVDEC luma range is invalid")?;
-        let chroma = host.get(luma_size..).ok_or("NVDEC chroma range is invalid")?;
-        to_frame_as(&Biplanar { luma, chroma, stride: pitch as usize, rows: self.coded.1 as usize }, &self.geometry, frame_chroma(self.chroma))
+        let mut slot = self.pinned.borrow_mut();
+        if slot.as_ref().is_none_or(|b| b.len() < total) {
+            // (page-locked memory: the copy runs at the bus's speed instead of staging through the driver)
+            *slot = None;
+            *slot = Some(device.alloc_pinned(total)?);
+        }
+        let buffer = slot.as_mut().ok_or("NVDEC host buffer is missing")?;
+        device.copy_to_pinned(address, buffer, total)?;
+        let all = buffer.as_slice().get(..total).ok_or("NVDEC host range is invalid")?;
+        let (luma, chroma) = all.split_at_checked(luma_size).ok_or("NVDEC luma range is invalid")?;
+        let mut geometry = self.geometry;
+        if self.created_reduced {
+            let (x, y, w, h) = geometry.crop;
+            geometry.crop = (x / 2, y / 2, w / 2, h / 2);
+        }
+        to_frame_as(&Biplanar { luma, chroma, stride: pitch as usize, rows: self.out.1 as usize }, &geometry, frame_chroma(self.chroma))
     }
 }
 fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32, chroma: u32) -> Result<(usize, usize), String> {
@@ -410,6 +435,10 @@ impl Session {
             delay,
             surfaces: 0,
             mapped: Cell::new(None),
+            reduced: false,
+            created_reduced: false,
+            out: coded,
+            pinned: std::cell::RefCell::new(None),
             pending: Vec::new(),
             ready: Vec::new(),
             error: None,
@@ -507,6 +536,8 @@ impl Session {
         // run, and they invoke no parser callbacks.
         let state = unsafe { self.state.as_mut() };
         let mut error = None;
+        // the page-locked buffer goes with the context current
+        drop(state.pinned.borrow_mut().take());
         if let Some(address) = state.mapped.get() {
             // SAFETY: retry an outstanding map before releasing its decoder; context is current.
             match status(unsafe { (state.api.unmap)(state.decoder, address) }, "cuvidUnmapVideoFrame64") {
@@ -555,6 +586,25 @@ impl Session {
         }
         result
     }
+    /// Ask for half-size pictures (`on`) or full-size ones. A change drops the decoder, which was made for
+    /// the other size: call it where the stream restarts at a sync sample. True when it changed.
+    pub fn set_reduced(&mut self, on: bool) -> bool {
+        if self.state().reduced == on {
+            return false;
+        }
+        let state = self.state();
+        state.reduced = on;
+        state.ready.clear();
+        state.pending.clear();
+        state.error = None;
+        let result = self.destroy(false).and_then(|()| self.create_parser());
+        if let Err(error) = &result {
+            log::warn!("NVDEC could not change the picture size: {error}");
+            self.state().error = Some(error.clone());
+        }
+        true
+    }
+
     pub fn reset(&mut self) {
         if let Err(e) = self.restart() {
             log::warn!("NVDEC reset failed: {e}");
@@ -687,6 +737,10 @@ mod tests {
             delay: 2,
             surfaces: 0,
             mapped: Cell::new(None),
+            reduced: false,
+            created_reduced: false,
+            out: (640, 368),
+            pinned: std::cell::RefCell::new(None),
             pending: Vec::new(),
             ready: Vec::new(),
             error: None,

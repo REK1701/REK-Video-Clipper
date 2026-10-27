@@ -113,6 +113,19 @@ impl VideoDecoder for NvDecoder {
         self.name
     }
 
+    /// Reduced-resolution playback (draft mode): the GPU shrinks the pictures to half size before they
+    /// cross the bus to memory, which is most of what a 4K picture costs to fetch.
+    fn set_draft(&mut self, on: bool) {
+        if self.session.set_reduced(on) {
+            // a new parser: the next sample brings the parameter sets again
+            self.primed = false;
+        }
+    }
+
+    fn draft_restarts(&self) -> bool {
+        true
+    }
+
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
         self.info.is_random_access(sample)
     }

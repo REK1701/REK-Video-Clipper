@@ -111,7 +111,7 @@ impl Default for PlaybackPrefs {
             pause_encoder_queue: true,
             enable_transmit: false,
             disable_video_in_background: true,
-            draft_decode: false,
+            draft_decode: true,
             hardware_decoding: "auto".into(),
         }
     }
