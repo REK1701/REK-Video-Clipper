@@ -66,7 +66,9 @@ impl Default for ExportUi {
         let preset = filmcraft_engine::export::presets::find_builtin(DEFAULT_PRESET).map(|p| p.settings).unwrap_or_default();
         ExportUi {
             preset: DEFAULT_PRESET.into(),
-            settings: preset,
+            // composite on the GPU by default (it falls back to the CPU where it cannot render a frame):
+            // a preset does not carry this machine choice
+            settings: ExportSettings { gpu_rendering: GpuRendering::Auto, ..preset },
             file_name: String::new(),
             location: String::new(),
             range: "entire".into(),
@@ -117,7 +119,9 @@ fn settings_json(s: &ExportSettings) -> Value {
 pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     match app.session.export_presets.find(name) {
         Some(p) => {
-            app.ui.export.settings = p.settings;
+            // the GPU rendering choice belongs to the machine, not to the preset
+            let gpu_rendering = app.ui.export.settings.gpu_rendering;
+            app.ui.export.settings = ExportSettings { gpu_rendering, ..p.settings };
             app.ui.export.preset = p.name;
             true
         }
@@ -587,6 +591,7 @@ fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         frame_rate: keep.frame_rate,
                         effects: keep.effects,
                         metadata: keep.metadata,
+                        gpu_rendering: keep.gpu_rendering,
                         ..Default::default()
                     };
                 }
