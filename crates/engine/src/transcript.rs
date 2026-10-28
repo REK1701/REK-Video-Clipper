@@ -129,8 +129,10 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     out
 }
 
-/// Mono 16 kHz audio of a media item (None: no audio).
-fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
+/// The audio of a media item, still to be read: its source and its length in 16 kHz samples (None: no audio).
+type AudioSource = (filmcraft_media::SharedSource, usize);
+
+fn item_audio_source(s: &Session, item: ItemId) -> Option<AudioSource> {
     let dur = match &s.project.item(item)?.kind {
         ItemKind::Media(m) => m.duration(),
         _ => return None,
@@ -139,9 +141,13 @@ fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
     if !src.info().has_audio() {
         return None;
     }
-    let sr = filmcraft_speech::SAMPLE_RATE;
-    let len = dur.to_units_floor(sr as i64).max(0) as usize;
-    let buf = src.audio(0, len, sr).ok()?;
+    let len = dur.to_units_floor(filmcraft_speech::SAMPLE_RATE as i64).max(0) as usize;
+    Some((src, len))
+}
+
+/// Mono 16 kHz audio of an item (a long film takes seconds to read, so a job does this off the interface thread).
+fn read_audio((src, len): &AudioSource) -> Option<Vec<f32>> {
+    let buf = src.audio(0, *len, filmcraft_speech::SAMPLE_RATE).ok()?;
     Some(filmcraft_speech::downmix(&buf.channels))
 }
 
@@ -184,11 +190,10 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
     };
-    // the audio is read here, where the media is; the recognising is the long part
-    let mut work: Vec<(ItemId, String, Vec<f32>)> = Vec::new();
+    let mut work: Vec<(ItemId, String, AudioSource)> = Vec::new();
     let mut skipped = Vec::new();
     for item in items {
-        let Some(audio) = item_audio(s, item) else {
+        let Some(audio) = item_audio_source(s, item) else {
             skipped.push(item.0);
             continue;
         };
@@ -204,7 +209,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         return start_job(s, t, opts, work, skipped);
     }
     let mut done: Vec<(ItemId, Transcript)> = Vec::new();
-    for (item, _, audio) in work {
+    for (item, name, audio) in work {
+        let audio = read_audio(&audio).ok_or_else(|| EngineError::Other(format!("{name}: the audio can not be read")))?;
         let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
         tr.normalize();
         done.push((item, tr));
@@ -233,7 +239,7 @@ pub struct PendingTranscripts {
 
 /// Transcribe `work` (item, name, audio) in a background job that `jobs.list` and the status bar show, and that
 /// the cancel button stops. The transcripts go into the project, as one undo step, when it is done.
-fn start_job(s: &mut Session, t: Arc<dyn Transcriber>, opts: Options, work: Vec<(ItemId, String, Vec<f32>)>, skipped: Vec<u64>) -> Result<Value> {
+fn start_job(s: &mut Session, t: Arc<dyn Transcriber>, opts: Options, work: Vec<(ItemId, String, AudioSource)>, skipped: Vec<u64>) -> Result<Value> {
     use std::sync::atomic::Ordering;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let n = work.len();
@@ -249,6 +255,15 @@ fn start_job(s: &mut Session, t: Arc<dyn Transcriber>, opts: Options, work: Vec<
         let mut err: Option<String> = None;
         for (k, (item, name, audio)) in work.into_iter().enumerate() {
             let base = k as u64 * UNITS;
+            *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("{name}: reading the audio");
+            if prog.cancel.load(Ordering::Relaxed) {
+                err = Some("stopped".into());
+                break;
+            }
+            let Some(audio) = read_audio(&audio) else {
+                err = Some(format!("{name}: the audio can not be read"));
+                break;
+            };
             let r = t.transcribe(&audio, &opts, &mut |f, status| {
                 prog.done.store(base + (f.clamp(0.0, 1.0) * UNITS as f32) as u64, Ordering::Relaxed);
                 *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("{name}: {status}");
