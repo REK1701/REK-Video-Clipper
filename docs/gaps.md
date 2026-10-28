@@ -282,6 +282,19 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   low delay 1.28×, 2160p 1.14× at 16 threads). VP9 software decode loop-filters a frame as a
   wavefront over superblock rows on the decoder's pool instead of on one thread, bit-identical,
   1.2–1.5× faster with 16 threads (#980).
+- **Done (2026-10-27, found editing Scene 8 at 3840x2160 29.97 with one Lumetri exposure adjustment layer per
+  shot, a Lumetri film-look adjustment layer and a letterbox PNG over the picture):** adjustment layers that blend
+  Normal, have no masks, are not moved or scaled and use only GPU effects run on the GPU as a `PlanStep::Adjust`
+  (the canvas so far goes through the effect stage and is mixed back by the layer's opacity; GPU and CPU agree
+  within the compositor's tolerance, and the stills measured 44–48 dB PSNR against the CPU render). Lumetri's
+  Sharpen now runs on the GPU too (an unsharp mask after the grade). Before, such a frame was graded entirely on the
+  CPU: 160–190 ms per frame at half resolution and 92–94 % of frames dropped in playback; now 0–6 % dropped at 1/4,
+  1/2 and full resolution, render 2–5 ms. The frame workers went from at most 6 to half the logical processors (at
+  most 12). Export with GPU rendering on: a 12 s stretch of the 4K edit took 170 s (2.1 fps) and now takes 45 s
+  (8 fps) on a machine with other load. Still on the CPU: adjustment layers with other blend modes, masks, Motion,
+  or Lumetri curves, wheels, HSL, LUTs, Tint Balance; transitions next to an adjustment layer; adjustment layers in
+  nested sequences. The two large-radius Gaussian blur parity tests in `filmcraft-gpu` fail on this machine (RTX
+  5060) with and without these changes.
 - **Estimate:** 30–60 h. Doc: [performance.md](performance.md).
 
 ## G17. Audio device and playback reliability
@@ -328,6 +341,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Missing:** the `whisper` feature is off by default and in releases, so Transcribe Sequence,
   text-based editing and auto captions need a source build.
 - **Estimate:** 5–10 h (model download UX, licence check).
+- **Note (2026-10-27):** a build with `--features whisper` downloads the Whisper base model (292 MB) into
+  `%APPDATA%REK Video Clippermodelswhisper-base`. The REK Video Clipper release build does not include the
+  feature, so Transcribe and Clip Transcript cannot transcribe the footage.
 
 ## G20. The web app shell
 
@@ -343,3 +359,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-12 | minor | G10: MP1 (`A_MPEG/L1`) in Matroska imports (#1402) |
 | 2026-10-12 | minor | G10: OpenEXR PXR24 import |
 | 2026-10-24 | minor | G8: dragging the cut on a transition's timeline in Effect Controls moves the cut, and the transition moves with it (#577) |
+| 2026-10-27 | minor | G16: frames with an adjustment layer render on the CPU (measured on a 4K scene edit); G19: transcription needs a `whisper` build |
