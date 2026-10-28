@@ -245,7 +245,7 @@ const STATUS_JOB_W: f32 = 460.0;
 /// What the status bar says a background job is doing: renders by their own label, media jobs
 /// (proxies, scene detection, project manager) by theirs, anything else is an export.
 fn status_verb(label: &str) -> String {
-    const OWN: [&str; 5] = ["Rendering", "Create Proxies", "Scrub proxy", "Scene Edit Detection", "Project Manager"];
+    const OWN: [&str; 6] = ["Rendering", "Create Proxies", "Scrub proxy", "Scene Edit Detection", "Project Manager", "Transcribing"];
     if OWN.iter().any(|p| label.starts_with(p)) { crate::i18n::t(label).to_string() } else { tl!("Exporting").to_string() }
 }
 
@@ -259,6 +259,7 @@ mod status_bar_tests {
         assert_eq!(status_verb("Create Proxies (3 clips)"), "Create Proxies (3 clips)");
         assert_eq!(status_verb("Scene Edit Detection (1 clip)"), "Scene Edit Detection (1 clip)");
         assert_eq!(status_verb("Rendering 2 preview segments"), "Rendering 2 preview segments");
+        assert_eq!(status_verb("Transcribing (2 clips)"), "Transcribing (2 clips)");
         assert_eq!(status_verb("Main Edit.mp4"), "Exporting");
     }
 

@@ -196,6 +196,15 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
     if id == "edit.selectAll" && (crate::panels::graphics::select_all_edited_text(app) || crate::panels::effect_controls::select_all_keyframes(app)) {
         return Ok(Value::Null);
     }
+    // Transcribing takes a while: the window stays alive, shows progress and has a cancel button
+    if id == "transcript.generate" && params.get("background").is_none() {
+        if params.is_null() {
+            params = json!({});
+        }
+        if let Some(object) = params.as_object_mut() {
+            object.insert("background".into(), json!(true));
+        }
+    }
     if filmcraft_engine::source_monitor::source_command(id) && targets_source(app, &params) && params.get("target").is_none() {
         let object = params.as_object_mut().ok_or("command parameters must be an object")?;
         object.insert("target".into(), json!("source"));

@@ -9,7 +9,7 @@
 //! engine feature `whisper`; without it `transcript.generate` fails with a clear error, and agents
 //! can still bring their own transcript with `transcript.set`).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -100,10 +100,16 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
-/// active sequence's enabled audio clips. Subclips resolve to their media; duplicates are removed.
+/// Items to transcribe: `items` / `item`, else the media of the clips selected on the Timeline, else the Project
+/// panel selection, else the media of the active sequence's enabled audio clips. Subclips resolve to their media;
+/// duplicates are removed.
 fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let mut raw = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).unwrap_or_default();
+    if raw.is_empty()
+        && let Some(q) = s.active_sequence()
+    {
+        raw = s.state.selection.iter().filter_map(|c| q.find_item(*c).map(|(_, it)| it.item)).collect();
+    }
     if raw.is_empty() {
         raw = s.state.project_selection.clone();
     }
@@ -178,19 +184,30 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
     };
-    let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+    // the audio is read here, where the media is; the recognising is the long part
+    let mut work: Vec<(ItemId, String, Vec<f32>)> = Vec::new();
     let mut skipped = Vec::new();
     for item in items {
         let Some(audio) = item_audio(s, item) else {
             skipped.push(item.0);
             continue;
         };
+        let name = s.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
+        work.push((item, name, audio));
+    }
+    if work.is_empty() {
+        return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
+    }
+    // The app asks for a background job (`background`), so the window stays alive and shows progress; scripts and
+    // agents get the result in the reply.
+    if bool_p(p, "background").unwrap_or(false) && !cfg!(target_arch = "wasm32") {
+        return start_job(s, t, opts, work, skipped);
+    }
+    let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+    for (item, _, audio) in work {
         let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
         tr.normalize();
         done.push((item, tr));
-    }
-    if done.is_empty() {
-        return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
     }
     let report: Vec<Value> = done
         .iter()
@@ -203,6 +220,113 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"items": report, "skipped": skipped}))
+}
+
+/// Progress units of one clip in a transcription job.
+const UNITS: u64 = 1000;
+
+/// Transcripts a background job is making; [`poll`] puts them into the project once the job is done.
+pub struct PendingTranscripts {
+    pub job: u64,
+    results: Arc<Mutex<Option<Vec<(ItemId, Transcript)>>>>,
+}
+
+/// Transcribe `work` (item, name, audio) in a background job that `jobs.list` and the status bar show, and that
+/// the cancel button stops. The transcripts go into the project, as one undo step, when it is done.
+fn start_job(s: &mut Session, t: Arc<dyn Transcriber>, opts: Options, work: Vec<(ItemId, String, Vec<f32>)>, skipped: Vec<u64>) -> Result<Value> {
+    use std::sync::atomic::Ordering;
+    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let n = work.len();
+    let label = format!("Transcribing ({n} clip{})", if n == 1 { "" } else { "s" });
+    let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
+    job.progress.total.store(n as u64 * UNITS, Ordering::Relaxed);
+    let results: Arc<Mutex<Option<Vec<(ItemId, Transcript)>>>> = Arc::default();
+    let (prog, res, out) = (job.progress.clone(), job.result.clone(), results.clone());
+    let items: Vec<u64> = work.iter().map(|w| w.0.0).collect();
+    let run = move || {
+        let t0 = web_time::Instant::now();
+        let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+        let mut err: Option<String> = None;
+        for (k, (item, name, audio)) in work.into_iter().enumerate() {
+            let base = k as u64 * UNITS;
+            let r = t.transcribe(&audio, &opts, &mut |f, status| {
+                prog.done.store(base + (f.clamp(0.0, 1.0) * UNITS as f32) as u64, Ordering::Relaxed);
+                *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("{name}: {status}");
+                !prog.cancel.load(Ordering::Relaxed)
+            });
+            match r {
+                Ok(mut tr) => {
+                    tr.normalize();
+                    done.push((item, tr));
+                    prog.done.store(base + UNITS, Ordering::Relaxed);
+                }
+                Err(SpeechError::Cancelled) => {
+                    err = Some("stopped".into());
+                    break;
+                }
+                Err(e) => {
+                    err = Some(format!("{name}: {e}"));
+                    break;
+                }
+            }
+        }
+        let secs = t0.elapsed().as_secs_f64();
+        let words: usize = done.iter().map(|(_, t)| t.words.len()).sum();
+        *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = match &err {
+            Some(e) if e == "stopped" => "Stopped: nothing was changed".into(),
+            Some(e) => e.clone(),
+            None => format!("{words} words in {secs:.1} s"),
+        };
+        // a clip that failed leaves the ones before it; a stop leaves nothing
+        if err.as_deref() != Some("stopped") && !done.is_empty() {
+            *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
+        }
+        let r = match err {
+            Some(e) => Err(e),
+            None => {
+                Ok(filmcraft_export::Report { path: String::new(), frames: words as u64, seconds: secs, bytes: 0, render_fps: 0.0, extra_files: Vec::new() })
+            }
+        };
+        *res.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+        prog.finished.store(true, Ordering::Relaxed);
+    };
+    let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
+    s.jobs.push(job);
+    s.transcript_jobs.push(PendingTranscripts { job: id, results });
+    std::thread::Builder::new().name("filmcraft-transcribe".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+    Ok(json!({"job": id, "items": items, "skipped": skipped, "background": true}))
+}
+
+/// Put the transcripts of finished jobs into the project (one undo step each). Called once per UI frame from
+/// [`Session::poll_persistence`].
+pub fn poll(s: &mut Session) {
+    use std::sync::atomic::Ordering;
+    let mut i = 0;
+    while i < s.transcript_jobs.len() {
+        let job = s.jobs.iter().find(|j| j.id == s.transcript_jobs[i].job);
+        if !job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed)) {
+            i += 1;
+            continue;
+        }
+        let cancelled = job.is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
+        let failed = job.and_then(|j| j.result.lock().unwrap_or_else(PoisonError::into_inner).clone()).and_then(|r| r.err());
+        let pj = s.transcript_jobs.remove(i);
+        if let Some(e) = failed.filter(|_| !cancelled) {
+            s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+        }
+        let Some(done) = pj.results.lock().unwrap_or_else(PoisonError::into_inner).take().filter(|d| !d.is_empty() && !cancelled) else { continue };
+        let words: usize = done.iter().map(|(_, t)| t.words.len()).sum();
+        let r = s.edit("Transcribe", move |pr, _| {
+            for (i, t) in done {
+                pr.transcripts.insert(i, Arc::new(t));
+            }
+            Ok(())
+        });
+        match r {
+            Ok(()) => s.toast(format!("Transcribed {words} words")),
+            Err(e) => s.error_toast("transcript.generate", format!("Transcribe: {e}")),
+        }
+    }
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {

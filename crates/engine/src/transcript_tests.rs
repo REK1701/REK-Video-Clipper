@@ -179,3 +179,75 @@ fn generate_without_a_transcriber() {
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
 }
+
+/// Wait for the transcription jobs of `s` to be applied (the app does this once per frame).
+fn apply_jobs(s: &mut Session) {
+    for _ in 0..400 {
+        s.poll_persistence();
+        if s.transcript_jobs.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("the transcription job did not finish");
+}
+
+#[test]
+fn a_background_transcription_is_a_job_that_ends_in_one_undo_step() {
+    let (mut s, item, _) = session();
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "background": true})).unwrap();
+    assert_eq!(r["background"], true, "{r}");
+    let job = r["job"].as_u64().unwrap();
+    assert!(s.jobs.iter().any(|j| j.id == job && j.label.starts_with("Transcribing")), "the job is listed");
+    apply_jobs(&mut s);
+    assert_eq!(s.project.transcripts[&item].words.len(), 6);
+    assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.transcripts.is_empty(), "one undo step takes it out");
+}
+
+/// A recogniser that keeps going until it is told to stop.
+struct Endless;
+
+impl filmcraft_speech::Transcriber for Endless {
+    fn id(&self) -> String {
+        "endless".into()
+    }
+    fn transcribe(
+        &self,
+        _: &[f32],
+        _: &filmcraft_speech::Options,
+        progress: filmcraft_speech::ProgressFn,
+    ) -> Result<Transcript, filmcraft_speech::SpeechError> {
+        loop {
+            if !progress(0.1, "Transcribing") {
+                return Err(filmcraft_speech::SpeechError::Cancelled);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn stopping_a_background_transcription_changes_nothing() {
+    let (mut s, item, _) = session();
+    s.transcriber = Some(Arc::new(Endless));
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "background": true})).unwrap();
+    let job = r["job"].as_u64().unwrap();
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    apply_jobs(&mut s);
+    assert!(s.project.transcripts.is_empty());
+    assert!(!s.history.can_undo(), "a stopped job leaves no undo step");
+}
+
+#[test]
+fn the_clip_selected_on_the_timeline_is_the_one_transcribed() {
+    let (mut s, item, _) = session();
+    let q = s.active_sequence().unwrap();
+    let all: std::collections::BTreeSet<_> = q.audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.item)).collect();
+    assert!(all.len() > 1, "the demo has more than one audio clip, or this proves nothing: {all:?}");
+    s.state.selection = vec![q.audio_tracks[0].items[0].id];
+    let r = s.execute("transcript.generate", json!({})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "only the selected clip's media: {r} of {all:?}");
+    assert_eq!(r["items"][0]["item"], item.0);
+}
