@@ -251,3 +251,18 @@ fn the_clip_selected_on_the_timeline_is_the_one_transcribed() {
     assert_eq!(r["items"].as_array().unwrap().len(), 1, "only the selected clip's media: {r} of {all:?}");
     assert_eq!(r["items"][0]["item"], item.0);
 }
+
+#[test]
+fn the_model_chosen_in_settings_gives_way_to_one_that_is_here() {
+    use super::transcript::pick_model;
+    let here = |ids: &'static [&'static str]| move |m: &str| ids.contains(&m);
+    // the Settings choice, when it is here
+    assert_eq!(pick_model(None, "whisper-base", here(&["whisper-base", "whisper-small"])), "whisper-base");
+    // not here: the default (the one the installer ships), then the others
+    assert_eq!(pick_model(None, "whisper-base", here(&["whisper-small"])), "whisper-small");
+    assert_eq!(pick_model(None, "whisper-small", here(&["whisper-tiny"])), "whisper-tiny");
+    // nothing here: the Settings choice stays, and the error names it
+    assert_eq!(pick_model(None, "whisper-base", here(&[])), "whisper-base");
+    // a model asked for by name is used as asked, here or not
+    assert_eq!(pick_model(Some("whisper-tiny"), "whisper-small", here(&["whisper-small"])), "whisper-tiny");
+}

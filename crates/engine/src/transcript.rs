@@ -160,8 +160,12 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
     if let Some(t) = &s.transcriber {
         return Ok(t.clone());
     }
-    // Settings ▸ Media Analysis & Transcription ▸ Speech model
-    let model = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model);
+    // Settings ▸ Media Analysis & Transcription ▸ Speech model; a model asked for by name is used as asked, the one
+    // chosen in Settings gives way to one that is here when it is not
+    let chosen = pick_model(str_p(p, "model"), &s.prefs.media_analysis.whisper_model, |id| {
+        filmcraft_speech::models::find(id).is_some_and(|m| models_dir_for(m).is_some_and(|d| filmcraft_speech::models::installed(&d, m)))
+    });
+    let model = chosen.as_str();
     if filmcraft_speech::models::find(model).is_none() {
         return Err(speech_err(SpeechError::UnknownModel(model.into())));
     }
@@ -171,6 +175,19 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
     let info = filmcraft_speech::models::find(model).ok_or_else(|| speech_err(SpeechError::UnknownModel(model.into())))?;
     let dir = models_dir_for(info).ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
     filmcraft_speech::load(&dir, model).map_err(speech_err)
+}
+
+/// The model to transcribe with: `asked` when the caller named one; else the Settings choice, or when that one is not
+/// on this computer the best one that is (the default first), or the Settings choice again for the error to name.
+pub(crate) fn pick_model(asked: Option<&str>, setting: &str, installed: impl Fn(&str) -> bool) -> String {
+    if let Some(m) = asked {
+        return m.to_string();
+    }
+    [setting, filmcraft_speech::models::DEFAULT_MODEL, "whisper-small", "whisper-base", "whisper-tiny"]
+        .into_iter()
+        .find(|m| installed(m))
+        .unwrap_or(setting)
+        .to_string()
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
