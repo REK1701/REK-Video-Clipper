@@ -37,7 +37,7 @@ pub fn list_models(dir: &Path) -> Vec<ModelFile> {
             size_mb: e.metadata().map(|m| m.len() / (1024 * 1024)).unwrap_or(0),
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -145,11 +145,11 @@ impl LlmServer {
                 if healthy(port) {
                     return Ok(srv);
                 }
-                if let Some(ch) = srv.child.as_mut() {
-                    if let Ok(Some(st)) = ch.try_wait() {
-                        last_err = format!("the AI engine exited early ({st})");
-                        break;
-                    }
+                if let Some(ch) = srv.child.as_mut()
+                    && let Ok(Some(st)) = ch.try_wait()
+                {
+                    last_err = format!("the AI engine exited early ({st})");
+                    break;
                 }
                 if t0.elapsed() > Duration::from_secs(300) {
                     last_err = "the AI engine took too long to load the model".into();

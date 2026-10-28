@@ -289,10 +289,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         } else {
             st.drag_anchor = None;
         }
-    } else if down && let Some(anchor) = st.drag_anchor {
-        if let Some(w) = pos.and_then(over) {
-            st.sel = Some((anchor.min(w), anchor.max(w)));
-        }
+    } else if down
+        && let Some(anchor) = st.drag_anchor
+        && let Some(w) = pos.and_then(over)
+    {
+        st.sel = Some((anchor.min(w), anchor.max(w)));
     }
     if released {
         st.drag_anchor = None;

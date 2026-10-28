@@ -135,10 +135,10 @@ pub fn clean_words(words: &mut Vec<Word>) {
         if words[i].e < words[i].s + 0.04 {
             words[i].e = words[i].s + 0.04;
         }
-        if let Some(ns) = next_s {
-            if words[i].e > ns {
-                words[i].e = ns.max(words[i].s);
-            }
+        if let Some(ns) = next_s
+            && words[i].e > ns
+        {
+            words[i].e = ns.max(words[i].s);
         }
     }
 }
@@ -259,7 +259,7 @@ fn parse_cues(text: &str) -> Vec<Cue> {
         let Some(ti) = lines.iter().position(|l| l.contains("-->")) else { continue };
         let mut it = lines[ti].split("-->");
         let a = it.next().and_then(|x| parse_ts(x.trim()));
-        let b = it.next().and_then(|x| parse_ts(x.trim().split_whitespace().next().unwrap_or("")));
+        let b = it.next().and_then(|x| parse_ts(x.split_whitespace().next().unwrap_or("")));
         let (Some(s), Some(e)) = (a, b) else { continue };
         let body: Vec<String> = lines[ti + 1..].iter().map(|l| l.to_string()).collect();
         cues.push(Cue { s, e, lines: body });

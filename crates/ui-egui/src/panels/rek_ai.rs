@@ -470,7 +470,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             }
         }
         Some(Act::Add(item, m)) => {
-            if open_in_source(app, item) {
+            let opened = open_in_source(app, item);
+            if opened {
                 match app.session.execute("rek.transcript.send", json!({"item": item.0, "from": m.first_word, "to": m.last_word, "mode": "append"})) {
                     Ok(_) => {
                         app.rek.transcript.highlight(m.first_word, m.last_word);

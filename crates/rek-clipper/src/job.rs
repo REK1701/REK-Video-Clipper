@@ -171,10 +171,7 @@ fn embed_subtitles(ffmpeg: &Path, file: &Path, srt: &Path, lang: &str) -> Result
     let tmp = file.with_extension("embedding.mp4");
     let mut c = std::process::Command::new(ffmpeg);
     c.args(["-y", "-v", "error", "-i"]).arg(file).arg("-i").arg(srt);
-    c.args(["-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text"])
-        .arg(format!("-metadata:s:s:0"))
-        .arg(format!("language={}", iso639_2(lang)))
-        .arg(&tmp);
+    c.args(["-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text"]).arg("-metadata:s:s:0").arg(format!("language={}", iso639_2(lang))).arg(&tmp);
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {

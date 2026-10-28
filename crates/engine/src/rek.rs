@@ -147,7 +147,7 @@ fn transcript_send(s: &mut Session, p: &Value) -> Result<Value> {
     let b_raw = (last + Tick::from_seconds_f64(pad_after)).min(if media_dur.0 > 0 { media_dur } else { Tick::MAX });
     let mut b = rate.tick_of(rate.frame_at(b_raw));
     if b < b_raw {
-        b = b + frame;
+        b += frame;
     }
     if media_dur.0 > 0 {
         b = b.min(media_dur);

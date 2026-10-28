@@ -265,6 +265,6 @@ mod status_bar_tests {
     /// Roomy enough to read at a glance (it was 20 points with 11-point text).
     #[test]
     fn the_status_bar_is_taller_than_the_old_thin_line() {
-        assert!(STATUS_BAR_H >= 24.0 && STATUS_TEXT >= 12.5);
+        const { assert!(STATUS_BAR_H >= 24.0 && STATUS_TEXT >= 12.5) };
     }
 }

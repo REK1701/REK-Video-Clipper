@@ -43,11 +43,11 @@ pub fn open(app: &mut FilmcraftApp) {
         }
     }
     app.ui.mode = crate::state::Mode::Edit;
-    if selected_graphic(app).is_none_or(|(_, it)| !it.range().contains(app.session.playhead())) {
-        if let Err(e) = apply_template(app, Template::Centered) {
-            app.ui.status = e;
-            return;
-        }
+    if selected_graphic(app).is_none_or(|(_, it)| !it.range().contains(app.session.playhead()))
+        && let Err(e) = apply_template(app, Template::Centered)
+    {
+        app.ui.status = e;
+        return;
     }
     app.rek.titler.open = true;
 }
@@ -518,7 +518,7 @@ impl Cx<'_> {
         let cur = self.n(id) as usize;
         ui.horizontal(|ui| {
             ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new(label).color(self.t.text_dim).size(12.0)));
-            egui::ComboBox::from_id_salt(("titler-choice", id)).selected_text(opts.get(cur).copied().unwrap_or("")).show_ui(ui, |ui| {
+            craft_ui::ComboBox::from_id_salt(("titler-choice", id)).selected_text(opts.get(cur).copied().unwrap_or("")).show_ui(ui, |ui| {
                 for (i, o) in opts.iter().enumerate() {
                     if ui.selectable_label(i == cur, *o).clicked() {
                         self.set(id, json!(i), false);
@@ -634,7 +634,7 @@ fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipI
                 let styles_of = |fam: &str| families.iter().find(|(f, _)| f == fam).map(|(_, s)| s.clone()).unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new("Font").color(t.text_dim).size(12.0)));
-                    egui::ComboBox::from_id_salt("titler-font").width(150.0).selected_text(family.clone()).show_ui(ui, |ui| {
+                    craft_ui::ComboBox::from_id_salt("titler-font").width(150.0).selected_text(family.clone()).show_ui(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for (f, _) in &families {
                                 if ui.selectable_label(*f == family, f).clicked() {
@@ -648,7 +648,7 @@ fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipI
                 let cur_style = cx.s("font_style");
                 ui.horizontal(|ui| {
                     ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new("Style").color(t.text_dim).size(12.0)));
-                    egui::ComboBox::from_id_salt("titler-fontstyle").width(150.0).selected_text(cur_style.clone()).show_ui(ui, |ui| {
+                    craft_ui::ComboBox::from_id_salt("titler-fontstyle").width(150.0).selected_text(cur_style.clone()).show_ui(ui, |ui| {
                         for s in styles_of(&family) {
                             if ui.selectable_label(s == cur_style, &s).clicked() {
                                 cx.set("font_style", json!(s), false);

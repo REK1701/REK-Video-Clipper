@@ -447,10 +447,10 @@ fn recent_projects_that_are_gone_are_dropped() {
     std::fs::remove_file(&moved).unwrap();
     std::fs::remove_file(&deleted).unwrap();
     assert_eq!(s.prune_missing_recent_projects(), 2);
-    assert_eq!(s.prefs.general.recent_projects, [kept.clone()]);
+    assert_eq!(s.prefs.general.recent_projects, std::slice::from_ref(&kept));
     // one that fails to open is forgotten by name; the list is left alone for a path it does not hold
     s.forget_recent_project("/nowhere.fcproj");
-    assert_eq!(s.prefs.general.recent_projects, [kept.clone()]);
+    assert_eq!(s.prefs.general.recent_projects, std::slice::from_ref(&kept));
     s.forget_recent_project(&kept);
     assert!(s.prefs.general.recent_projects.is_empty());
     let _ = std::fs::remove_dir_all(&dir);

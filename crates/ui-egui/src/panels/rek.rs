@@ -224,7 +224,7 @@ fn new_project_window(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut app.rek.new_parent).desired_width(300.0));
                     app.auto.add("rek.new.location", r.rect, "Location");
-                    if pill(ui, &t, &tl!("Browse…"), Kind::Normal, true).clicked() {
+                    if pill(ui, &t, tl!("Browse…"), Kind::Normal, true).clicked() {
                         browse = true;
                     }
                 });
@@ -241,10 +241,10 @@ fn new_project_window(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = !app.rek.new_name.trim().is_empty() && !app.rek.new_parent.trim().is_empty();
-                if pill(ui, &t, &tl!("Create project"), Kind::Go, ok).clicked() || (ok && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                if pill(ui, &t, tl!("Create project"), Kind::Go, ok).clicked() || (ok && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                     create = true;
                 }
-                if pill(ui, &t, &tl!("Cancel"), Kind::Normal, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if pill(ui, &t, tl!("Cancel"), Kind::Normal, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
             });
@@ -408,7 +408,7 @@ pub fn youtube_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(t.text_dim, tl!("Downloads go into the project's Master Videos folder, so you need a REK project first."));
         });
-        if pill(ui, &t, &tl!("New REK project…"), Kind::Go, true).clicked() {
+        if pill(ui, &t, tl!("New REK project…"), Kind::Go, true).clicked() {
             open_new_project(app);
         }
         ui.add_space(6.0);
@@ -424,7 +424,7 @@ pub fn youtube_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let can = !busy && app.rek.analyzing.is_none() && !app.rek.url.trim().is_empty();
         let label = if app.rek.analyzing.is_some() { tl!("Reading…") } else { tl!("Look up") };
-        if pill(ui, &t, &label, Kind::Normal, can).clicked() || (enter && can) {
+        if pill(ui, &t, label, Kind::Normal, can).clicked() || (enter && can) {
             lookup = true;
         }
     });
@@ -472,7 +472,7 @@ pub fn youtube_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label(tl!("Transcript language"));
                 let shown = if app.rek.lang.is_empty() { tl!("Automatic").to_string() } else { app.rek.lang.clone() };
-                egui::ComboBox::from_id_salt("rek-lang").selected_text(shown).show_ui(ui, |ui| {
+                craft_ui::ComboBox::from_id_salt("rek-lang").selected_text(shown).show_ui(ui, |ui| {
                     ui.selectable_value(&mut app.rek.lang, String::new(), tl!("Automatic"));
                     for c in &own {
                         ui.selectable_value(&mut app.rek.lang, c.lang.clone(), format!("{} [{}]{}", c.name, c.lang, if c.auto { " - auto" } else { "" }));
@@ -482,7 +482,7 @@ pub fn youtube_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if pill(ui, &t, &tl!("Download original MP4"), Kind::Go, root.is_some() && !busy).clicked() {
+            if pill(ui, &t, tl!("Download original MP4"), Kind::Go, root.is_some() && !busy).clicked() {
                 start = true;
             }
             ui.label(RichText::new(tl!("Best quality, straight from YouTube, no conversion.")).color(t.text_dim).size(11.5));
@@ -496,7 +496,7 @@ pub fn youtube_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.label(&job.message);
         ui.add(egui::ProgressBar::new((job.percent / 100.0).clamp(0.0, 1.0) as f32).fill(t.go_fill).text(format!("{:.0}%", job.percent)));
-        if pill(ui, &t, &tl!("Cancel"), Kind::Stop, true).clicked() {
+        if pill(ui, &t, tl!("Cancel"), Kind::Stop, true).clicked() {
             job.cancel.store(true, Ordering::Relaxed);
         }
     }
