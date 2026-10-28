@@ -79,6 +79,7 @@ pub fn open(app: &mut FilmcraftApp) {
         new_sequence: false,
         video_tracks: 3,
         audio_tracks: 3,
+        track_types: Vec::new(),
         fps_num: st.frame_rate.num,
         fps_den: st.frame_rate.den,
         width: st.width,
@@ -105,6 +106,7 @@ pub fn open_new(app: &mut FilmcraftApp) {
         new_sequence: true,
         video_tracks: 3,
         audio_tracks: 3,
+        track_types: Vec::new(),
         fps_num: st.frame_rate.num,
         fps_den: st.frame_rate.den,
         width: st.width,
@@ -138,6 +140,12 @@ fn new_sequence_params(d: &SequenceSettingsDraft) -> (Map<String, Value>, Map<St
     p.insert("mix".into(), json!(d.mix));
     p.insert("video".into(), json!(d.video_tracks.min(256)));
     p.insert("audio".into(), json!(d.audio_tracks.min(256)));
+    // an audio track of its own type is sent as such; the others are the channel format's kind
+    if d.track_types.iter().take(d.audio_tracks as usize).any(|t| !t.is_empty()) {
+        let own = own_track_type(&d.mix);
+        let types: Vec<&str> = (0..d.audio_tracks.min(256) as usize).map(|i| d.track_types.get(i).map_or(own, |t| if t.is_empty() { own } else { t.as_str() })).collect();
+        p.insert("trackTypes".into(), json!(types));
+    }
     // what's left: only the settings `file.newSequence` has no parameter for
     let after = SequenceSettings { frame_rate: rate(d), width: d.width, height: d.height, sample_rate: d.sample_rate, ..Default::default() };
     let mut rest = changes(d, &after, name);
@@ -145,7 +153,17 @@ fn new_sequence_params(d: &SequenceSettingsDraft) -> (Map<String, Value>, Map<St
     (p, rest)
 }
 
-/// The Tracks tab of New Sequence: how many video and audio tracks the sequence starts with.
+/// The audio track type a channel format's tracks have when none is chosen (as `default_track_type` in the engine).
+fn own_track_type(mix: &str) -> &'static str {
+    match mix {
+        "5.1" => "5.1",
+        "Mono" => "mono",
+        _ => "standard",
+    }
+}
+
+/// The Tracks tab of New Sequence: how many video and audio tracks the sequence starts with, and the type
+/// of each audio track (Standard, Mono, 5.1, Adaptive), which starts as the channel format's own kind.
 fn tracks(ui: &mut egui::Ui, d: &mut SequenceSettingsDraft, elems: &mut Elems) {
     for (id, label, n) in [("video", "Video:", &mut d.video_tracks), ("audio", "Audio:", &mut d.audio_tracks)] {
         ui.horizontal(|ui| {
@@ -155,6 +173,32 @@ fn tracks(ui: &mut egui::Ui, d: &mut SequenceSettingsDraft, elems: &mut Elems) {
             ui.label(tl!("tracks"));
         });
     }
+    let n = d.audio_tracks.min(256) as usize;
+    d.track_types.resize(n, String::new());
+    if n == 0 {
+        return;
+    }
+    let own = own_track_type(&d.mix);
+    let kinds: [(&str, &str); 4] = [("standard", tl!("Standard")), ("mono", tl!("Mono")), ("5.1", "5.1"), ("adaptive", tl!("Adaptive"))];
+    let name_of = |id: &str| kinds.iter().find(|(k, _)| *k == id).map_or(id, |(_, l)| *l).to_string();
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(tl!("Audio track type")).strong());
+    egui::ScrollArea::vertical().id_salt("seq-settings-track-types").max_height(150.0).show(ui, |ui| {
+        for (i, chosen) in d.track_types.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} {}", tl!("Audio"), i + 1));
+                let shown = if chosen.is_empty() { format!("{} ({})", tl!("Same as Channel Format"), name_of(own)) } else { name_of(chosen) };
+                let r = craft_ui::ComboBox::from_id_salt(("seq-settings-track-type", i)).selected_text(&shown).width(210.0).show_ui(ui, |ui| {
+                    ui.selectable_value(chosen, String::new(), tl!("Same as Channel Format"));
+                    for (id, label) in kinds {
+                        let o = ui.selectable_value(chosen, id.to_string(), label);
+                        elems.push((format!("sequenceSettings.tracks.audio.{}.type.option.{id}", i + 1), o.rect, label.to_string()));
+                    }
+                });
+                elems.push((format!("sequenceSettings.tracks.audio.{}.type", i + 1), r.response.rect, shown));
+            });
+        }
+    });
 }
 
 fn rate(d: &SequenceSettingsDraft) -> FrameRate {
@@ -624,6 +668,25 @@ mod tests {
         let (p, rest) = new_sequence_params(&d);
         assert!(p.get("name").is_none());
         assert_eq!(Value::Object(rest), json!({"dropFrame":true,"maxRenderQuality":true}));
+    }
+
+    #[test]
+    fn audio_track_types_travel_with_a_new_sequence() {
+        // none chosen: the command gives the tracks the channel format's kind
+        let d = SequenceSettingsDraft { new_sequence: true, mix: "5.1".into(), audio_tracks: 2, ..Default::default() };
+        let (p, _) = new_sequence_params(&d);
+        assert_eq!(p["mix"], "5.1");
+        assert!(p.get("trackTypes").is_none());
+        // one track of its own type: every track is named, the rest by the channel format
+        let d = SequenceSettingsDraft {
+            new_sequence: true,
+            mix: "5.1".into(),
+            audio_tracks: 3,
+            track_types: vec!["mono".into(), String::new()],
+            ..Default::default()
+        };
+        let (p, _) = new_sequence_params(&d);
+        assert_eq!(p["trackTypes"], json!(["mono", "5.1", "5.1"]));
     }
 
     #[test]

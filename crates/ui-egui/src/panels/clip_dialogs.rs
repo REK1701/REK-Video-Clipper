@@ -184,22 +184,41 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             )
         }
         "clip.audioChannels" => {
-            let item = s.state.project_selection.iter().find_map(|i| s.project.item(*i).and_then(|it| it.as_media()).filter(|m| m.info.has_audio()));
-            match item {
+            // every selected project clip with sound takes the change; the dialog shows the first
+            let picked: Vec<_> =
+                s.state.project_selection.iter().filter_map(|i| s.project.item(*i).and_then(|it| it.as_media()).filter(|m| m.info.has_audio())).collect();
+            let channels_of = |m: &filmcraft_project::MediaClip| m.info.audio().map_or(2, |a| a.channels) as u16;
+            match picked.first() {
                 Some(m) => {
-                    let n = m.info.audio().map_or(2, |a| a.channels) as u16;
+                    let n = channels_of(m);
+                    let uniform = picked.iter().all(|m| channels_of(m) == n);
                     let map = m.interpret.audio_channels.clone().unwrap_or_else(|| AudioChannelMap::file_default(n));
-                    (json!({"format": format_name(map.format), "clips": map.clips}), json!({"channels": n, "items": true}))
+                    (
+                        json!({"format": format_name(map.format), "clips": map.clips}),
+                        json!({"channels": n, "items": true, "selected": picked.len(), "uniform": uniform}),
+                    )
                 }
                 None => {
                     // a clip on the timeline: it is edited as what it is now (its track's type) and can become mono / stereo / 5.1 / adaptive
                     let q = s.active_sequence();
-                    let found = q.and_then(|q| s.state.selection.iter().find_map(|c| q.audio_tracks.iter().find_map(|t| t.item(*c).map(|it| (t.channels, it.clone())))));
+                    let found = q
+                        .and_then(|q| s.state.selection.iter().find_map(|c| q.audio_tracks.iter().find_map(|t| t.item(*c).map(|it| (t.channels, it.clone())))));
                     match found {
                         Some((track_format, it)) => {
-                            let n = s.project.resolve_media(it.item).and_then(|(_, m, _)| m.info.audio_streams.get(it.audio_stream).map(|a| a.channels as u16)).unwrap_or(2).max(1);
-                            let picks = if it.source_channels.is_empty() { AudioChannelMap::for_format(track_format, n).clips.first().cloned().unwrap_or_default() } else { it.source_channels.clone() };
-                            let ids: Vec<u64> = q.map(|q| s.state.selection.iter().filter(|c| q.audio_tracks.iter().any(|t| t.item(**c).is_some())).map(|c| c.0).collect()).unwrap_or_default();
+                            let n = s
+                                .project
+                                .resolve_media(it.item)
+                                .and_then(|(_, m, _)| m.info.audio_streams.get(it.audio_stream).map(|a| a.channels as u16))
+                                .unwrap_or(2)
+                                .max(1);
+                            let picks = if it.source_channels.is_empty() {
+                                AudioChannelMap::for_format(track_format, n).clips.first().cloned().unwrap_or_default()
+                            } else {
+                                it.source_channels.clone()
+                            };
+                            let ids: Vec<u64> = q
+                                .map(|q| s.state.selection.iter().filter(|c| q.audio_tracks.iter().any(|t| t.item(**c).is_some())).map(|c| c.0).collect())
+                                .unwrap_or_default();
                             (
                                 json!({"format": format_name(track_format), "clips": [picks], "timeline": true, "clipIds": ids}),
                                 json!({"channels": n, "items": true, "timeline": true}),
@@ -449,6 +468,48 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 let n = d.info["channels"].as_u64().unwrap_or(2).max(1) as u16;
                 if d.info["items"].as_bool().unwrap_or(false) {
                     let timeline = d.info["timeline"].as_bool().unwrap_or(false);
+                    let selected = d.info["selected"].as_u64().unwrap_or(1);
+                    // several files with different channel counts: no channel grid, each file takes the
+                    // format as its own channels allow
+                    let simple = !timeline && selected > 1 && !d.info["uniform"].as_bool().unwrap_or(true);
+                    if selected > 1 && !timeline {
+                        ui.label(tlf!("Applies to all {count} selected clips.", count = selected));
+                        ui.add_space(4.0);
+                    }
+                    if simple {
+                        let mut format = format_of(p["format"].as_str().unwrap_or("stereo"));
+                        let mut use_file = p["useFile"].as_bool().unwrap_or(false);
+                        ui.label(tl!("The clips have different numbers of channels, so each takes the format with its own channels (or goes back to what its file is)."));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(tl!("Preset:"));
+                            egui::ComboBox::from_id_salt("audio-channel-preset").selected_text(if use_file { tl!("Use File") } else { tl!("Custom") }).show_ui(ui, |ui| {
+                                let r = ui.selectable_label(use_file, tl!("Use File"));
+                                push(&mut elems, format!("{pre}.preset.file"), &r, "Use File");
+                                if r.clicked() {
+                                    use_file = true;
+                                }
+                                let _ = ui.selectable_label(!use_file, tl!("Custom"));
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(tl!("Clip Channel Format:"));
+                            for (k, l) in formats() {
+                                let r = ui.radio(!use_file && format == format_of(k), l);
+                                push(&mut elems, format!("{pre}.format.{k}"), &r, l);
+                                if r.clicked() {
+                                    format = format_of(k);
+                                    use_file = false;
+                                }
+                            }
+                        });
+                        p["format"] = json!(format_name(format));
+                        p["useFile"] = json!(use_file);
+                        // a channel map made for one file would not fit the others
+                        if let Some(o) = p.as_object_mut() {
+                            o.remove("clips");
+                        }
+                    } else {
                     let src_names = source_channel_names(n);
                     let file_default = AudioChannelMap::file_default(n);
                     let mut format = format_of(p["format"].as_str().unwrap_or("stereo"));
@@ -547,6 +608,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     });
                     p["format"] = json!(format_name(format));
                     p["clips"] = json!(clips);
+                    }
                 } else {
                     ui.label(tl!("Source channels the selected audio clips play:"));
                     let mut chans: Vec<u16> = serde_json::from_value(p["channels"].clone()).unwrap_or_default();

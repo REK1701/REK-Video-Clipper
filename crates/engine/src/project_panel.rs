@@ -386,17 +386,17 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
             media
                 .and_then(|m| m.info.audio())
                 .map(|a| {
-                    format!(
-                        "{} Hz - {}",
-                        a.sample_rate,
-                        if a.channels == 1 {
-                            "Mono".to_string()
-                        } else if a.channels == 2 {
-                            "Stereo".into()
-                        } else {
-                            format!("{} ch", a.channels)
+                    // Modify ▸ Audio Channels shows here: the format the clip is edited in (and how many clips)
+                    let kind = match media.and_then(|m| m.interpret.audio_channels.as_ref()) {
+                        Some(map) => {
+                            let name = crate::mixer::channels_name(map.format);
+                            if map.clips.len() > 1 { format!("{name} × {}", map.clips.len()) } else { name.to_string() }
                         }
-                    )
+                        None if a.channels == 1 => "Mono".to_string(),
+                        None if a.channels == 2 => "Stereo".into(),
+                        None => format!("{} ch", a.channels),
+                    };
+                    format!("{} Hz - {kind}", a.sample_rate)
                 })
                 .unwrap_or_default(),
         ),

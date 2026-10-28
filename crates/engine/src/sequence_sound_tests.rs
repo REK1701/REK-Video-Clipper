@@ -64,3 +64,67 @@ fn asking_for_tracks_and_a_mix_still_wins() {
     assert_eq!(master, AudioChannels::Stereo);
     assert!(tracks.len() >= 2 && tracks[..2].iter().all(|t| *t == AudioChannels::Stereo), "{tracks:?}");
 }
+
+#[test]
+fn a_5_1_sequence_gets_5_1_tracks_without_being_told() {
+    let mut s = Session::default();
+    // the master alone decides the track type when none is given
+    s.execute("file.newSequence", json!({"mix": "5.1", "audio": 2})).unwrap();
+    let (master, tracks, _) = shape(&s);
+    assert_eq!((master, tracks), (AudioChannels::Surround51, vec![AudioChannels::Surround51; 2]));
+    // ...and so do tracks added to it later
+    s.execute("sequence.addTracks", json!({"video": 0, "audio": 1})).unwrap();
+    assert_eq!(shape(&s).1, vec![AudioChannels::Surround51; 3]);
+    // an explicit type wins
+    s.execute("sequence.addTracks", json!({"video": 0, "audio": 1, "audioType": "mono"})).unwrap();
+    assert_eq!(shape(&s).1[3], AudioChannels::Mono);
+    // a stereo master keeps stereo tracks
+    s.execute("file.newSequence", json!({"mix": "Stereo", "audio": 1})).unwrap();
+    assert_eq!(shape(&s).1, vec![AudioChannels::Stereo]);
+}
+
+#[test]
+fn each_audio_track_of_a_new_sequence_can_have_its_own_type() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"mix": "5.1", "audio": 3, "trackTypes": ["5.1", "mono", "standard"]})).unwrap();
+    assert_eq!(shape(&s).1, vec![AudioChannels::Surround51, AudioChannels::Mono, AudioChannels::Stereo]);
+    // a track past the list takes `trackType`, then the master's kind
+    s.execute("file.newSequence", json!({"mix": "5.1", "audio": 3, "trackTypes": ["mono"]})).unwrap();
+    assert_eq!(shape(&s).1, vec![AudioChannels::Mono, AudioChannels::Surround51, AudioChannels::Surround51]);
+    assert!(s.execute("file.newSequence", json!({"audio": 1, "trackTypes": ["7.1"]})).is_err());
+    assert!(s.execute("file.newSequence", json!({"audio": 1, "trackTypes": "mono"})).is_err());
+}
+
+#[test]
+fn audio_channels_changes_every_selected_project_clip() {
+    let mut s = Session::default();
+    let (mono, stereo, surround) = (import(&mut s, "m.wav", 1), import(&mut s, "s.wav", 2), import(&mut s, "x.wav", 6));
+    let format = |s: &Session, i: ItemId| s.project.item(i).and_then(|it| it.as_media()).and_then(|m| m.interpret.audio_channels.as_ref().map(|a| a.format));
+    // one format for files with different channel counts: each is mapped from its own channels
+    s.state.project_selection = vec![mono, stereo, surround];
+    s.execute("clip.audioChannels", json!({"format": "adaptive"})).unwrap();
+    for i in [mono, stereo, surround] {
+        assert_eq!(format(&s, i), Some(AudioChannels::Adaptive));
+    }
+    let n = |s: &Session, i: ItemId| s.project.item(i).and_then(|it| it.as_media()).and_then(|m| m.interpret.audio_channels.as_ref().map(|a| a.clips.clone())).unwrap();
+    assert_eq!(n(&s, surround), vec![vec![0, 1, 2, 3, 4, 5]]);
+    assert_eq!(n(&s, mono), vec![vec![0]]);
+    // back to what each file is
+    s.execute("clip.audioChannels", json!({"useFile": true})).unwrap();
+    for i in [mono, stereo, surround] {
+        assert_eq!(format(&s, i), None, "the file's own kind is no override");
+    }
+}
+
+#[test]
+fn the_audio_info_column_shows_the_format_audio_channels_gave_the_clip() {
+    let mut s = Session::default();
+    let stereo = import(&mut s, "s.wav", 2);
+    let column = |s: &Session| crate::project_panel::cell(&s.project, s.project.item(stereo).unwrap(), "Audio Info").0;
+    assert_eq!(column(&s), "48000 Hz - Stereo");
+    s.state.project_selection = vec![stereo];
+    s.execute("clip.audioChannels", json!({"format": "mono"})).unwrap();
+    assert_eq!(column(&s), "48000 Hz - Mono \u{d7} 2");
+    s.execute("clip.audioChannels", json!({"useFile": true})).unwrap();
+    assert_eq!(column(&s), "48000 Hz - Stereo");
+}

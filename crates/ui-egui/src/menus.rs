@@ -545,6 +545,13 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
                 video_after: count(|q| q.video_tracks.len()),
                 audio_after: count(|q| q.audio_tracks.len()),
                 submix_after: count(|q| q.submix_tracks.len()),
+                // new audio tracks start as the sequence's own kind (a 5.1 sequence offers 5.1)
+                audio_type: match seq.map(|q| q.settings.audio_master) {
+                    Some(filmcraft_engine::project::AudioChannels::Surround51) => "5.1",
+                    Some(filmcraft_engine::project::AudioChannels::Mono) => "mono",
+                    _ => "standard",
+                }
+                .into(),
                 ..Default::default()
             };
             app.dialog = Some(crate::Dialog::AddTracks);

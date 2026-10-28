@@ -887,6 +887,9 @@ pub struct SequenceSettingsDraft {
     pub new_sequence: bool,
     pub video_tracks: u32,
     pub audio_tracks: u32,
+    /// New Sequence, Tracks tab: the type of each audio track, in order — `standard`, `mono`, `5.1` or
+    /// `adaptive`; empty (or past the end) is the channel format's own kind.
+    pub track_types: Vec<String>,
     pub fps_num: i64,
     pub fps_den: i64,
     pub width: u32,
@@ -909,6 +912,7 @@ impl Default for SequenceSettingsDraft {
             new_sequence: false,
             video_tracks: 3,
             audio_tracks: 3,
+            track_types: Vec::new(),
             fps_num: 24_000,
             fps_den: 1001,
             width: 1920,

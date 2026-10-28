@@ -466,3 +466,65 @@ fn clip_context_menu_adds_a_marker_at_the_playhead_with_one_undo() {
         assert_eq!(serde_json::to_value(&*d.app().session.project).unwrap(), serde_json::to_value(&*after).unwrap());
     }
 }
+
+#[test]
+fn audio_channels_applies_to_every_selected_project_clip() {
+    let mut d = Driver::new();
+    let with_sound: Vec<u64> = {
+        let p = &d.app().session.project;
+        let mut v: Vec<u64> = p.items.values().filter(|i| i.as_media().is_some_and(|m| m.info.has_audio())).map(|i| i.id.0).collect();
+        v.sort();
+        v
+    };
+    assert!(with_sound.len() >= 2, "the demo project has several clips with sound");
+    let pair = [with_sound[0], with_sound[1]];
+    d.exec("project.select", json!({"items": pair}));
+    d.menu("clip.audioChannels");
+    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().info["selected"], 2);
+    d.click("audioChannels.format.adaptive");
+    d.click("audioChannels.ok");
+    for id in pair {
+        let m = d.app().session.project.item(filmcraft_engine::project::ItemId(id)).unwrap().as_media().unwrap();
+        assert!(m.interpret.audio_channels.as_ref().is_some_and(|a| a.format == filmcraft_engine::project::AudioChannels::Adaptive), "item {id}");
+    }
+}
+
+/// Right-clicking one of several selected clips and choosing Audio Channels… changes all of them, not only the
+/// clip under the pointer.
+#[test]
+fn project_context_menu_audio_channels_keeps_the_selection() {
+    let mut d = Driver::new();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(4);
+    // open the bins so the rows are drawn
+    for bin in [1, 2] {
+        if d.has(&format!("project.bin.{bin}.toggle")) {
+            d.click(&format!("project.bin.{bin}.toggle"));
+        }
+    }
+    d.frames(3);
+    // two clips with sound whose rows are on screen
+    let with_sound: Vec<u64> = {
+        let p = &d.app().session.project;
+        let mut v: Vec<u64> = p.items.values().filter(|i| i.as_media().is_some_and(|m| m.info.has_audio())).map(|i| i.id.0).collect();
+        v.sort();
+        v
+    };
+    let shown: Vec<u64> = with_sound.into_iter().filter(|i| d.has(&format!("project.item.{i}"))).collect();
+    assert!(shown.len() >= 2, "two clips with sound are listed: {shown:?}");
+    let pair = [shown[0], shown[1]];
+    d.exec("project.select", json!({"items": pair}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": format!("project.item.{}", pair[1]), "button": "right"}));
+    d.frames(3);
+    d.click("project.itemMenu.audioChannels");
+    let dialog = d.app().ui.clip_dialog.clone().expect("the dialog is open");
+    assert_eq!(dialog.info["selected"], 2, "both clips stay selected");
+    d.click("audioChannels.format.adaptive");
+    d.click("audioChannels.ok");
+    for id in pair {
+        let m = d.app().session.project.item(filmcraft_engine::project::ItemId(id)).unwrap().as_media().unwrap();
+        assert!(m.interpret.audio_channels.as_ref().is_some_and(|a| a.format == filmcraft_engine::project::AudioChannels::Adaptive), "item {id}");
+    }
+}

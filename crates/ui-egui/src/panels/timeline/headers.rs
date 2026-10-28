@@ -244,6 +244,19 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
                 actions.push(("sequence.addTracks".into(), params));
                 ui.close();
             }
+            if !video {
+                // an audio track of a chosen type: Mono, Stereo, 5.1 or Adaptive
+                ui.menu_button(tl!("Add Track As"), |ui| {
+                    for (id, word) in [("mono", tl!("Mono")), ("stereo", tl!("Stereo")), ("5.1", "5.1"), ("adaptive", tl!("Adaptive"))] {
+                        let b = ui.button(word);
+                        app.auto.add(&format!("timeline.track.{label}.menu.addTrackAs.{id}"), b.rect, word);
+                        if b.clicked() {
+                            actions.push(("sequence.addTracks".into(), json!({"video": 0, "audio": 1, "audioAfter": r.index + 1, "audioType": id})));
+                            ui.close();
+                        }
+                    }
+                });
+            }
             let add_many = ui.button(tl!("Add Tracks…"));
             app.auto.add(&format!("timeline.track.{label}.menu.addTracks"), add_many.rect, "Add Tracks…");
             if add_many.clicked() {

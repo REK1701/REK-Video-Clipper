@@ -228,7 +228,13 @@ pub fn item_interactions(
 }
 
 fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemKind, actions: &mut Actions) {
-    let sel = || json!({"items": [id.0]});
+    // the commands that take several clips act on the whole selection when this item is part of it (right-clicking one
+    // of several selected clips must not shrink the selection to it), else on this item alone
+    let group: Vec<u64> = {
+        let current = &app.session.state.project_selection;
+        if current.contains(&id) { current.iter().map(|i| i.0).collect() } else { vec![id.0] }
+    };
+    let sel = || json!({"items": group});
     if ui.button(tl!("Rename")).clicked() {
         actions.push(("projectPanel.rename".into(), json!({"item": id.0})));
         ui.close();
@@ -253,21 +259,23 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     if ui.button(tl!("Set Poster Frame")).clicked() {
         // the hover-scrubbed time when there is one
         let h = app.ui.project_panel.hover.filter(|h| h.item == id.0);
-        actions.push(("project.select".into(), sel()));
+        actions.push(("project.select".into(), json!({"items": [id.0]})));
         actions.push(("clip.setPosterFrame".into(), h.map(|h| json!({"item": id.0, "time": h.time})).unwrap_or(json!({}))));
         ui.close();
     }
     if ui.button(tl!("Fast Scrub Proxy")).on_hover_text(tl!("Make a small copy of this video for smooth scrubbing (export still uses the original)")).clicked() {
-        actions.push(("rek.proxy.make".into(), json!({"items": [id.0]})));
+        actions.push(("rek.proxy.make".into(), json!({"items": group})));
         ui.close();
     }
-    if ui.button(tl!("Audio Channels…")).clicked() {
+    let audio_channels = ui.button(tl!("Audio Channels…"));
+    app.auto.add("project.itemMenu.audioChannels", audio_channels.rect, "Audio Channels…");
+    if audio_channels.clicked() {
         actions.push(("project.select".into(), sel()));
         actions.push(("clip.audioChannels".into(), json!({})));
         ui.close();
     }
     if ui.button(tl!("Interpret Footage…")).clicked() {
-        actions.push(("clip.interpretFootage".into(), json!({"items": [id.0]})));
+        actions.push(("clip.interpretFootage".into(), json!({"items": group})));
         ui.close();
     }
     // subclips: Make Subclip (media), Edit Subclip and Convert to Master Clip (subclips)
@@ -282,7 +290,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         let b = ui.button(*label);
         app.auto.add(&format!("project.itemMenu.{key}"), b.rect, label);
         if b.clicked() {
-            actions.push(("project.select".into(), sel()));
+            actions.push(("project.select".into(), json!({"items": [id.0]})));
             let p = if *key == "convertToMaster" { json!({"item": id.0, "convertToMaster": true}) } else { json!({}) };
             actions.push((cmd.to_string(), p));
             ui.close();
@@ -293,7 +301,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         let labels = app.session.prefs.labels.clone();
         for l in filmcraft_project::Label::ALL {
             if crate::menus::label_choice(ui, &mut app.auto, &labels, l, "project.itemMenu.label").clicked() {
-                actions.push(("project.select".into(), json!({"items": [id.0]})));
+                actions.push(("project.select".into(), sel()));
                 actions.push(("edit.label".into(), json!({"label": l.name()})));
                 ui.close();
             }
@@ -305,7 +313,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     let b = ui.add_enabled(can_reveal, egui::Button::new(label));
     app.auto.add("project.itemMenu.file.reveal", b.rect, label);
     if b.clicked() {
-        actions.push(("file.reveal".into(), json!({"items": [id.0]})));
+        actions.push(("file.reveal".into(), json!({"items": group})));
         ui.close();
     }
     if matches!(kind, ItemKind::Media(m) if matches!(m.media, filmcraft_project::MediaRef::File { .. })) {
@@ -325,7 +333,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
                 (tl!("Detach Proxies"), "media.detachProxies"),
             ] {
                 if ui.button(label).clicked() {
-                    actions.push(("project.select".into(), json!({"items": [id.0]})));
+                    actions.push(("project.select".into(), sel()));
                     actions.push((cmd.into(), json!({})));
                     ui.close();
                 }
@@ -334,7 +342,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     }
     ui.separator();
     if ui.button(tl!("Clear")).clicked() {
-        actions.push(("project.delete".into(), json!({"items": [id.0]})));
+        actions.push(("project.delete".into(), json!({"items": group})));
         ui.close();
     }
 }

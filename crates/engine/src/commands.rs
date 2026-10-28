@@ -709,6 +709,17 @@ pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     st
 }
 
+/// The kind of audio track a new track of a sequence with this master is: a 5.1 master has 5.1 tracks and a
+/// mono one mono tracks; otherwise standard (stereo) ones.
+pub(crate) fn default_track_type(master: filmcraft_project::AudioChannels) -> filmcraft_project::AudioChannels {
+    use filmcraft_project::AudioChannels as A;
+    match master {
+        A::Surround51 => A::Surround51,
+        A::Mono => A::Mono,
+        A::Stereo | A::Adaptive => A::Stereo,
+    }
+}
+
 /// What a sequence made from `item` has for sound: the channel format of its master and of its audio
 /// tracks (what the source is: a 5.1 file makes a 5.1 sequence, a mono file a stereo one, which takes
 /// mono clips) and how many audio tracks it needs (one per audio clip the source edits in as: one,
@@ -1376,7 +1387,19 @@ fn build() -> Vec<CommandSpec> {
                 {
                     st.audio_master = master;
                 }
-                let track_type = track_type.or(sound.map(|(master, _)| master));
+                // Without a choice the audio tracks are the master's kind: a 5.1 sequence gets 5.1 tracks.
+                let track_type = track_type.or(sound.map(|(master, _)| master)).unwrap_or_else(|| default_track_type(st.audio_master));
+                // `trackTypes`: one type per audio track, in order (a track past the list takes `trackType`)
+                let mut track_types = Vec::new();
+                if let Some(list) = p.get("trackTypes") {
+                    let list = list.as_array().ok_or_else(|| bad("file.newSequence", "`trackTypes` is a list of track types"))?;
+                    for t in list.iter().take(256) {
+                        let name = t.as_str().ok_or_else(|| bad("file.newSequence", "`trackTypes` is a list of track types"))?;
+                        track_types.push(crate::mixer::channels_from(name).ok_or_else(|| {
+                            bad("file.newSequence", format!("unknown track type `{name}` (Standard, Mono, 5.1, Adaptive)"))
+                        })?);
+                    }
+                }
                 let nv = checked_u32_p(p, "video", "file.newSequence")?.unwrap_or(3);
                 let na = checked_u32_p(p, "audio", "file.newSequence")?.unwrap_or(sound.map_or(3, |(_, n)| n as u32));
                 if nv > 256 || na > 256 {
@@ -1390,8 +1413,10 @@ fn build() -> Vec<CommandSpec> {
                     if let Some(it) = pr.item_mut(id) {
                         it.label = seq_label;
                     }
-                    if let (Some(c), Some(q)) = (track_type, pr.sequence_mut(id)) {
-                        q.audio_tracks.iter_mut().for_each(|t| t.channels = c);
+                    if let Some(q) = pr.sequence_mut(id) {
+                        for (i, t) in q.audio_tracks.iter_mut().enumerate() {
+                            t.channels = track_types.get(i).copied().unwrap_or(track_type);
+                        }
                     }
                     st2.active_sequence = Some(id);
                     if !st2.open_sequences.contains(&id) {

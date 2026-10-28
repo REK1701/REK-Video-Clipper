@@ -222,6 +222,8 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
         .get("clips")
         .and_then(Value::as_array)
         .map(|a| a.iter().map(|c| c.as_array().map(|x| x.iter().filter_map(|v| v.as_u64().map(|n| n as u16)).collect()).unwrap_or_default()).collect());
+    // `useFile`: every clip goes back to what its own file is, whatever the files are
+    let use_file = bool_p(p, "useFile").unwrap_or(false);
     let mut out = Vec::new();
     let mut maps = Vec::new();
     for i in &items {
@@ -229,6 +231,7 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
         let n = m.info.audio().map_or(2, |a| a.channels) as u16;
         let fmt = format.unwrap_or_else(|| m.interpret.audio_channels.as_ref().map_or(AudioChannels::Stereo, |a| a.format));
         let map = match &custom {
+            _ if use_file => AudioChannelMap::file_default(n),
             Some(c) => {
                 if c.is_empty() || c.iter().any(|x| x.is_empty() || x.iter().any(|ch| *ch >= n && *ch != filmcraft_project::SILENT_CHANNEL)) {
                     return Err(bad("clip.audioChannels", format!("each clip needs source channels between 0 and {}", n - 1)));
