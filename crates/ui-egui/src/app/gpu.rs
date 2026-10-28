@@ -23,7 +23,7 @@ impl FilmcraftApp {
         match made {
             Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
-                self.gpu = Some(GpuState { render_state: rs, compositor, texture: None, last_key: None, size: (0, 0), last_ms: 0.0, broken, max_texture });
+                self.gpu = Some(GpuState { render_state: rs, compositor, texture: None, last_key: None, size: (0, 0), last_ms: 0.0, broken, max_texture, source: None });
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),
         }
@@ -32,10 +32,11 @@ impl FilmcraftApp {
     /// Drop the GPU compositor after a GPU error; the monitors composite on the CPU from then on.
     fn disable_gpu(&mut self, why: &str) {
         log::error!("GPU compositor disabled: {why}");
-        if let Some(g) = self.gpu.take()
-            && let Some(id) = g.texture
-        {
-            g.render_state.renderer.write().free_texture(&id);
+        if let Some(g) = self.gpu.take() {
+            let mut renderer = g.render_state.renderer.write();
+            for id in g.texture.into_iter().chain(g.source.and_then(|s| s.texture)) {
+                renderer.free_texture(&id);
+            }
         }
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
     }
@@ -46,7 +47,51 @@ impl FilmcraftApp {
             self.disable_gpu("device error");
             return None;
         }
+        let source = matches!(key.target, frames::Target::ItemPlan(_));
         let g = self.gpu.as_mut()?;
+        if source {
+            // the Source monitor draws with its own compositor into its own texture
+            if g.source.is_none() {
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&g.render_state.device, &g.render_state.queue)));
+                let Ok(compositor) = made else {
+                    self.disable_gpu("compositor panicked");
+                    return None;
+                };
+                g.source = Some(SourceGpu { compositor, texture: None, last_key: None, size: (0, 0) });
+            }
+            let s = g.source.as_mut()?;
+            if s.last_key == Some(key)
+                && let Some(t) = s.texture
+            {
+                return Some((t, s.size));
+            }
+            if plan_side(&plan.plan) > g.max_texture as usize {
+                self.disable_gpu("frame larger than the GPU's maximum texture size");
+                return None;
+            }
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (view, size) = s.compositor.composite_prepared(&plan.plan, Some(&plan.prepared));
+                (view.clone(), size)
+            }));
+            let Ok((view, size)) = ran else {
+                self.disable_gpu("compositor panicked");
+                return None;
+            };
+            let g = self.gpu.as_mut()?;
+            let s = g.source.as_mut()?;
+            let mut renderer = g.render_state.renderer.write();
+            let id = match s.texture {
+                Some(id) => {
+                    renderer.update_egui_texture_from_wgpu_texture(&g.render_state.device, &view, eframe::wgpu::FilterMode::Linear, id);
+                    id
+                }
+                None => renderer.register_native_texture(&g.render_state.device, &view, eframe::wgpu::FilterMode::Linear),
+            };
+            s.texture = Some(id);
+            s.last_key = Some(key);
+            s.size = size;
+            return Some((id, size));
+        }
         if g.last_key == Some(key)
             && let Some(t) = g.texture
         {

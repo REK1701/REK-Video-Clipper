@@ -28,6 +28,9 @@ pub enum Target {
     Item(ItemId),
     /// A GPU frame plan of a sequence (decoded layers + transforms), composited on the GPU.
     SequencePlan(ItemId),
+    /// A GPU frame plan of a single project item at a media time (the Source monitor): the decoded frame is
+    /// converted, scaled and colour-managed on the GPU instead of on the CPU as [`Target::Item`] does.
+    ItemPlan(ItemId),
     /// The Multi-Camera view's angle grid of a multi-camera source at its time: one page (grid
     /// side, 0 = automatic; page) of the shown angles, each at the job's scale.
     MulticamGrid(ItemId, u8, u16),
@@ -416,10 +419,17 @@ pub struct FrameServer {
 }
 
 /// Frames queued ahead of the playhead while playing (and how far ahead a queued job may be
-/// before it is dropped as stale).
-pub fn prefetch_depth(speed: f64) -> i64 {
-    if speed.abs() > 1.5 { 24 } else { 14 }
+/// before it is dropped as stale): at least [`PREFETCH_SECONDS`] of picture at `fps` frames a second shown. A
+/// frame takes a few hundred milliseconds from its request to its picture when several 4K decodes share the
+/// CPU, so a fixed 14 frames (0.47 s at 30 fps) covered only 0.23 s of a 60 fps clip: its frames came after
+/// they were due.
+pub fn prefetch_depth(speed: f64, fps: f64) -> i64 {
+    let base = if speed.abs() > 1.5 { 24 } else { 14 };
+    base.max((fps * PREFETCH_SECONDS).ceil() as i64).min(64)
 }
+
+/// How much picture the frames queued ahead of the playhead cover at least.
+pub const PREFETCH_SECONDS: f64 = 0.6;
 
 /// Playback starts its clock once this many frames from the playhead are ready, or after
 /// [`PREROLL_TIMEOUT_S`]: otherwise the first frames after Play are due before any decoder had a
@@ -507,7 +517,7 @@ impl FrameServer {
 
     /// The default number of frame workers for this machine.
     pub fn default_workers() -> usize {
-        std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(3)
+        std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(2, 12)).unwrap_or(3)
     }
 
     pub fn set_context(&self, ctx: &egui::Context) {
@@ -564,7 +574,7 @@ impl FrameServer {
     /// Whether the exact frame (image or plan) is ready.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
         match k.target {
-            Target::SequencePlan(_) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
+            Target::SequencePlan(_) | Target::ItemPlan(_) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
             _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
         }
     }
@@ -654,7 +664,7 @@ impl FrameServer {
         }
         // During preroll the clock has not started: only the frames that gate start, not a
         // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
-        let ahead = if preroll { (PREROLL_FRAMES - 1).max(0) } else { prefetch_depth(speed) };
+        let ahead = if preroll { (PREROLL_FRAMES - 1).max(0) } else { prefetch_depth(speed, fps) };
         for i in 0..ahead {
             let f = key.frame + (lead + i * stride) * dir * step;
             if f >= 0 {
@@ -932,6 +942,16 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
                         }
                         pv
+                    } else if let Target::ItemPlan(item) = job.key.target {
+                        let provider = provider(job, pool, services);
+                        let plan = filmcraft_render::plan::plan_item(&job.project, item, job.time, job.scale, &provider)
+                            .unwrap_or_else(|| filmcraft_render::plan::FramePlan::Image(filmcraft_render::Image::new(1, 1)));
+                        loading = filmcraft_media::pending::take();
+                        if !job.cancel.load(Ordering::Relaxed) && !loading {
+                            let prepared = filmcraft_gpu::prepare(&plan);
+                            sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                        }
+                        false
                     } else {
                         let (img, pv) = render_job(job, pool, services, previews);
                         loading = filmcraft_media::pending::take();
@@ -1054,7 +1074,7 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
         Target::Sequence(seq) | Target::SequencePlan(seq) | Target::SequenceLive(seq) => {
             Some(filmcraft_render::render_sequence(&job.project, seq, job.time, opts, &provider))
         }
-        Target::Item(item) => filmcraft_render::render_item(&job.project, item, job.time, job.scale, &provider),
+        Target::Item(item) | Target::ItemPlan(item) => filmcraft_render::render_item(&job.project, item, job.time, job.scale, &provider),
         Target::MulticamGrid(item, side, page) => {
             let side = (side > 0).then_some(side as usize);
             filmcraft_render::multicam::render_grid_page(&job.project, item, job.time, job.scale, side, page as usize, &provider).map(|(img, _)| img)

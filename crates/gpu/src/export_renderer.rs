@@ -137,10 +137,16 @@ impl ExportRenderer {
     /// render size), or `None` when this frame must go to the CPU renderer.
     pub fn render(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<Image> {
         let plan = plan_frame(project, seq, t, opts, sources);
+        // layers, with adjustment layers between them, draw here; transitions are left to the CPU
+        let on_gpu = match &plan {
+            FramePlan::Layers { .. } => true,
+            FramePlan::Composite { steps, .. } => !steps.iter().any(|s| matches!(s, filmcraft_render::plan::PlanStep::Transition { .. })),
+            FramePlan::Image(_) => false,
+        };
         match &plan {
             // Already the CPU image: return it unchanged instead of rendering it twice.
             FramePlan::Image(img) => Some(img.clone()),
-            FramePlan::Layers { .. } => {
+            FramePlan::Layers { .. } | FramePlan::Composite { .. } if on_gpu => {
                 if device_failed() {
                     return None;
                 }
@@ -154,7 +160,7 @@ impl ExportRenderer {
                 Some(Image { w: w as usize, h: h as usize, px })
             }
             // Transitions: the export path leaves them to the CPU reference renderer.
-            FramePlan::Composite { .. } => None,
+            FramePlan::Composite { .. } | FramePlan::Layers { .. } => None,
         }
     }
 }
@@ -287,6 +293,38 @@ mod tests {
         let cpu = filmcraft_render::render_sequence(&p, seq, t, RenderOptions::default(), &m);
         let gpu = r.render(&p, seq, t, RenderOptions::default(), &m).expect("GPU rendered the frame");
         assert_parity(&cpu, &gpu, "transformed");
+    }
+
+    /// An adjustment layer (here Invert, then a Lumetri with Sharpen) over the picture draws on the GPU in an
+    /// export too, not on the CPU, and matches the CPU render.
+    #[test]
+    fn adjustment_layers_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu export parity): no adapter");
+            return;
+        };
+        let (p, seq, m) = project(false);
+        let mut p = (*p).clone();
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let adj = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate, duration: rate.tick_of(24) }, None);
+        p.sequence_mut(seq).unwrap().video_tracks.push(filmcraft_project::Track::new(filmcraft_project::TrackId(9001), TrackKind::Video, "V2".into()));
+        let mut ti = p.make_track_item(adj, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+        for id in ["invert", "lumetri"] {
+            let e = filmcraft_project::find_effect(id).unwrap().instance();
+            let pos = ti.effects.iter().position(|e| e.def().is_some_and(|d| d.intrinsic)).unwrap_or(ti.effects.len());
+            ti.effects.insert(pos, e);
+        }
+        if let Some(l) = ti.effects.iter_mut().find(|e| e.effect == "lumetri") {
+            l.param_mut("sharpen").unwrap().value = filmcraft_project::ParamValue::Float(40.0);
+            l.param_mut("exposure").unwrap().value = filmcraft_project::ParamValue::Float(0.5);
+        }
+        p.sequence_mut(seq).unwrap().video_tracks[1].items.push(ti);
+        let t = rate.tick_of(5);
+        let plan = filmcraft_render::plan::plan_frame(&p, seq, t, RenderOptions::default(), &m);
+        assert!(matches!(plan, filmcraft_render::plan::FramePlan::Composite { .. }), "the adjustment layer is planned, not rendered on the CPU");
+        let cpu = filmcraft_render::render_sequence(&p, seq, t, RenderOptions::default(), &m);
+        let gpu = r.render(&p, seq, t, RenderOptions::default(), &m).expect("the export renderer draws the adjustment layer");
+        assert_parity(&cpu, &gpu, "adjustment layers");
     }
 
     #[test]

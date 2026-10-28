@@ -20,6 +20,14 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "resolution": app.ui.program.res.label(),
         "draftDecode": app.session.prefs.playback.draft_decode,
     });
+    // the Source monitor's own playback (frames shown and passed over while it plays)
+    let (src_shown, src_dropped) = app.source_playback.clock.meter.counts();
+    v["sourcePlayback"] = json!({
+        "playing": app.source_playback.clock.playing,
+        "shown": src_shown,
+        "dropped": src_dropped,
+        "dropRate": if src_shown + src_dropped == 0 { 0.0 } else { src_dropped as f64 / (src_shown + src_dropped) as f64 },
+    });
     #[cfg(not(target_arch = "wasm32"))]
     {
         let sr = app.audio.as_ref().map_or(0, |a| a.sample_rate());

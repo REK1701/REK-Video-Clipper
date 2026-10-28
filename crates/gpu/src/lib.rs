@@ -73,6 +73,8 @@ pub struct GpuCompositor {
     layer_pipeline: wgpu::RenderPipeline,
     /// Blend modes that read the destination: `fs_blend`, no fixed-function blending.
     blend_pipeline: wgpu::RenderPipeline,
+    /// Draws an adjustment layer's result over the canvas: `result * w + canvas * (1 - w)`, `w` the blend constant.
+    adjust_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
     blend_bgl: wgpu::BindGroupLayout,
@@ -92,6 +94,8 @@ pub struct GpuCompositor {
     transition_inputs: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
     pub gpu_transitions: u64,
     pub cpu_transitions: u64,
+    /// Adjustment layers the compositor could not run on the GPU (stats).
+    pub cpu_adjustments: u64,
     /// Total bytes uploaded (stats).
     pub uploaded_bytes: u64,
 }
@@ -264,6 +268,7 @@ pub fn prepare(plan: &FramePlan) -> PreparedPlan {
                 .flat_map(|s| match s {
                     PlanStep::Layers(layers) => vec![prepare_layers(layers)],
                     PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| prepare_layers(ls)).collect(),
+                    PlanStep::Adjust { .. } => Vec::new(),
                 })
                 .collect(),
             ..Default::default()
@@ -332,6 +337,31 @@ impl GpuCompositor {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: ACCUM_FORMAT,
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let lerp = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Constant,
+            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let adjust_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("adjust"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: ACCUM_FORMAT,
+                    blend: Some(wgpu::BlendState { color: lerp, alpha: lerp }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -410,6 +440,7 @@ impl GpuCompositor {
             queue: queue.clone(),
             layer_pipeline,
             blend_pipeline,
+            adjust_pipeline,
             final_pipeline,
             layer_bgl,
             blend_bgl,
@@ -426,6 +457,7 @@ impl GpuCompositor {
             transition_inputs: [None, None],
             gpu_transitions: 0,
             cpu_transitions: 0,
+            cpu_adjustments: 0,
             uploaded_bytes: 0,
         }
     }
@@ -729,7 +761,7 @@ impl GpuCompositor {
                     [PlanLayer { frame: Arc::new(frame), matrix: filmcraft_geom::Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None }];
                 (img.w as u32, img.h as u32, &owned[..])
             }
-            FramePlan::Composite { width, height, steps } => return self.composite_steps(*width, *height, steps, prep),
+            FramePlan::Composite { width, height, steps } => return self.composite_steps(*width, *height, steps, prep, resolve),
         };
         let (w, h) = (w.max(1), h.max(1));
         let accum_view = Self::target(&self.device, &mut self.accum, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_SRC);
@@ -931,17 +963,38 @@ impl GpuCompositor {
         (if resolve { out_view } else { accum_view }, (w, h))
     }
 
-    fn composite_steps(&mut self, width: usize, height: usize, steps: &[PlanStep], prep: Option<&PreparedPlan>) -> (wgpu::TextureView, (u32, u32)) {
+    /// `resolve`: also draw the result to the output texture (playback); without it the result stays in the
+    /// linear accumulator (export).
+    fn composite_steps(&mut self, width: usize, height: usize, steps: &[PlanStep], prep: Option<&PreparedPlan>, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
         if steps.iter().any(|s| matches!(s, PlanStep::Transition { effect, .. } if effect.effect != "push")) {
             self.cpu_transitions += 1;
             let plan = FramePlan::Composite { width, height, steps: steps.to_vec() };
             return self.composite_prepared(&FramePlan::Image(filmcraft_render::plan::execute_cpu(&plan)), None);
         }
+        // adjustment layers run in the effect stage on a canvas-sized working image: without the stage, or
+        // with a canvas larger than a texture, the CPU runs the plan
+        if steps.iter().any(|s| matches!(s, PlanStep::Adjust { .. }))
+            && (self.fx.is_none() || (width.max(height) as u32) > self.device.limits().max_texture_dimension_2d)
+        {
+            self.cpu_adjustments += 1;
+            let plan = FramePlan::Composite { width, height, steps: steps.to_vec() };
+            return self.composite_prepared(&FramePlan::Image(filmcraft_render::plan::execute_cpu(&plan)), None);
+        }
         let empty = FramePlan::Layers { width, height, layers: Vec::new() };
         let (canvas, dims) = self.render_plan(&empty, None, true, false);
+        if let Some(f) = self.fx.as_mut() {
+            f.hold();
+        }
         let mut children = prep.map(|p| p.children.iter());
         for step in steps {
             match step {
+                PlanStep::Adjust { ops, opacity } => {
+                    if !self.run_adjust(width as u32, height as u32, ops, *opacity) {
+                        // (the job could not be made: the plan's remaining steps still draw; this one is lost,
+                        // which only happens if a texture could not be created)
+                        self.cpu_adjustments += 1;
+                    }
+                }
                 PlanStep::Layers(layers) => {
                     let p = children.as_mut().and_then(Iterator::next);
                     self.render_plan(&FramePlan::Layers { width, height, layers: layers.clone() }, p, false, false);
@@ -961,14 +1014,83 @@ impl GpuCompositor {
                 }
             }
         }
-        self.render_plan(&empty, None, false, true)
+        if let Some(f) = self.fx.as_mut() {
+            f.release();
+        }
+        self.render_plan(&empty, None, false, resolve)
+    }
+
+    /// Run an adjustment layer: the canvas so far (the accumulator) is copied into the effect stage's working
+    /// image, `ops` run on it, and the result is mixed back over the canvas with weight `opacity` (1 replaces it).
+    /// False when the effect job could not be made.
+    fn run_adjust(&mut self, w: u32, h: u32, ops: &[filmcraft_render::gpufx::FxOp], opacity: f32) -> bool {
+        let Some(accum) = self.accum.as_ref().map(|a| a.1.clone()) else { return false };
+        let lfx = filmcraft_render::plan::LayerFx { size: (w, h), decimation: 1, ops: ops.to_vec() };
+        let src = SrcInfo {
+            kind: 1,
+            code_scale: 1.0,
+            code_levels: 1.0,
+            alpha: 0.0,
+            chroma: (w, h),
+            size: (w, h),
+            color: filmcraft_color::ColorInfo::REC709,
+            input: None,
+        };
+        // the canvas drawn 1:1 onto the working image (as a layer's source is)
+        let mut su = Self::uniforms(&src, &filmcraft_geom::Affine::IDENTITY, 1.0, Blend::Normal, (w, h));
+        su[26] = 1.0;
+        let sbuf = self.uniform_buffer(&su);
+        fn entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }
+        }
+        let sbg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("adjust-source"),
+            layout: &self.layer_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: sbuf.as_entire_binding() },
+                entry(1, &accum),
+                entry(2, &self.dummy),
+                entry(3, &self.dummy),
+                entry(5, &self.dummy),
+            ],
+        });
+        let Some(job) = self.fx.as_mut().and_then(|f| f.job(&self.device, &self.queue, &lfx, sbg, &self.dummy)) else { return false };
+        let ubuf = self.uniform_buffer(&Self::uniforms(&src, &filmcraft_geom::Affine::IDENTITY, 1.0, Blend::Normal, (w, h)));
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("adjust-result"),
+            layout: &self.layer_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                entry(1, &job.result),
+                entry(2, &self.dummy),
+                entry(3, &self.dummy),
+                entry(5, &self.dummy),
+            ],
+        });
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-adjust") });
+        if let Some(f) = self.fx.as_ref() {
+            f.record(&mut enc, &job);
+        }
+        {
+            let mut pass = accum_pass(&mut enc, &accum, wgpu::LoadOp::Load);
+            let o = f64::from(opacity.clamp(0.0, 1.0));
+            pass.set_pipeline(&self.adjust_pipeline);
+            pass.set_blend_constant(wgpu::Color { r: o, g: o, b: o, a: o });
+            pass.set_bind_group(0, &bg, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+        true
     }
 
     /// Export rendering: `plan` composited into the linear float accumulator and read back as
     /// premultiplied RGBA f32 (the sRGB resolve is skipped). None for a plan the export path does
     /// not run on the GPU (transitions: the caller renders those on the CPU) or a failed read-back.
     pub fn render_export_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<f32>)> {
-        if matches!(plan, FramePlan::Composite { .. }) {
+        // layers with adjustment layers between them run here too; transitions are the caller's to render
+        if let FramePlan::Composite { steps, .. } = plan
+            && steps.iter().any(|s| matches!(s, PlanStep::Transition { .. }))
+        {
             return None;
         }
         let t = std::time::Instant::now();

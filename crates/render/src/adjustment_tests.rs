@@ -363,3 +363,74 @@ fn basic_3d_keeps_its_perspective_at_every_render_scale() {
         }
     }
 }
+
+/// The frame the compositor draws: a plan of layers and Adjust steps, equal to the CPU render.
+fn planned(s: &Scene) -> crate::plan::FramePlan {
+    crate::plan::plan_frame(&s.p, s.seq, R.tick_of(12), RenderOptions::default(), &s.map)
+}
+
+#[test]
+fn an_adjustment_layer_is_planned_for_the_gpu_and_matches_the_cpu_render() {
+    use crate::plan::{FramePlan, PlanStep};
+    let mut s = scene(3);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    let blue = matte(&mut s.p, &mut s.map, [0.0, 0.0, 1.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let adj = adjustment(&mut s.p, s.seq, 1);
+    fx(&mut s, adj, "invert");
+    let top = place(&mut s.p, s.seq, 2, blue);
+    clip(&mut s, top).effect_mut("motion").unwrap().params.get_mut("scale").unwrap().value = ParamValue::Float(25.0);
+    for opacity in [100.0, 25.0] {
+        clip(&mut s, adj).effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap().value = ParamValue::Float(opacity);
+        let plan = planned(&s);
+        let FramePlan::Composite { steps, .. } = &plan else { panic!("an adjustment layer plans as steps, not a CPU image") };
+        let adjusts = steps.iter().filter(|st| matches!(st, PlanStep::Adjust { .. })).count();
+        assert_eq!(adjusts, 1, "one adjustment step at opacity {opacity}");
+        let (got, want) = (crate::plan::execute_cpu(&plan), render(&s));
+        let worst = got.px.iter().zip(&want.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-4, "opacity {opacity}: the plan differs from the render by {worst}");
+    }
+}
+
+#[test]
+fn adjustment_layers_the_gpu_does_not_run_keep_the_whole_frame_on_the_cpu() {
+    use crate::plan::FramePlan;
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let adj = adjustment(&mut s.p, s.seq, 1);
+    fx(&mut s, adj, "invert");
+    assert!(matches!(planned(&s), FramePlan::Composite { .. }));
+    // a blend mode other than Normal
+    let op = clip(&mut s, adj).effect_mut("opacity").unwrap();
+    op.params.get_mut("blend").unwrap().value =
+        ParamValue::Choice(filmcraft_project::effect::BLEND_MODES.iter().position(|b| *b == "Multiply").unwrap() as u32);
+    assert!(matches!(planned(&s), FramePlan::Image(_)), "Multiply stays on the CPU");
+    clip(&mut s, adj).effect_mut("opacity").unwrap().params.get_mut("blend").unwrap().value = ParamValue::Choice(0);
+    // an adjustment layer that is scaled covers only part of the frame
+    clip(&mut s, adj).effect_mut("motion").unwrap().params.get_mut("scale").unwrap().value = ParamValue::Float(50.0);
+    assert!(matches!(planned(&s), FramePlan::Image(_)), "a scaled adjustment layer stays on the CPU");
+    clip(&mut s, adj).effect_mut("motion").unwrap().params.get_mut("scale").unwrap().value = ParamValue::Float(100.0);
+    assert!(matches!(planned(&s), FramePlan::Composite { .. }));
+    // an effect without a GPU implementation
+    fx(&mut s, adj, "spherize");
+    assert!(matches!(planned(&s), FramePlan::Image(_)), "an effect without a GPU implementation stays on the CPU");
+}
+
+/// The Source monitor's plan for a clip draws what \`render_item\` renders.
+#[test]
+fn a_source_clip_is_planned_for_the_gpu_and_matches_render_item() {
+    use crate::plan::{FramePlan, execute_cpu, plan_item};
+    let mut s = scene(1);
+    let green = matte(&mut s.p, &mut s.map, [0.1, 0.8, 0.3, 1.0]);
+    let t = R.tick_of(5);
+    let plan = plan_item(&s.p, green, t, 1.0, &s.map).expect("a plan");
+    assert!(matches!(plan, FramePlan::Layers { .. }), "a plain clip is a layer, not a CPU image");
+    let got = execute_cpu(&plan);
+    let want = crate::render_item(&s.p, green, t, 1.0, &s.map).expect("an image");
+    assert_eq!((got.w, got.h), (want.w, want.h));
+    let worst = got.px.iter().zip(&want.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-3, "the plan differs from render_item by {worst}");
+    // a sequence in the Source monitor is rendered on the CPU
+    assert!(matches!(plan_item(&s.p, s.seq, t, 1.0, &s.map), Some(FramePlan::Image(_))));
+}

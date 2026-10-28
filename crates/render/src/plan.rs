@@ -94,6 +94,11 @@ pub enum PlanStep {
         progress: f32,
         scale: f32,
     },
+    /// An adjustment layer: `ops` run on the composite of every track below (the canvas so far) and the
+    /// result replaces it weighted by `opacity` (1: replaces it; less: mixes with it), as the CPU does
+    /// in `adjustment_layer`. Planned only for adjustment layers that blend Normal, have no masks, are
+    /// not moved or scaled and whose effects all have a GPU implementation.
+    Adjust { ops: Vec<FxOp>, opacity: f32 },
 }
 
 #[derive(Default)]
@@ -135,6 +140,12 @@ impl PlanStack {
         self.steps.push(PlanStep::Transition { inputs, effect, progress, scale });
     }
 
+    fn push_adjust(&mut self, ops: Vec<FxOp>, opacity: f32) {
+        if !self.exhausted {
+            self.steps.push(PlanStep::Adjust { ops, opacity });
+        }
+    }
+
     fn into_layers(self, width: usize, height: usize) -> Option<Vec<PlanLayer>> {
         if self.exhausted {
             return None;
@@ -170,6 +181,7 @@ impl FramePlan {
                 .map(|s| match s {
                     PlanStep::Layers(ls) => layers(ls),
                     PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| layers(ls)).sum(),
+                    PlanStep::Adjust { .. } => 0,
                 })
                 .sum(),
         }
@@ -186,6 +198,7 @@ impl FramePlan {
                 .map(|s| match s {
                     PlanStep::Layers(ls) => layer_side(ls),
                     PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| layer_side(ls)).max().unwrap_or(0),
+                    PlanStep::Adjust { .. } => 0,
                 })
                 .fold((*width).max(*height), usize::max),
         }
@@ -271,6 +284,14 @@ fn whole_frame_on_cpu(project: &Project, seq: &Sequence, t: Tick) -> bool {
 /// transition the compositor cannot mix itself is showing (a transition into or out of an
 /// adjustment layer counts, also on the side of the cut where the other clip is).
 pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick) -> bool {
+    layered_at_in(project, seq, t, true)
+}
+
+/// [`layered_at`]; `adjust`: an adjustment layer that [`adjust_plannable`] keeps the frame planned as layers
+/// (the compositor runs it on the canvas so far). The layers of a nested sequence are drawn into the canvas of
+/// the sequence it is in, where its adjustment layers would also reach the tracks below the nested sequence,
+/// so nested sequences pass `false`.
+pub(crate) fn layered_at_in(project: &Project, seq: &Sequence, t: Tick, adjust: bool) -> bool {
     let adjustment = |it: &TrackItem| project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }));
     for tr in &seq.video_tracks {
         if !tr.enabled {
@@ -285,12 +306,65 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick) -> bool {
             }
         }
         if let Some(it) = tr.item_at(t)
+            && it.enabled
             && adjustment(it)
+            && !(adjust && adjust_plannable(project, seq, it, t))
         {
             return false;
         }
     }
     true
+}
+
+/// Whether the GPU can run adjustment layer `item` at `t` on the canvas so far: it blends Normal, has no
+/// opacity masks, is not moved or scaled (it covers the whole frame), and every enabled effect is unmasked and in
+/// [`crate::gpufx::GPU_EFFECTS`]. (Whether each effect's current parameters run on the GPU is decided when the
+/// layer is planned: a Lumetri with curves, wheels, HSL, a LUT or Tint Balance does not, and then the frame is
+/// rendered on the CPU.)
+fn adjust_plannable(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick) -> bool {
+    let mt = item.effect_time_at(t);
+    let (w, h) = output_size(seq, 1.0);
+    crate::opacity_blend(item, mt).1 == Blend::Normal
+        && !item.has_opacity_masks()
+        && crate::adjustment_region(seq, item, project, mt, 1.0, w, h).is_none()
+        && item.effects.iter().filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)).all(|e| {
+            e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str())
+        })
+}
+
+/// Push adjustment layer `item` ([`adjust_plannable`]): its effects evaluated for the whole frame, run on the canvas so far.
+fn push_adjust(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, opts: RenderOptions, out: &mut PlanStack) {
+    if !opts.effects {
+        return;
+    }
+    let mt = item.effect_time_at(t);
+    let (op, _) = crate::opacity_blend(item, mt);
+    let (w, h) = output_size(seq, opts.scale);
+    let cx = crate::effects::FxCtx {
+        t: mt,
+        px_scale: opts.scale,
+        seconds: (t - item.start).seconds(),
+        timecode: "",
+        clip_name: &item.name,
+        project: Some(project),
+        env: None,
+        frame_rate: seq.settings.frame_rate.as_f64(),
+        working: seq.settings.color.working,
+    };
+    let mut ops = Vec::new();
+    for e in item.effects.iter().filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)) {
+        match FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok) {
+            Some(o) => ops.push(o),
+            None => {
+                // an effect with parameters the GPU does not run: the whole frame goes to the CPU
+                out.exhausted = true;
+                return;
+            }
+        }
+    }
+    if !ops.is_empty() && op > 0.0 {
+        out.push_adjust(ops, op.min(1.0));
+    }
 }
 
 /// Push the layers of every video track of `seq` at `t`, bottom track first (`seq` must be
@@ -355,6 +429,10 @@ fn push_tracks(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, 
         if !item.enabled {
             continue;
         }
+        if crate::is_adjustment(project, item) {
+            push_adjust(project, seq, item, t, opts, layers);
+            continue;
+        }
         push_item(project, seq, item, t, opts, sources, 1.0, None, nest, layers);
     }
 }
@@ -367,7 +445,7 @@ fn push_tracks(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, 
 fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick) -> bool {
     nested.settings.color == seq.settings.color
         && (nested.settings.width, nested.settings.height) == (seq.settings.width, seq.settings.height)
-        && layered_at(project, nested, ft)
+        && layered_at_in(project, nested, ft, false)
         && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft) && !simple_transition(&t.effect.effect)))
         && nested.video_tracks.iter().filter(|tr| tr.enabled).all(|tr| {
             tr.transitions.iter().any(|x| x.range().contains(ft))
@@ -526,6 +604,36 @@ fn push_item(
     }
 }
 
+/// The Source monitor's frame of project item `item` at media time `t`, as a plan for the GPU: the decoded
+/// frame (box-decimated to the size shown, as [`crate::render_item`] decodes it) as one layer, its Y'CbCr
+/// converted and colour-managed in the shader. A frame the GPU path does not draw (a sequence, a source that
+/// needs a CPU colour pipeline) is rendered by `render_item` and handed over as an image, so the plan is always
+/// what `render_item` shows. `None`: nothing to show (the item has no picture).
+pub fn plan_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources: &dyn SourceProvider) -> Option<FramePlan> {
+    let pi = project.item(item)?;
+    if !matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }) {
+        return crate::render_item(project, item, t, scale, sources).map(FramePlan::Image);
+    }
+    let src = sources.source(item)?;
+    let frame = src.video_frame(FrameRequest { time: t, scale }).ok()?;
+    let full_w = src.info().video.as_ref().map_or(frame.width, |v| v.width) as f32;
+    let n = crate::decimation(frame.width as f32, full_w * scale);
+    let pipe = filmcraft_color::ColorPipeline::REC709;
+    let cs = crate::colorman::source_space(project, item, &frame);
+    let input = if crate::colorman::needs_management(&pipe, cs, &frame) { crate::colorman::gpu_input(project, item, &pipe, cs, &frame) } else { None };
+    let plain = input.is_some() || !crate::colorman::needs_management(&pipe, cs, &frame);
+    if !plain {
+        let img = crate::colorman::decode(project, item, &frame, n, &pipe);
+        return Some(FramePlan::Image(img));
+    }
+    let frame = match frame.box_decimated(n) {
+        Some(small) => Arc::new(small),
+        None => frame,
+    };
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    Some(FramePlan::Layers { width: w, height: h, layers: vec![PlanLayer { input, ..PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal) }] })
+}
+
 fn near_identity(m: &Affine) -> bool {
     (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.b.abs() < 1e-9 && m.c.abs() < 1e-9 && m.e.abs() < 1e-6 && m.f.abs() < 1e-6
 }
@@ -562,6 +670,16 @@ pub fn execute_cpu(plan: &FramePlan) -> crate::Image {
                         });
                         let mixed = crate::transitions::apply_scaled(effect, &a, &b, *progress, *scale);
                         crate::blend::composite(&mut canvas, &mixed, 1.0, Blend::Normal);
+                    }
+                    PlanStep::Adjust { ops, opacity } => {
+                        let mut adjusted = canvas.clone();
+                        for op in ops {
+                            op.apply(&mut adjusted);
+                        }
+                        // the adjusted picture replaces the original, weighted by the layer's opacity
+                        let weight = vec![*opacity; canvas.w * canvas.h];
+                        crate::mask::mix(&mut adjusted, &canvas, &weight);
+                        canvas = adjusted;
                     }
                 }
             }

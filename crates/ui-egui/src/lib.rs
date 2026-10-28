@@ -388,4 +388,16 @@ pub struct GpuState {
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Largest texture side the device accepts.
     pub max_texture: u32,
+    /// The Source monitor's own compositor and picture: the compositor draws into one output texture, which the
+    /// Program monitor's picture is bound to, so a second monitor needs a second compositor. Made when the
+    /// Source monitor first shows a plan.
+    pub source: Option<SourceGpu>,
+}
+
+/// The Source monitor's compositor and the egui texture showing its last frame.
+pub struct SourceGpu {
+    pub compositor: filmcraft_gpu::GpuCompositor,
+    pub texture: Option<egui::TextureId>,
+    pub last_key: Option<FrameKey>,
+    pub size: (u32, u32),
 }

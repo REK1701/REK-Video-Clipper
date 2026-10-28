@@ -2195,6 +2195,7 @@ dependencies = [
 name = "filmcraft-gpu"
 version = "0.1.0"
 dependencies = [
+ "filmcraft-codecs",
  "filmcraft-color",
  "filmcraft-export",
  "filmcraft-frame",

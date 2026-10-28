@@ -554,3 +554,59 @@ fn hdr_input_gpu_matches_cpu() {
         assert!(apart > 20, "{name}: colour management changed nothing ({apart})");
     }
 }
+
+/// An adjustment layer runs its effects on the canvas so far (the layers below it) and mixes the result back with
+/// its opacity, exactly as the CPU reference does, with layers above it drawn over the result.
+#[test]
+fn adjustment_layer_on_the_gpu_matches_the_cpu_reference() {
+    use filmcraft_render::gpufx::FxOp;
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (96usize, 54usize);
+    // a smooth picture with a transparent corner (the canvas is not opaque everywhere)
+    let below = |opaque: bool| {
+        let px = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                let a = if !opaque && x < 0.25 && y < 0.25 { 0.4 } else { 1.0 };
+                [x * a, y * 0.8 * a, (1.0 - x) * 0.6 * a, a]
+            })
+            .collect();
+        PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px)), Affine::IDENTITY, 1.0, Blend::Normal)
+    };
+    let over = {
+        let px = (0..w * h).flat_map(|i| if i % w > w / 2 { [0.0, 0.3, 0.0, 0.3] } else { [0.0; 4] }).collect();
+        PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px)), Affine::IDENTITY, 1.0, Blend::Normal)
+    };
+    let ops = vec![FxOp::BrightnessContrast { br: 0.08, co: 1.25 }, FxOp::Gamma { g: 1.4 }];
+    for (opaque, opacity) in [(true, 1.0), (true, 0.6), (false, 1.0), (false, 0.35)] {
+        let plan = FramePlan::Composite {
+            width: w,
+            height: h,
+            steps: vec![
+                PlanStep::Layers(vec![below(opaque)]),
+                PlanStep::Adjust { ops: ops.clone(), opacity },
+                PlanStep::Layers(vec![over.clone()]),
+                PlanStep::Adjust { ops: vec![FxOp::Gamma { g: 0.8 }], opacity: 1.0 },
+            ],
+        };
+        let cpu = execute_cpu(&plan).over_black_rgba8();
+        c.composite_prepared(&plan, Some(&prepare(&plan)));
+        let (_, _, gpu) = c.read_output().expect("readback");
+        let worst = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 2, "opaque {opaque}, opacity {opacity}: worst difference {worst} output levels");
+        // export reads the linear accumulator: adjustment layers run there too
+        let (ew, eh, linear) = c.render_export_prepared(&plan, Some(&prepare(&plan))).expect("export render");
+        let reference = execute_cpu(&plan);
+        assert_eq!((ew as usize, eh as usize, linear.len()), (w, h, reference.px.len()));
+        let worst_linear = linear.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst_linear < 2e-3, "opaque {opaque}, opacity {opacity}: export differs from the reference by {worst_linear}");
+        // the adjustment really changed the picture
+        let plain = FramePlan::Layers { width: w, height: h, layers: vec![below(opaque)] };
+        assert_ne!(execute_cpu(&plain).over_black_rgba8(), cpu);
+    }
+    assert_eq!(c.cpu_adjustments, 0, "the adjustment layers ran on the GPU");
+}

@@ -63,6 +63,8 @@ pub(crate) struct FxStage {
     source: wgpu::RenderPipeline,
     pool: HashMap<(u32, u32), Vec<Target>>,
     used: HashSet<(u32, u32)>,
+    /// Nesting of [`hold`](Self::hold): while above 0, `begin_frame` / `end_frame` keep the pooled textures.
+    held: u32,
 }
 
 /// One compute pass of a job.
@@ -206,6 +208,9 @@ fn steps(op: &FxOp) -> Vec<Step> {
             vround,
             vfeather,
             aspect,
+            sharpen,
+            sharpen_rx,
+            sharpen_ry,
             ..
         } => {
             let ge = [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure];
@@ -244,6 +249,10 @@ fn steps(op: &FxOp) -> Vec<Step> {
                 0.0,
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
+            // Sharpen: the grade's last step, an unsharp mask of the graded image
+            if sharpen.abs() > 1e-3 {
+                out.extend(steps(&FxOp::Unsharp { rx: sharpen_rx.clone(), ry: sharpen_ry.clone(), amount: *sharpen, threshold: 0.0 }));
+            }
         }
     }
     out
@@ -331,18 +340,37 @@ impl FxStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new() }
+        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), held: 0 }
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
     /// are released then.
     pub(crate) fn begin_frame(&mut self) {
-        self.used.clear();
+        if self.held == 0 {
+            self.used.clear();
+        }
     }
 
     pub(crate) fn end_frame(&mut self) {
-        let used = &self.used;
-        self.pool.retain(|k, _| used.contains(k));
+        if self.held == 0 {
+            let used = &self.used;
+            self.pool.retain(|k, _| used.contains(k));
+        }
+    }
+
+    /// Keep the pooled textures across several `begin_frame` / `end_frame` pairs (the steps of one composite):
+    /// an adjustment layer's full-frame textures would otherwise be released by the next run of layers and made
+    /// again for the next adjustment layer and the next frame. Pair with [`release`](Self::release).
+    pub(crate) fn hold(&mut self) {
+        if self.held == 0 {
+            self.used.clear();
+        }
+        self.held += 1;
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.held = self.held.saturating_sub(1);
+        self.end_frame();
     }
 
     /// No working textures held.
