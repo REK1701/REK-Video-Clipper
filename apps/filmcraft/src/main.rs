@@ -37,6 +37,7 @@ mod logging;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod window_raise;
+mod window_state;
 
 use args::{Cli, Launch};
 use chrono::TimeZone;
@@ -145,12 +146,20 @@ fn main() -> eframe::Result {
     if graphics.mode() == graphics::Mode::Default {
         register_gpu_frame_renderer();
     }
+    // Where the window was last: restored on a start for a person, not for an agent (`--control`).
+    let window = data_root.clone().filter(|_| launch.control_port.is_none()).map(|dir| {
+        let saved = window_state::load(&dir);
+        let placement = saved.map(|s| window_state::fit(&s, &filmcraft_platform::displays::work_areas()));
+        (placement, Arc::new(window_state::Tracker::new(dir, placement, saved)))
+    });
+    let placement = window.as_ref().and_then(|(p, _)| *p);
+    let tracker = window.map(|(_, t)| t);
     let started = loop {
-        let mut options = native_options(launch.control_port.is_some());
+        let mut options = native_options(launch.control_port.is_some(), placement);
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
         graphics::apply(&mut options, graphics.mode(), backend_override);
         let app_created = Arc::new(AtomicBool::new(false));
-        let result = eframe::run_native("REK Video Clipper", options, app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created)));
+        let result = eframe::run_native("REK Video Clipper", options, app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), tracker.clone()));
         let app_created = app_created.load(Ordering::Relaxed);
         match &result {
             // wgpu reported the failure (no adapter, device creation failed) before the app
@@ -196,11 +205,17 @@ impl filmcraft_ui_egui::gpu_bar::GpuMeter for CardMeter {
 }
 
 /// The main window's options; built for each start attempt (they hold a one-shot hook).
-fn native_options(agent: bool) -> eframe::NativeOptions {
+fn native_options(agent: bool, placement: Option<window_state::Placement>) -> eframe::NativeOptions {
+    let mut viewport = egui::ViewportBuilder::default().with_title("REK Video Clipper").with_inner_size([1600.0, 980.0]);
+    // the size, place and maximized state the window was closed with
+    if let Some(p) = placement {
+        viewport = viewport.with_inner_size(p.size_points).with_maximized(p.maximized);
+        if let Some(pos) = p.pos_points {
+            viewport = viewport.with_position(pos);
+        }
+    }
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("REK Video Clipper")
-            .with_inner_size([1600.0, 980.0])
+        viewport: viewport
             .with_min_inner_size([900.0, 560.0])
             .with_drag_and_drop(true)
             .with_fullsize_content_view(true)
@@ -218,10 +233,18 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
 
 /// Creates the app once eframe has its window and graphics device; sets `created` when it runs,
 /// and confirms the graphics mode once two frames have painted.
-fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<AtomicBool>) -> eframe::AppCreator<'static> {
+fn app_creator(
+    launch: Launch,
+    graphics: graphics::GraphicsStart,
+    created: Arc<AtomicBool>,
+    window: Option<Arc<window_state::Tracker>>,
+) -> eframe::AppCreator<'static> {
     let Launch { control_port, control_input_only, files, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
         filmcraft_ui_egui::install_ime_reset_callbacks(&cc.egui_ctx);
+        if let Some(window) = window.clone() {
+            cc.egui_ctx.on_end_pass("window-state", Arc::new(move |ui| window.frame(ui.ctx())));
+        }
         created.store(true, Ordering::Relaxed);
         // A fallback graphics mode says so in the window, with a button back to the default.
         let notice = graphics.degraded().then(|| {

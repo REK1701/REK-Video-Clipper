@@ -35,6 +35,7 @@ mod annexb;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
 pub mod cursor;
+pub mod displays;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub mod dxva;
 pub mod gpu_usage;
