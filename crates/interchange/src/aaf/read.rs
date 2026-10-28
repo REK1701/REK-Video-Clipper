@@ -155,7 +155,11 @@ impl R<'_> {
         let rate = FrameRate::new(pic_rate.0, pic_rate.1);
         let tags = tagged_values(c, pid::MOB_USER_COMMENTS);
         // the keys carry the application name; files written before the rename use the old one
-        let tag = |n: &str| tags.iter().find(|(k, _)| k == n || k.strip_prefix("FilmCraft ").zip(n.strip_prefix("REK Video Clipper ")).is_some_and(|(a, b)| a == b)).map(|(_, v)| v.clone());
+        let tag = |n: &str| {
+            tags.iter()
+                .find(|(k, _)| k == n || k.strip_prefix("FilmCraft ").zip(n.strip_prefix("REK Video Clipper ")).is_some_and(|(a, b)| a == b))
+                .map(|(_, v)| v.clone())
+        };
         let (mut width, mut height) = tag("REK Video Clipper Frame Size")
             .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))))
             .unwrap_or((0, 0));
@@ -274,7 +278,12 @@ impl R<'_> {
                 let cut = units_to_ticks(c.i64(pid::CUT_POINT).unwrap_or(0), rate.0, rate.1);
                 let og = c.strong(pid::OPERATION_GROUP);
                 let effect = og
-                    .and_then(|o| tagged_values(o, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "REK Video Clipper Effect" || k == "FilmCraft Effect").map(|(_, v)| v))
+                    .and_then(|o| {
+                        tagged_values(o, pid::COMPONENT_USER_COMMENTS)
+                            .into_iter()
+                            .find(|(k, _)| k == "REK Video Clipper Effect" || k == "FilmCraft Effect")
+                            .map(|(_, v)| v)
+                    })
                     .unwrap_or_else(|| {
                         let op = og.and_then(|o| o.weak_key(pid::OPERATION)).and_then(|k| <Auid>::try_from(k).ok());
                         match (kind, op) {

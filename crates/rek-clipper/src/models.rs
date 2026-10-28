@@ -125,7 +125,9 @@ fn valid_repo(repo: &str) -> bool {
 
 fn valid_path(path: &str) -> bool {
     !path.is_empty()
-        && path.split('/').all(|s| !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '(' | ')' | '+' | ' ')))
+        && path.split('/').all(|s| {
+            !s.is_empty() && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '(' | ')' | '+' | ' '))
+        })
 }
 
 fn percent_encode(s: &str) -> String {
@@ -197,7 +199,11 @@ pub fn parse_search(v: &Value) -> Vec<RepoHit> {
         .iter()
         .filter_map(|m| {
             let id = m.get("id").and_then(Value::as_str)?;
-            valid_repo(id).then(|| RepoHit { id: id.to_string(), downloads: m.get("downloads").and_then(Value::as_u64).unwrap_or(0), likes: m.get("likes").and_then(Value::as_u64).unwrap_or(0) })
+            valid_repo(id).then(|| RepoHit {
+                id: id.to_string(),
+                downloads: m.get("downloads").and_then(Value::as_u64).unwrap_or(0),
+                likes: m.get("likes").and_then(Value::as_u64).unwrap_or(0),
+            })
         })
         .collect()
 }
@@ -207,7 +213,11 @@ pub fn parse_search(v: &Value) -> Vec<RepoHit> {
 pub fn parse_link(text: &str) -> Option<(String, Option<String>)> {
     let t = text.trim().trim_matches('"');
     let t = t.split(['?', '#']).next().unwrap_or(t);
-    let rest = t.strip_prefix("https://huggingface.co/").or_else(|| t.strip_prefix("http://huggingface.co/")).or_else(|| t.strip_prefix("huggingface.co/")).unwrap_or(t);
+    let rest = t
+        .strip_prefix("https://huggingface.co/")
+        .or_else(|| t.strip_prefix("http://huggingface.co/"))
+        .or_else(|| t.strip_prefix("huggingface.co/"))
+        .unwrap_or(t);
     let mut parts = rest.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
     let repo = format!("{owner}/{name}");
@@ -259,7 +269,15 @@ pub fn download(repo: &str, file: &RepoFile, dest_dir: &Path, cancel: &AtomicBoo
 }
 
 /// [`download`] from any address (tests use a local one).
-pub fn download_from(url: &str, name: &str, size: u64, sha256: Option<&str>, dest_dir: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {
+pub fn download_from(
+    url: &str,
+    name: &str,
+    size: u64,
+    sha256: Option<&str>,
+    dest_dir: &Path,
+    cancel: &AtomicBool,
+    on: &mut dyn FnMut(u64, u64),
+) -> Result<PathBuf, String> {
     if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') || !name.to_ascii_lowercase().ends_with(".gguf") {
         return Err("The file name is not usable.".into());
     }
@@ -312,7 +330,12 @@ pub fn download_from(url: &str, name: &str, size: u64, sha256: Option<&str>, des
         if total == 0 {
             total = resp.body().content_length().map(|l| l + have).unwrap_or(0);
         }
-        let mut out = std::fs::OpenOptions::new().create(true).write(true).truncate(have == 0).open(&part).map_err(|e| format!("Could not write {}: {e}", part.display()))?;
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(have == 0)
+            .open(&part)
+            .map_err(|e| format!("Could not write {}: {e}", part.display()))?;
         out.seek(SeekFrom::Start(have)).map_err(|e| e.to_string())?;
         let mut reader = resp.body_mut().as_reader();
         let mut buf = vec![0u8; 1 << 20];
@@ -431,7 +454,12 @@ mod tests {
                 }
                 let body = &data[start..];
                 let head = if start > 0 {
-                    format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n", body.len(), data.len() - 1, data.len())
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n",
+                        body.len(),
+                        data.len() - 1,
+                        data.len()
+                    )
                 } else {
                     format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
                 };

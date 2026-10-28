@@ -90,7 +90,8 @@ pub fn set_file_dates(file: &Path, upload_date: &str) -> Result<(), String> {
     if d.len() != 8 {
         return Err("no upload date".into());
     }
-    let (y, m, day): (i32, u32, u32) = (d[0..4].parse().map_err(|_| "bad date")?, d[4..6].parse().map_err(|_| "bad date")?, d[6..8].parse().map_err(|_| "bad date")?);
+    let (y, m, day): (i32, u32, u32) =
+        (d[0..4].parse().map_err(|_| "bad date")?, d[4..6].parse().map_err(|_| "bad date")?, d[6..8].parse().map_err(|_| "bad date")?);
     let secs = chrono::NaiveDate::from_ymd_opt(y, m, day).and_then(|x| x.and_hms_opt(12, 0, 0)).map(|x| x.and_utc().timestamp()).ok_or("bad date")?;
     let when = if secs >= 0 { std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64) } else { return Err("date before 1970".into()) };
     let f = std::fs::OpenOptions::new().write(true).open(file).map_err(|e| e.to_string())?;

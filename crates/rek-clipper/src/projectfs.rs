@@ -55,11 +55,7 @@ pub fn create_folders(parent: &Path, name: &str) -> Result<(PathBuf, PathBuf), S
 /// The project root for a project file: the folder above "Project Files".
 pub fn root_of(project_file: &Path) -> Option<PathBuf> {
     let dir = project_file.parent()?;
-    if dir.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(DIR_FILES)) {
-        dir.parent().map(|p| p.to_path_buf())
-    } else {
-        None
-    }
+    if dir.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(DIR_FILES)) { dir.parent().map(|p| p.to_path_buf()) } else { None }
 }
 
 /// A path that does not exist yet: `name.ext`, `name (2).ext`, ...

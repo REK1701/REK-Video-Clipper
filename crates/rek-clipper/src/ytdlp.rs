@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -73,7 +73,13 @@ impl Tracker {
     }
     /// (overall percent 0..100, eta seconds)
     pub fn update(&mut self, p: &Progress) -> (f64, f64) {
-        let frac = if p.frag_count > 0.0 { (p.frag_index / p.frag_count).clamp(0.0, 1.0) } else if p.total > 0.0 { (p.downloaded / p.total).clamp(0.0, 1.0) } else { 0.0 };
+        let frac = if p.frag_count > 0.0 {
+            (p.frag_index / p.frag_count).clamp(0.0, 1.0)
+        } else if p.total > 0.0 {
+            (p.downloaded / p.total).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if frac + 0.3 < self.last_frac {
             self.stream += 1;
         }
@@ -178,7 +184,11 @@ pub fn parse_info(json: &str, url: &str) -> Result<VideoInfo, YtError> {
         info.height = v.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
         info.fps = v.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0);
     }
-    info.best_label = if info.height > 0 { format!("{}p{} MP4", info.height, if info.fps > 31.0 { format!("{}", info.fps.round() as u32) } else { String::new() }) } else { "best available".into() };
+    info.best_label = if info.height > 0 {
+        format!("{}p{} MP4", info.height, if info.fps > 31.0 { format!("{}", info.fps.round() as u32) } else { String::new() })
+    } else {
+        "best available".into()
+    };
     for (key, auto) in [("subtitles", false), ("automatic_captions", true)] {
         if let Some(o) = v.get(key).and_then(|x| x.as_object()) {
             for (lang, arr) in o {
@@ -219,7 +229,13 @@ pub fn pick_caption(info: &VideoInfo, preferred: &str) -> Option<CaptionTrack> {
         }
         lang_score + if c.auto { 0 } else { 30 }
     };
-    info.captions.iter().filter(|c| score(c) >= 0).max_by_key(|c| score(c)).cloned().or_else(|| info.captions.iter().find(|c| !c.auto).cloned()).or_else(|| info.captions.first().cloned())
+    info.captions
+        .iter()
+        .filter(|c| score(c) >= 0)
+        .max_by_key(|c| score(c))
+        .cloned()
+        .or_else(|| info.captions.iter().find(|c| !c.auto).cloned())
+        .or_else(|| info.captions.first().cloned())
 }
 
 pub fn download_args(url: &str, dest_dir: &Path, extra: &[String]) -> Vec<String> {
@@ -260,7 +276,15 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
     let num = |s: &str| s.trim().parse::<f64>().ok().filter(|x| x.is_finite());
     let downloaded = num(f[0]).unwrap_or(0.0);
     let total = num(f[1]).or_else(|| num(f[2])).unwrap_or(0.0);
-    Some(Progress { percent: if total > 0.0 { (downloaded / total * 100.0).clamp(0.0, 100.0) } else { 0.0 }, downloaded, total, speed: num(f[3]).unwrap_or(0.0), eta: num(f[4]).unwrap_or(0.0), frag_index: f.get(5).and_then(|x| num(x)).unwrap_or(0.0), frag_count: f.get(6).and_then(|x| num(x)).unwrap_or(0.0) })
+    Some(Progress {
+        percent: if total > 0.0 { (downloaded / total * 100.0).clamp(0.0, 100.0) } else { 0.0 },
+        downloaded,
+        total,
+        speed: num(f[3]).unwrap_or(0.0),
+        eta: num(f[4]).unwrap_or(0.0),
+        frag_index: f.get(5).and_then(|x| num(x)).unwrap_or(0.0),
+        frag_count: f.get(6).and_then(|x| num(x)).unwrap_or(0.0),
+    })
 }
 
 /// Runs `cmd` to completion, calling `on_line` for every output line (stdout and stderr). Kills the
@@ -318,7 +342,16 @@ pub fn run_streaming(mut cmd: Command, cancel: &Arc<AtomicBool>, mut on_line: im
 }
 
 /// Direct-download the original MP4. Returns the final file path.
-pub fn download(exe: &Path, ffmpeg: Option<&Path>, url: &str, dest_dir: &Path, extra: &[String], cancel: &Arc<AtomicBool>, mut on_progress: impl FnMut(Progress, f64, f64), mut on_line: impl FnMut(&str)) -> Result<PathBuf, YtError> {
+pub fn download(
+    exe: &Path,
+    ffmpeg: Option<&Path>,
+    url: &str,
+    dest_dir: &Path,
+    extra: &[String],
+    cancel: &Arc<AtomicBool>,
+    mut on_progress: impl FnMut(Progress, f64, f64),
+    mut on_line: impl FnMut(&str),
+) -> Result<PathBuf, YtError> {
     if !valid_url(url) {
         return Err(YtError::Msg("That does not look like a web address.".into()));
     }
@@ -352,7 +385,15 @@ pub fn download(exe: &Path, ffmpeg: Option<&Path>, url: &str, dest_dir: &Path, e
 
 /// Save one caption track as an `.srt` named `<stem>.<lang>.srt` in `dest_dir` (only that track: never the
 /// machine translations, which YouTube rate-limits). Returns its path.
-pub fn download_srt(exe: &Path, ffmpeg: Option<&Path>, url: &str, track: &CaptionTrack, dest_dir: &Path, stem: &str, cancel: &Arc<AtomicBool>) -> Result<PathBuf, YtError> {
+pub fn download_srt(
+    exe: &Path,
+    ffmpeg: Option<&Path>,
+    url: &str,
+    track: &CaptionTrack,
+    dest_dir: &Path,
+    stem: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<PathBuf, YtError> {
     let mut c = base_command(exe);
     with_ffmpeg(&mut c, ffmpeg);
     c.args(["--skip-download", "--write-subs"]);
@@ -390,7 +431,11 @@ pub fn download_captions(exe: &Path, url: &str, track: &CaptionTrack, video_id: 
     let mut found: Vec<PathBuf> = std::fs::read_dir(dest_dir)
         .map_err(|e| YtError::Msg(e.to_string()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && (n.ends_with(".json3") || n.ends_with(".vtt") || n.ends_with(".srt"))))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix) && (n.ends_with(".json3") || n.ends_with(".vtt") || n.ends_with(".srt")))
+        })
         .collect();
     // json3 first (word-level timing), then vtt, then srt
     found.sort_by_key(|p| match p.extension().and_then(|e| e.to_str()) {

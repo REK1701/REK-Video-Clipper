@@ -1233,3 +1233,71 @@ fn sequence_made_from_a_sequence_is_its_comp_with_the_same_settings() {
     let r = s.execute("file.newSequence", json!({"fromItem": orig.0, "name": "Mine"})).unwrap();
     assert_eq!(s.project.item(ItemId(r["sequence"].as_u64().unwrap())).unwrap().name, "Mine");
 }
+
+#[test]
+fn a_clip_opened_from_the_timeline_shows_all_its_media_and_its_marks_edit_the_clip() {
+    let mut s = demo();
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    let r24 = filmcraft_time::FrameRate::FPS_23_976;
+    let tick = |f: i64| r24.tick_of(f);
+    // a clip of frames 24..72 of the media
+    s.execute("source.open", json!({"item": ocean.0})).unwrap();
+    s.execute("project.setMarks", json!({"item": ocean.0, "in": tick(24).0, "out": tick(71).0})).unwrap();
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    let r = s.execute("source.overwrite", json!({})).unwrap();
+    let id = r["clips"][0].as_u64().unwrap();
+    let start = clip(&s, id).start;
+    // forget the Project panel's marks: what the Source monitor shows is the clip's
+    s.execute("project.setMarks", json!({"item": ocean.0, "in": null, "out": null})).unwrap();
+    s.execute("source.open", json!({"clip": id})).unwrap();
+    let view = crate::clip_ops::source_view(&s, ocean).unwrap();
+    let full = s.project.item(ocean).unwrap().as_media().unwrap().duration();
+    assert_eq!((view.start, view.end), (Tick::ZERO, full), "all of the media can be scrubbed");
+    assert_eq!((view.mark_in, view.mark_out), (Some(tick(24)), Some(tick(71))), "the clip's range is the marks");
+    let undo0 = s.history.undo.len();
+    // slip: both marks move together, the clip stays where it is and as long as it was
+    s.execute("project.setMarks", json!({"in": tick(34).0, "out": tick(81).0})).unwrap();
+    let c = clip(&s, id);
+    assert_eq!((c.start, c.duration, c.source_in), (start, tick(48), tick(34)));
+    assert_eq!(s.history.undo.len(), undo0 + 1, "one undo step");
+    let view = crate::clip_ops::source_view(&s, ocean).unwrap();
+    assert_eq!((view.mark_in, view.mark_out), (Some(tick(34)), Some(tick(81))));
+    // In alone trims the head, Out alone the tail
+    s.execute("project.setMarks", json!({"in": tick(40).0})).unwrap();
+    let c = clip(&s, id);
+    assert_eq!((c.source_in, c.duration, c.start), (tick(40), tick(42), start + tick(6)));
+    s.execute("project.setMarks", json!({"out": tick(75).0})).unwrap();
+    let c = clip(&s, id);
+    assert_eq!((c.source_in, c.duration), (tick(40), tick(36)));
+    assert!(s.execute("project.setMarks", json!({"in": tick(90).0})).is_err(), "In past Out");
+    // the Project panel's own marks were never touched
+    assert_eq!(s.project.item(ocean).unwrap().as_media().unwrap().mark_in, None);
+    // opening the item itself goes back to editing its marks
+    s.execute("source.open", json!({"item": ocean.0})).unwrap();
+    s.execute("project.setMarks", json!({"in": tick(3).0})).unwrap();
+    assert_eq!(s.project.item(ocean).unwrap().as_media().unwrap().mark_in, Some(tick(3)));
+    assert_eq!(clip(&s, id).source_in, tick(40));
+}
+
+#[test]
+fn a_timeline_clip_of_a_restricted_subclip_opens_with_the_whole_media() {
+    let mut s = demo();
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    let r24 = filmcraft_time::FrameRate::FPS_23_976;
+    s.execute("source.open", json!({"item": ocean.0})).unwrap();
+    s.execute("project.setMarks", json!({"item": ocean.0, "in": r24.tick_of(24).0, "out": r24.tick_of(71).0})).unwrap();
+    let r = s.execute("clip.makeSubclip", json!({})).unwrap();
+    let sub = ItemId(r["item"].as_u64().unwrap());
+    s.execute("source.open", json!({"item": sub.0})).unwrap();
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    let r = s.execute("source.overwrite", json!({})).unwrap();
+    let id = r["clips"][0].as_u64().unwrap();
+    let narrow = crate::clip_ops::source_view(&s, sub).unwrap();
+    assert_eq!((narrow.start, narrow.end), (r24.tick_of(24), r24.tick_of(72)), "opened from the Project panel it stays in its range");
+    s.execute("source.open", json!({"clip": id})).unwrap();
+    let view = crate::clip_ops::source_view(&s, sub).unwrap();
+    let full = s.project.item(ocean).unwrap().as_media().unwrap().duration();
+    assert_eq!((view.start, view.end), (Tick::ZERO, full));
+    assert_eq!((view.mark_in, view.mark_out), (Some(r24.tick_of(24)), Some(r24.tick_of(71))));
+    assert!(view.subclip.is_none(), "its In / Out handles can be dragged");
+}

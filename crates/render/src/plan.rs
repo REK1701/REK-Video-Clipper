@@ -98,7 +98,10 @@ pub enum PlanStep {
     /// result replaces it weighted by `opacity` (1: replaces it; less: mixes with it), as the CPU does
     /// in `adjustment_layer`. Planned only for adjustment layers that blend Normal, have no masks, are
     /// not moved or scaled and whose effects all have a GPU implementation.
-    Adjust { ops: Vec<FxOp>, opacity: f32 },
+    Adjust {
+        ops: Vec<FxOp>,
+        opacity: f32,
+    },
 }
 
 #[derive(Default)]
@@ -327,9 +330,11 @@ fn adjust_plannable(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
     crate::opacity_blend(item, mt).1 == Blend::Normal
         && !item.has_opacity_masks()
         && crate::adjustment_region(seq, item, project, mt, 1.0, w, h).is_none()
-        && item.effects.iter().filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)).all(|e| {
-            e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str())
-        })
+        && item
+            .effects
+            .iter()
+            .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
+            .all(|e| e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()))
 }
 
 /// Push adjustment layer `item` ([`adjust_plannable`]): its effects evaluated for the whole frame, run on the canvas so far.

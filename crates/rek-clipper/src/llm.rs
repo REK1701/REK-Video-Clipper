@@ -8,8 +8,8 @@ use crate::transcript::Transcript;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -31,7 +31,11 @@ pub fn list_models(dir: &Path) -> Vec<ModelFile> {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("gguf")))
         .filter(|e| !e.file_name().to_string_lossy().to_lowercase().contains("mmproj"))
-        .map(|e| ModelFile { name: e.file_name().to_string_lossy().into_owned(), path: e.path().to_string_lossy().into_owned(), size_mb: e.metadata().map(|m| m.len() / (1024 * 1024)).unwrap_or(0) })
+        .map(|e| ModelFile {
+            name: e.file_name().to_string_lossy().into_owned(),
+            path: e.path().to_string_lossy().into_owned(),
+            size_mb: e.metadata().map(|m| m.len() / (1024 * 1024)).unwrap_or(0),
+        })
         .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
@@ -101,7 +105,14 @@ fn healthy(port: u16) -> bool {
 impl LlmServer {
     /// Start the server on `place` and wait until it is healthy. Falls back to the CPU if a card
     /// fails to start it.
-    pub fn start(server_exe: &Path, model: &Path, n_ctx: u32, place: &Resolved, cancel: &Arc<AtomicBool>, mut status: impl FnMut(&str)) -> Result<LlmServer, String> {
+    pub fn start(
+        server_exe: &Path,
+        model: &Path,
+        n_ctx: u32,
+        place: &Resolved,
+        cancel: &Arc<AtomicBool>,
+        mut status: impl FnMut(&str),
+    ) -> Result<LlmServer, String> {
         if !server_exe.is_file() {
             return Err("The built-in AI engine (llama-server) is missing from this installation.".into());
         }
@@ -116,7 +127,11 @@ impl LlmServer {
             let key = random_key();
             status(&format!("Starting the AI engine ({})...", attempt.label()));
             let mut c = Command::new(server_exe);
-            c.args(server_args(&model.to_string_lossy(), n_ctx, port, &key, &attempt)).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.args(server_args(&model.to_string_lossy(), n_ctx, port, &key, &attempt))
+                .current_dir(dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             #[cfg(windows)]
             c.creation_flags(0x0800_0000);
             let child = c.spawn().map_err(|e| format!("could not start llama-server: {e}"))?;
@@ -317,7 +332,17 @@ pub fn parse_reply(reply: &str, chunk: &Chunk, t: &Transcript) -> (String, Vec<M
         let first_word = t.segments[a].first;
         let last_word = t.segments[b].last;
         let (s, e) = (t.segments[a].s, t.segments[b].e);
-        out.push(Match { start_seg: a, end_seg: b, first_word, last_word, s, e, title: m.title.trim().chars().take(100).collect(), score: as_f64(&m.score).clamp(0.0, 10.0), reason: m.reason.trim().chars().take(300).collect() });
+        out.push(Match {
+            start_seg: a,
+            end_seg: b,
+            first_word,
+            last_word,
+            s,
+            e,
+            title: m.title.trim().chars().take(100).collect(),
+            score: as_f64(&m.score).clamp(0.0, 10.0),
+            reason: m.reason.trim().chars().take(300).collect(),
+        });
     }
     (raw.message.trim().chars().take(300).collect(), out)
 }
@@ -346,7 +371,15 @@ pub fn merge_matches(mut all: Vec<Match>, n: usize) -> Vec<Match> {
 
 /// Ask the model for the sections of `t` that match `request`. `on` receives (percent, message).
 /// Returns the model's one-line message and the validated matches (best first, at most 5).
-pub fn find_sections(port: u16, key: &str, t: &Transcript, request: &str, chunk_chars: usize, cancel: &Arc<AtomicBool>, on: &mut dyn FnMut(f64, &str)) -> Result<(String, Vec<Match>), String> {
+pub fn find_sections(
+    port: u16,
+    key: &str,
+    t: &Transcript,
+    request: &str,
+    chunk_chars: usize,
+    cancel: &Arc<AtomicBool>,
+    on: &mut dyn FnMut(f64, &str),
+) -> Result<(String, Vec<Match>), String> {
     if t.segments.is_empty() {
         return Err("This transcript is empty.".into());
     }
@@ -387,7 +420,9 @@ pub fn find_sections(port: u16, key: &str, t: &Transcript, request: &str, chunk_
 /// Stop llama-server processes left over from a crashed session (only those running from `dir`).
 pub fn sweep_orphans(dir: &Path) {
     let esc = dir.to_string_lossy().replace('\'', "''");
-    let script = format!("Get-Process -Name llama-server -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{esc}\\*' }} | Stop-Process -Force -ErrorAction SilentlyContinue");
+    let script = format!(
+        "Get-Process -Name llama-server -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{esc}\\*' }} | Stop-Process -Force -ErrorAction SilentlyContinue"
+    );
     let mut c = Command::new("powershell");
     c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
     #[cfg(windows)]
@@ -443,7 +478,17 @@ mod tests {
         let chunk = Chunk { first: 2, last: 4, text: String::new() };
         let (_, m) = parse_reply("{\"matches\":[{\"start\":1,\"end\":3,\"score\":9},{\"start\":2,\"end\":4,\"score\":5}]}", &chunk, &t);
         assert_eq!(m.len(), 1);
-        let mk = |a: usize, b: usize, sc: f64| Match { start_seg: a, end_seg: b, first_word: 0, last_word: 0, s: a as f64 * 10.0, e: b as f64 * 10.0 + 9.0, title: String::new(), score: sc, reason: String::new() };
+        let mk = |a: usize, b: usize, sc: f64| Match {
+            start_seg: a,
+            end_seg: b,
+            first_word: 0,
+            last_word: 0,
+            s: a as f64 * 10.0,
+            e: b as f64 * 10.0 + 9.0,
+            title: String::new(),
+            score: sc,
+            reason: String::new(),
+        };
         let merged = merge_matches(vec![mk(0, 3, 6.0), mk(1, 3, 9.0), mk(8, 9, 7.0)], 5);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].score, 9.0);

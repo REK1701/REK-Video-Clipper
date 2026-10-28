@@ -118,7 +118,11 @@ fn main() -> eframe::Result {
     // there too): drawn elsewhere, the monitors' card has to copy every picture across, which loaded it
     // more than drawing there would (measured: 46 % against 4 %).
     let card = rek_clipper::gpu::load_video_adapter();
-    filmcraft_gpu::adapter::set_preferred(rek_clipper::gpu::window_card(card.as_deref(), rek_clipper::gpu::load_video_window(), &filmcraft_platform::gpu_usage::display_adapters()));
+    filmcraft_gpu::adapter::set_preferred(rek_clipper::gpu::window_card(
+        card.as_deref(),
+        rek_clipper::gpu::load_video_window(),
+        &filmcraft_platform::gpu_usage::display_adapters(),
+    ));
     filmcraft_gpu::adapter::set_render_preferred(card.clone());
     #[cfg(target_os = "windows")]
     filmcraft_platform::media_foundation::set_preferred_adapter(card);

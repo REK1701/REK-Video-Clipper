@@ -54,6 +54,35 @@ impl SourceView {
 
 /// The Source monitor view of `item` (see [`SourceView`]).
 pub fn source_view(s: &Session, item: ItemId) -> Option<SourceView> {
+    let mut view = plain_source_view(s, item)?;
+    if let Some(clip) = crate::source_monitor::open_timeline_clip(s, item) {
+        // opened from the Timeline: all of the media is there to scrub and trim in, and the clip's In / Out are the marks
+        view = full_media_view(s, view, item);
+        let fd = view.rate.frame_duration();
+        let used = clip.source_out();
+        let (lo, hi) = (clip.source_in.min(used), clip.source_in.max(used));
+        let mark_in = lo.clamp(view.start, view.end);
+        let last = Tick(view.end.0.saturating_sub(fd.0)).max(view.start);
+        view.mark_in = Some(mark_in);
+        view.mark_out = Some(Tick(hi.0.saturating_sub(fd.0)).clamp(mark_in.min(last), last));
+    }
+    Some(view)
+}
+
+/// `view` with the whole media shown: a subclip that restricts trims to its range shows its parent's frames from the start.
+fn full_media_view(s: &Session, mut view: SourceView, item: ItemId) -> SourceView {
+    if let Some((range, _)) = view.subclip.take()
+        && let Some((_, m, _)) = media_root(&s.project, item)
+    {
+        let still = matches!(m.info.kind, filmcraft_media::MediaKind::Still) || m.info.duration.0 <= 0;
+        view.start = Tick::ZERO;
+        view.end = if still { range.end() } else { m.duration().max(range.end()) };
+        view.markers = m.markers.clone();
+    }
+    view
+}
+
+fn plain_source_view(s: &Session, item: ItemId) -> Option<SourceView> {
     let pi = s.project.item(item)?;
     let still = |m: &MediaClip| matches!(m.info.kind, filmcraft_media::MediaKind::Still) || m.info.duration.0 <= 0;
     Some(match &pi.kind {

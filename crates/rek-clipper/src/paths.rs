@@ -61,10 +61,8 @@ pub fn llama_server() -> Option<PathBuf> {
 
 /// Make `p` safe as a file name (Windows rules).
 pub fn safe_name(s: &str) -> String {
-    let mut out: String = s
-        .chars()
-        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c })
-        .collect();
+    let mut out: String =
+        s.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c }).collect();
     out = out.trim().trim_end_matches('.').to_string();
     if out.is_empty() {
         out = "untitled".into();

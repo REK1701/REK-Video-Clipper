@@ -435,7 +435,8 @@ mod tests {
         if wgpu::Instance::enabled_backend_features().is_empty() {
             return;
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
         for c in list().into_iter().filter(|c| c.device_type != Cpu) {
             let got = export_adapter_named(&instance, &c.name).map(|a| a.get_info().name);
             assert_eq!(got.as_deref(), Some(c.name.as_str()));

@@ -1,12 +1,12 @@
 //! One-call "download this video and its captions" job, used by both the editor's background worker
 //! and the blocking agent command.
 use crate::options::{self, DownloadOptions};
+use crate::paths;
 use crate::transcript::{self, Transcript};
 use crate::ytdlp::{self, VideoInfo};
-use crate::paths;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug)]
 pub struct Downloaded {
@@ -21,12 +21,23 @@ pub struct Downloaded {
 
 fn find_existing(master: &Path, video_id: &str) -> Option<PathBuf> {
     let tag = format!("[{video_id}]");
-    std::fs::read_dir(master).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "mp4") && p.file_name().is_some_and(|n| n.to_string_lossy().contains(&tag)))
+    std::fs::read_dir(master)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "mp4") && p.file_name().is_some_and(|n| n.to_string_lossy().contains(&tag)))
 }
 
 /// Download the original MP4 (best quality, no conversion) into `master`, then the captions.
 /// `on` receives (percent 0..100, message). Returns "cancelled" as the error when `cancel` is set.
-pub fn fetch(url: &str, lang: &str, master: &Path, opts: &DownloadOptions, cancel: &Arc<AtomicBool>, on: &mut dyn FnMut(f64, &str)) -> Result<Downloaded, String> {
+pub fn fetch(
+    url: &str,
+    lang: &str,
+    master: &Path,
+    opts: &DownloadOptions,
+    cancel: &Arc<AtomicBool>,
+    on: &mut dyn FnMut(f64, &str),
+) -> Result<Downloaded, String> {
     let exe = paths::ytdlp().ok_or("The downloader (yt-dlp) is missing from this installation.")?;
     let ffmpeg = paths::ffmpeg();
     on(0.0, "Reading video information...");
@@ -119,7 +130,15 @@ fn iso639_2(lang: &str) -> &'static str {
 }
 
 /// Save the subtitles of the track the transcript uses next to the video and / or inside it.
-fn save_subtitles(exe: &Path, ffmpeg: Option<&Path>, info: &VideoInfo, lang: &str, file: &Path, opts: &DownloadOptions, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+fn save_subtitles(
+    exe: &Path,
+    ffmpeg: Option<&Path>,
+    info: &VideoInfo,
+    lang: &str,
+    file: &Path,
+    opts: &DownloadOptions,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
     let track = ytdlp::pick_caption(info, lang).ok_or("this video has no captions")?;
     if track.auto && !opts.include_auto_captions {
         return Err("it only has auto captions, and those are not included (see the options)".into());
@@ -152,7 +171,10 @@ fn embed_subtitles(ffmpeg: &Path, file: &Path, srt: &Path, lang: &str) -> Result
     let tmp = file.with_extension("embedding.mp4");
     let mut c = std::process::Command::new(ffmpeg);
     c.args(["-y", "-v", "error", "-i"]).arg(file).arg("-i").arg(srt);
-    c.args(["-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text"]).arg(format!("-metadata:s:s:0")).arg(format!("language={}", iso639_2(lang))).arg(&tmp);
+    c.args(["-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text"])
+        .arg(format!("-metadata:s:s:0"))
+        .arg(format!("language={}", iso639_2(lang)))
+        .arg(&tmp);
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {

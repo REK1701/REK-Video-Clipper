@@ -60,15 +60,7 @@ pub struct Launch {
 /// in Latin-1), and `std::env::args` panics on one. A file name that is not is passed on lossily
 /// (its import then reports it missing); `--data-dir` keeps the folder exactly.
 pub fn parse(env_control_port: Option<String>, args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
-    let mut l = Launch {
-        control_port: None,
-        control_input_only: false,
-        files: Vec::new(),
-        startup_flag: false,
-        recover: None,
-        data_dir: None,
-        graphics: None,
-    };
+    let mut l = Launch { control_port: None, control_input_only: false, files: Vec::new(), startup_flag: false, recover: None, data_dir: None, graphics: None };
     let (mut help, mut version) = (false, false);
     let mut args = args.into_iter();
     while let Some(raw) = args.next() {
@@ -223,15 +215,7 @@ mod tests {
         let none = launch(&[]);
         assert_eq!(
             none,
-            Launch {
-                control_port: None,
-                control_input_only: false,
-                files: vec![],
-                startup_flag: false,
-                recover: None,
-                data_dir: None,
-                graphics: None
-            }
+            Launch { control_port: None, control_input_only: false, files: vec![], startup_flag: false, recover: None, data_dir: None, graphics: None }
         );
         let l = launch(&["--control", "9876", "--empty", "--no-recover", "--data-dir", "/tmp/fc", "cut.fcproj", "a.mp4"]);
         assert_eq!(l.control_port, Some(9876));

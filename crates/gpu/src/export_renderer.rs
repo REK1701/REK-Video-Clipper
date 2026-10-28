@@ -306,7 +306,8 @@ mod tests {
         let (p, seq, m) = project(false);
         let mut p = (*p).clone();
         let rate = filmcraft_time::FrameRate::FPS_24;
-        let adj = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate, duration: rate.tick_of(24) }, None);
+        let adj =
+            p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate, duration: rate.tick_of(24) }, None);
         p.sequence_mut(seq).unwrap().video_tracks.push(filmcraft_project::Track::new(filmcraft_project::TrackId(9001), TrackKind::Video, "V2".into()));
         let mut ti = p.make_track_item(adj, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
         for id in ["invert", "lumetri"] {

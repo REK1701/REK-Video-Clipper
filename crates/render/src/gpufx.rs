@@ -536,14 +536,8 @@ impl FxOp {
 
                 // Tint Balance is applied by the CPU grade only
                 let tint_balance = if creative_on { f(e, "tint_balance", cx) } else { 0.0 };
-                let gpu_capable = !is_hdr
-                    && !has_input_lut
-                    && !has_look_lut
-                    && look == 0
-                    && !has_curves
-                    && !has_wheels
-                    && !hsl_on
-                    && tint_balance.abs() <= 1e-3;
+                let gpu_capable =
+                    !is_hdr && !has_input_lut && !has_look_lut && look == 0 && !has_curves && !has_wheels && !hsl_on && tint_balance.abs() <= 1e-3;
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
@@ -644,7 +638,28 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
-            FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, sharpen, .. } => {
+            FxOp::Lumetri {
+                gains,
+                exposure,
+                contrast,
+                hl,
+                sh,
+                wh,
+                bl,
+                sat,
+                faded,
+                vib,
+                st,
+                ht,
+                va,
+                vmid,
+                vround,
+                vfeather,
+                aspect,
+                gpu_capable,
+                sharpen,
+                ..
+            } => {
                 *gpu_capable
                     && sharpen.is_finite()
                     && fin(gains)

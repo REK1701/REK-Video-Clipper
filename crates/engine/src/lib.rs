@@ -302,6 +302,13 @@ impl EffectSel {
     }
 }
 
+/// A Timeline clip opened in the Source monitor ([`EditorState::source_clip`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceClip {
+    pub sequence: ItemId,
+    pub clip: ClipId,
+}
+
 /// Editing state that commands depend on (not project data, but headless-relevant).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EditorState {
@@ -315,6 +322,10 @@ pub struct EditorState {
     /// clips (#313). Kept up to date after every command; items gone from the project drop out.
     #[serde(default)]
     pub source_history: Vec<ItemId>,
+    /// The Timeline clip the Source monitor was opened from (double-click): while it is open the Source monitor shows the
+    /// clip's whole media with the clip's In / Out as its marks, and changing them edits that clip.
+    #[serde(default)]
+    pub source_clip: Option<SourceClip>,
     /// Selected timeline items.
     pub selection: Vec<ClipId>,
     /// Selected project panel items.

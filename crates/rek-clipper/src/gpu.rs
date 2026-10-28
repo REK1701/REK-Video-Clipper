@@ -108,14 +108,7 @@ fn fits(d: &GpuDevice, model_mb: u64) -> bool {
 
 /// Turn the user's choice into a card or the CPU, for a model of `model_mb`.
 pub fn resolve(p: &Placement, devices: &[GpuDevice], model_mb: u64) -> Resolved {
-    let auto = || {
-        devices
-            .iter()
-            .filter(|d| fits(d, model_mb))
-            .max_by_key(|d| d.free_mb)
-            .map(|d| Resolved::Gpu(d.clone()))
-            .unwrap_or(Resolved::Cpu)
-    };
+    let auto = || devices.iter().filter(|d| fits(d, model_mb)).max_by_key(|d| d.free_mb).map(|d| Resolved::Gpu(d.clone())).unwrap_or(Resolved::Cpu);
     match p {
         Placement::Cpu => Resolved::Cpu,
         Placement::Auto => auto(),
@@ -225,7 +218,8 @@ pub fn window_card(choice: Option<&str>, window_too: bool, display: &[String]) -
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 5060 (7895 MiB, 7127 MiB free)\n  Vulkan1: AMD Radeon RX 9060 XT (16304 MiB, 15414 MiB free)\n";
+    const SAMPLE: &str =
+        "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 5060 (7895 MiB, 7127 MiB free)\n  Vulkan1: AMD Radeon RX 9060 XT (16304 MiB, 15414 MiB free)\n";
 
     fn two() -> Vec<GpuDevice> {
         parse_devices(SAMPLE)

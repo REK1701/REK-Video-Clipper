@@ -3,7 +3,17 @@ use super::*;
 impl<'a, S: Sample> SliceDecoder<'a, S> {
     /// `parent_cbf_c[component][tIdx]`: the coded block flags of the parent (4:2:2 has two per component, one
     /// for each of the two square chroma blocks of a transform unit).
-    pub(super) fn transform_tree(&mut self, x0: i32, y0: i32, xb: i32, yb: i32, log2: u32, depth: u32, blk_idx: u32, parent_cbf_c: [[bool; 2]; 2]) -> Result<()> {
+    pub(super) fn transform_tree(
+        &mut self,
+        x0: i32,
+        y0: i32,
+        xb: i32,
+        yb: i32,
+        log2: u32,
+        depth: u32,
+        blk_idx: u32,
+        parent_cbf_c: [[bool; 2]; 2],
+    ) -> Result<()> {
         let split = if log2 <= self.sps.log2_max_tb && log2 > self.sps.log2_min_tb && depth < self.max_trafo_depth && !(self.intra_split && depth == 0) {
             self.dd(SPLIT_TRANSFORM + (5 - log2 as usize)) == 1
         } else {

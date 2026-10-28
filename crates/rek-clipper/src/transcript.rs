@@ -385,11 +385,7 @@ pub fn parse_any(file_name: &str, content: &str, language: &str, source: &str) -
 pub fn language_from_name(file_name: &str) -> String {
     let stem = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
     let parts: Vec<&str> = stem.split('.').collect();
-    if parts.len() >= 3 {
-        parts[parts.len() - 2].to_string()
-    } else {
-        "en".into()
-    }
+    if parts.len() >= 3 { parts[parts.len() - 2].to_string() } else { "en".into() }
 }
 
 #[cfg(test)]

@@ -260,7 +260,14 @@ fn mix_item(
         let cr = if mono { cl } else { cr };
         // a 5.1 clip's other four channels (the Channel Volume effect has a level for each)
         let (cc, clfe, cls, crs) = chv
-            .map(|e| (db_to_gain(e.f64_at("center", mt)), db_to_gain(e.f64_at("lfe", mt)), db_to_gain(e.f64_at("left_surround", mt)), db_to_gain(e.f64_at("right_surround", mt))))
+            .map(|e| {
+                (
+                    db_to_gain(e.f64_at("center", mt)),
+                    db_to_gain(e.f64_at("lfe", mt)),
+                    db_to_gain(e.f64_at("left_surround", mt)),
+                    db_to_gain(e.f64_at("right_surround", mt)),
+                )
+            })
             .unwrap_or((1.0, 1.0, 1.0, 1.0));
         let balance = |auto: f64| live.pan.map(|o| o.at(t_tl, auto)).unwrap_or(auto);
         let (pl, pr) = match pan {
@@ -470,7 +477,15 @@ fn raw_channels(item: &TrackItem, src: SourceAudio, x0: i64, len: usize, sr: u32
 /// pick or 2–5 channel source gives two (upmixed to L/R).
 pub fn source_51(item: &TrackItem, available: usize) -> Vec<usize> {
     // a channel set to no source (`SILENT_CHANNEL`) is `usize::MAX`: it plays nothing
-    let ok = |c: u16| if c == filmcraft_project::SILENT_CHANNEL { usize::MAX } else if (c as usize) < available { c as usize } else { 0 };
+    let ok = |c: u16| {
+        if c == filmcraft_project::SILENT_CHANNEL {
+            usize::MAX
+        } else if (c as usize) < available {
+            c as usize
+        } else {
+            0
+        }
+    };
     match item.source_channels.len() {
         0 => match available {
             0 | 1 => vec![0],

@@ -249,11 +249,66 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
     Ok(Some(Value::Null))
 }
 
+/// The Timeline clip that the Source monitor's `item` was opened from, while it still stands for that item.
+pub(crate) fn open_timeline_clip(s: &Session, item: ItemId) -> Option<filmcraft_project::TrackItem> {
+    let sc = s.state.source_clip?;
+    if s.state.source_item != Some(item) {
+        return None;
+    }
+    let (_, clip) = s.project.sequence(sc.sequence)?.find_item(sc.clip)?;
+    (clip.item == item).then(|| clip.clone())
+}
+
+/// Change the In / Out (`new_in`; `new_out`, the last frame shown) of the Timeline clip open in the Source monitor,
+/// as its edit: both moving by the same amount slips the clip (the same piece of the media, further along or back, in
+/// the same place), one of them trims that edge.
+pub(crate) fn edit_open_clip(s: &mut Session, new_in: Option<Tick>, new_out: Option<Tick>) -> Result<Value> {
+    let id = "project.setMarks";
+    let item = s.state.source_item.ok_or_else(|| bad(id, "no Source clip is open"))?;
+    let sc = s.state.source_clip.ok_or_else(|| bad(id, "no Timeline clip is open in the Source monitor"))?;
+    let clip = open_timeline_clip(s, item).ok_or_else(|| bad(id, "the Timeline clip is no longer there"))?;
+    if s.state.active_sequence != Some(sc.sequence) {
+        return Err(bad(id, "open the clip's sequence to edit it from the Source monitor"));
+    }
+    if clip.reverse || clip.frame_hold.is_some() {
+        return Err(bad(id, "a reversed or frozen clip is edited in the Timeline"));
+    }
+    let view = source_view(s, item).ok_or_else(|| bad(id, "Source item is unavailable"))?;
+    let fd = view.rate.frame_duration();
+    let (cur_in, cur_out) = (clip.source_in, clip.source_out());
+    let want_in = new_in.unwrap_or(cur_in).clamp(view.start, view.end);
+    let want_out = new_out.map(|o| Tick(o.0.saturating_add(fd.0))).unwrap_or(cur_out).clamp(view.start, view.end);
+    if want_out <= want_in {
+        return Err(bad(id, "In must come before Out"));
+    }
+    let (d_in, d_out) = (want_in - cur_in, want_out - cur_out);
+    if d_in.0 == 0 && d_out.0 == 0 {
+        return Ok(Value::Null);
+    }
+    // media time to Timeline time (a sped-up clip covers more media per Timeline frame)
+    let speed = clip.speed.abs().max(f64::EPSILON);
+    let timeline = |d: Tick| Tick((d.0 as f64 / speed).round() as i64);
+    s.edit_group("Edit Source Range", |s| {
+        if d_in == d_out {
+            s.execute("timeline.slip", json!({"clip": sc.clip.0, "delta": d_in.0}))?;
+        } else {
+            if d_in.0 != 0 {
+                s.execute("timeline.trim", json!({"clip": sc.clip.0, "edge": "in", "mode": "regular", "delta": timeline(d_in).0}))?;
+            }
+            if d_out.0 != 0 {
+                s.execute("timeline.trim", json!({"clip": sc.clip.0, "edge": "out", "mode": "regular", "delta": timeline(d_out).0}))?;
+            }
+        }
+        Ok(Value::Null)
+    })
+}
+
 /// `source.open {"clip"}` (double-clicking a Timeline clip, as in Premiere): the clip's media
 /// opens in the Source monitor, parked on the frame shown under the playhead when the playhead
 /// is over the clip, otherwise on the clip's first frame.
 pub(crate) fn open_clip(s: &mut Session, clip: ClipId) -> Result<Value> {
     let id = "source.open";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (_, it) = seq.find_item(clip).ok_or_else(|| bad(id, "no such clip in the active sequence"))?;
     let t = s.playhead();
@@ -265,6 +320,7 @@ pub(crate) fn open_clip(s: &mut Session, clip: ClipId) -> Result<Value> {
         Some(_) => {}
     }
     s.execute(id, json!({"item": item.0}))?;
+    s.state.source_clip = Some(crate::SourceClip { sequence: seq_id, clip });
     // source.setPlayhead snaps to the source frame grid and keeps the playhead inside a subclip
     s.execute("source.setPlayhead", json!({"time": time.0}))?;
     Ok(json!({"item": item.0, "time": s.state.source_playhead.0}))

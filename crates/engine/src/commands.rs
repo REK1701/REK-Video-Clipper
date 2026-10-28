@@ -2849,6 +2849,7 @@ fn build() -> Vec<CommandSpec> {
                 .ok_or_else(|| bad("source.open", "need `item` (or a Project panel selection)"))?;
             s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
             s.state.source_item = Some(id);
+            s.state.source_clip = None;
             // a subclip opens at its In point
             s.state.source_playhead = crate::clip_ops::source_view(s, id).map(|v| v.start).unwrap_or_default();
             s.events.push(crate::Event::OpenSource(id));
@@ -3599,6 +3600,14 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("project.setMarks", "Set Source In/Out", [], None, r#"{"item":id,"in":ticks?|null,"out":ticks?|null}"#, always, |s, p| {
             let id = item_p(p, "item").or(s.state.source_item).ok_or_else(|| bad("project.setMarks", "need `item`"))?;
+            // marks of a clip opened from the Timeline edit that clip
+            if s.state.source_item == Some(id) && crate::source_monitor::open_timeline_clip(s, id).is_some() {
+                let view = crate::clip_ops::source_view(s, id).ok_or_else(|| bad("project.setMarks", "Source item is unavailable"))?;
+                let last = Tick(view.end.0.saturating_sub(view.rate.frame_duration().0)).max(view.start);
+                // a cleared mark is the start / end of the media
+                let pick = |key: &str, cleared: Tick| p.get(key).map(|v| v.as_i64().map(Tick).unwrap_or(cleared));
+                return crate::source_monitor::edit_open_clip(s, pick("in", view.start), pick("out", last));
+            }
             let p = p.clone();
             s.edit("Mark", |pr, _| {
                 let it = pr.item_mut(id).ok_or_else(|| bad("project.setMarks", "no such item"))?;
