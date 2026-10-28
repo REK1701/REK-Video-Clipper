@@ -336,11 +336,12 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Tint, Highlight Tint and Tint Balance.
 - **Estimate:** 60–110 h.
 
-## G19. Speech to text off in release builds
+## G19. Speech to text (on in REK Video Clipper; off in upstream releases)
 
 - **Missing:** the `whisper` feature is off by default and in releases, so Transcribe Sequence,
   text-based editing and auto captions need a source build.
-- **Estimate:** 5–10 h (model download UX, licence check).
+- **Done (2026-10-28):** the REK Video Clipper app builds with `whisper` on by default, and the installer ships Whisper base in `Installerpayloadmodels` (installed to `<install folder>models`, used in place, no download). A model in `%APPDATA%REK Video Clippermodels` takes precedence. Verified in a private copy with an empty data folder: 76 words, 3 speakers from a real dialogue take.
+- **Estimate:** 5–10 h upstream (model download UX, licence check).
 - **Note (2026-10-27):** a build with `--features whisper` downloads the Whisper base model (292 MB) into
   `%APPDATA%REK Video Clippermodelswhisper-base`. The REK Video Clipper release build does not include the
   feature, so Transcribe and Clip Transcript cannot transcribe the footage.
