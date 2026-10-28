@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use filmcraft_export::{ExportSettings, Format, Progress, Report};
+use filmcraft_export::{ExportSettings, Format, GpuRendering, HardwareEncoding, Progress, Report};
 use filmcraft_media::{MediaKind, SharedSource};
 use filmcraft_project::{IngestAction, ItemId, ItemKind, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
@@ -193,6 +193,10 @@ fn transcode_with_file(
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
         output_file,
+        // a proxy is a working copy, not a delivery: the graphics card scales it (and, for H.264, encodes it); the
+        // CPU renderer and encoder stay the fallback where there is no card
+        gpu_rendering: GpuRendering::Auto,
+        hardware_encoding: HardwareEncoding::Auto,
         ..Default::default()
     };
     let project = Arc::new(p);

@@ -169,14 +169,53 @@ fn transcript_send(s: &mut Session, p: &Value) -> Result<Value> {
 /// Run ffmpeg once for a scrub proxy: a small H.264 with a keyframe every 4 frames (so a scrub
 /// decodes at most three frames) at the source's frame rate, the sound as AAC. Progress goes to
 /// `prog.done` (frames, on top of `base`).
+/// The H.264 encoders to try for a scrub proxy, in order: a graphics card's hardware encoder first (the card chosen
+/// for rendering, else NVENC then AMF), then the software one. On 12 s of 4K ProRes the software encoder took 33 s
+/// and either hardware encoder about 7 s.
+fn proxy_encoders() -> Vec<&'static str> {
+    let card = rek_clipper::gpu::load_video_adapter().unwrap_or_default().to_lowercase();
+    let amd_first = card.contains("amd") || card.contains("radeon");
+    if amd_first { vec!["h264_amf", "h264_nvenc", "libx264"] } else { vec!["h264_nvenc", "h264_amf", "libx264"] }
+}
+
+/// The ffmpeg arguments that make the short-GOP, no-B-frame stream a scrub proxy needs, for `encoder`.
+fn proxy_encoder_args(encoder: &str) -> Vec<&'static str> {
+    match encoder {
+        "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ll", "-rc", "vbr", "-cq", "27", "-g", "4", "-bf", "0", "-pix_fmt", "yuv420p"],
+        "h264_amf" => vec!["-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed", "-rc", "cqp", "-qp_i", "27", "-qp_p", "27", "-g", "4", "-bf", "0", "-pix_fmt", "yuv420p"],
+        _ => vec!["-c:v", "libx264", "-preset", "ultrafast", "-crf", "27", "-g", "4", "-bf", "0", "-tune", "fastdecode", "-pix_fmt", "yuv420p"],
+    }
+}
+
+/// Make the proxy with the first encoder that works (a card without the encoder, or a driver that refuses it,
+/// falls through to the next); only a cancel or the last encoder's failure is an error.
 fn run_ffmpeg_proxy(ffmpeg: &Path, input: &str, output: &str, base: u64, prog: &filmcraft_export::Progress) -> std::result::Result<(), String> {
+    let encoders = proxy_encoders();
+    let mut last = String::from("no encoder");
+    for (i, enc) in encoders.iter().enumerate() {
+        match run_ffmpeg_proxy_with(ffmpeg, input, output, base, prog, enc) {
+            Ok(()) => return Ok(()),
+            Err(e) if e == "cancelled" => return Err(e),
+            Err(e) => {
+                log::warn!("proxy encoder {enc} failed ({e}){}", if i + 1 < encoders.len() { ", trying the next" } else { "" });
+                let _ = std::fs::remove_file(output);
+                prog.done.store(base, std::sync::atomic::Ordering::Relaxed);
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+fn run_ffmpeg_proxy_with(ffmpeg: &Path, input: &str, output: &str, base: u64, prog: &filmcraft_export::Progress, encoder: &str) -> std::result::Result<(), String> {
     use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
     let mut c = Command::new(ffmpeg);
     c.args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-i", input, "-map", "0:v:0", "-map", "0:a:0?"])
         .args(["-vf", "scale=w='if(gt(iw,ih),min(960,iw),-2)':h='if(gt(iw,ih),-2,min(960,ih))'"])
-        .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27", "-g", "4", "-bf", "0", "-tune", "fastdecode", "-pix_fmt", "yuv420p"])
+        .args(["-fps_mode", "passthrough"])
+        .args(proxy_encoder_args(encoder))
         .args(["-c:a", "aac", "-b:a", "128k", "-f", "mp4", output])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
