@@ -34,6 +34,22 @@ pub fn models_dir() -> Option<std::path::PathBuf> {
     crate::autosave::default_data_dir().map(|d| d.join("models"))
 }
 
+/// Speech models that ship with the program: a `models` folder beside it (the installer puts one in the install
+/// folder) or, in a dev build, the repo's `Installer\payload\models`. Used where they are, never copied.
+pub fn bundled_models_dir() -> Option<std::path::PathBuf> {
+    rek_clipper::paths::find_beside_exe("models").or_else(|| rek_clipper::paths::find_beside_exe("Installer/payload/models"))
+}
+
+/// The folder catalogue model `m` is loaded from: the user's models folder when it has it (a download or an earlier
+/// install), else the bundled one, else the user's folder, where a download goes.
+fn models_dir_for(m: &filmcraft_speech::models::ModelInfo) -> Option<std::path::PathBuf> {
+    let user = models_dir();
+    if user.as_ref().is_some_and(|d| filmcraft_speech::models::installed(d, m)) {
+        return user;
+    }
+    bundled_models_dir().filter(|d| filmcraft_speech::models::installed(d, m)).or(user)
+}
+
 /// Whether this build can transcribe with Whisper (feature `whisper`).
 pub fn speech_available() -> bool {
     filmcraft_speech::available()
@@ -140,7 +156,8 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
     if !filmcraft_speech::available() {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
-    let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
+    let info = filmcraft_speech::models::find(model).ok_or_else(|| speech_err(SpeechError::UnknownModel(model.into())))?;
+    let dir = models_dir_for(info).ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
     filmcraft_speech::load(&dir, model).map_err(speech_err)
 }
 
@@ -410,7 +427,8 @@ fn models(_: &mut Session, _: &Value) -> Result<Value> {
         "models": filmcraft_speech::models::catalogue().iter().map(|m| json!({
             "id": m.id, "name": m.name, "multilingual": m.multilingual, "description": m.description,
             "license": m.license, "source": m.source, "size": m.size(),
-            "installed": dir.as_ref().is_some_and(|d| filmcraft_speech::models::installed(d, m)),
+            "installed": models_dir_for(m).is_some_and(|d| filmcraft_speech::models::installed(&d, m)),
+            "bundled": bundled_models_dir().is_some_and(|d| filmcraft_speech::models::installed(&d, m)),
         })).collect::<Vec<_>>(),
     }))
 }
