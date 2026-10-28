@@ -1,6 +1,7 @@
 //! The speech model catalogue and the model store.
 //!
-//! Models are downloaded on first use, after the user confirms (the dialog shows the size, the
+//! The default model ships with REK Video Clipper beside the program (`models` in the install folder); the others
+//! are downloaded on first use, after the user confirms (the dialog shows the size, the
 //! source URL and the licence), into `<data dir>/models/<id>/`. They are never bundled with
 //! FilmCraft or committed to the repository. Every file is pinned to a Hugging Face revision of
 //! OpenAI's own repositories and checked against its SHA-256 before it is used.
@@ -181,7 +182,7 @@ static CATALOGUE: &[ModelInfo] = &[
 ];
 
 /// The default model.
-pub const DEFAULT_MODEL: &str = "whisper-base";
+pub const DEFAULT_MODEL: &str = "whisper-small";
 
 pub fn catalogue() -> &'static [ModelInfo] {
     CATALOGUE

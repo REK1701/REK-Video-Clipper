@@ -340,11 +340,11 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 - **Missing:** the `whisper` feature is off by default and in releases, so Transcribe Sequence,
   text-based editing and auto captions need a source build.
-- **Done (2026-10-28):** the REK Video Clipper app builds with `whisper` on by default, and the installer ships Whisper base in `Installerpayloadmodels` (installed to `<install folder>models`, used in place, no download). A model in `%APPDATA%REK Video Clippermodels` takes precedence. Verified in a private copy with an empty data folder: 76 words, 3 speakers from a real dialogue take.
+- **Done (2026-10-28):** the REK Video Clipper app builds with `whisper` on by default, and the installer ships Whisper small (the default, 969 MB; base proved too weak for film dialogue) in `Installer\payload\models` (installed to `<install folder>\models`, used in place, no download). A model in `%APPDATA%\REK Video Clipper\models` takes precedence. Verified in a private copy with an empty data folder.
 - **Estimate:** 5–10 h upstream (model download UX, licence check).
-- **Note (2026-10-27):** a build with `--features whisper` downloads the Whisper base model (292 MB) into
-  `%APPDATA%REK Video Clippermodelswhisper-base`. The REK Video Clipper release build does not include the
-  feature, so Transcribe and Clip Transcript cannot transcribe the footage.
+- **Note (2026-10-27):** a build with `--features whisper` downloaded the Whisper base model (292 MB) into
+  `%APPDATA%\REK Video Clipper\models\whisper-base`; the REK Video Clipper release build did not include the
+  feature then (fixed 2026-10-28, see above).
 
 ## G20. The web app shell
 
