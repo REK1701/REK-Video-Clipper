@@ -3,8 +3,8 @@
 //!
 //! The record is `<data dir>/window.json`, in physical pixels with the scale it was taken at. A position that
 //! is no longer on any connected monitor (unplugged, resolution changed) is dropped and the window opens at
-//! the system's default place, with its size kept but never larger than the screen. A start for an agent
-//! (`--control`) neither reads nor writes it, so test runs leave the user's window alone.
+//! the system's default place, with its size kept but never larger than the screen. A run with its own
+//! `--data-dir` (the private test runs) has its own record, so it leaves the user's window alone.
 
 use filmcraft_platform::displays::WorkArea;
 use serde_json::{Value, json};

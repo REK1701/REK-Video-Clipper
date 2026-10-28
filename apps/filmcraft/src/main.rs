@@ -146,8 +146,8 @@ fn main() -> eframe::Result {
     if graphics.mode() == graphics::Mode::Default {
         register_gpu_frame_renderer();
     }
-    // Where the window was last: restored on a start for a person, not for an agent (`--control`).
-    let window = data_root.clone().filter(|_| launch.control_port.is_none()).map(|dir| {
+    // Where the window was last (in the data folder, so a run with its own `--data-dir` is left alone).
+    let window = data_root.clone().map(|dir| {
         let saved = window_state::load(&dir);
         let placement = saved.map(|s| window_state::fit(&s, &filmcraft_platform::displays::work_areas()));
         (placement, Arc::new(window_state::Tracker::new(dir, placement, saved)))
