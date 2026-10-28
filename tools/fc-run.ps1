@@ -2,7 +2,9 @@
 Set-Location (Split-Path $PSScriptRoot -Parent)
 try { node tools/fcctl.mjs app.quit | Out-Null } catch {}
 Start-Sleep -Seconds 1
-Get-Process filmcraft -ErrorAction SilentlyContinue | Stop-Process -Force
+# only this folder's dev build: an installed FilmCraft is also called filmcraft.exe and must stay open
+$dev = Join-Path (Get-Location) 'target\release\filmcraft.exe'
+Get-Process filmcraft -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $dev } | Stop-Process -Force
 Start-Sleep -Milliseconds 500
 $rec = Join-Path $env:APPDATA 'FilmCraft\Recovery'
 Remove-Item -Recurse -Force $rec -ErrorAction SilentlyContinue
