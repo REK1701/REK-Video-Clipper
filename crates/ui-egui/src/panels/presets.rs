@@ -261,9 +261,13 @@ pub fn rename_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut open = true;
     let mut close = false;
     let mut apply = false;
-    egui::Window::new(tl!("Rename Preset")).id(egui::Id::unique("Rename Preset")).open(&mut open).collapsible(false).resizable(false).default_width(300.0).show(
-        ctx,
-        |ui| {
+    egui::Window::new(tl!("Rename Preset"))
+        .id(egui::Id::unique("Rename Preset"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(300.0)
+        .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(tl!("Name:"));
                 let r = ui.text_edit_singleline(&mut to);
@@ -278,8 +282,7 @@ pub fn rename_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 apply = o.clicked();
                 close = apply || c.clicked();
             });
-        },
-    );
+        });
     app.ui.rename_preset = if close || !open { None } else { Some((from.clone(), to.clone())) };
     if apply && let Err(e) = app.session.execute("presets.rename", json!({"name": from, "to": to.trim()})) {
         app.ui.status = e.to_string();

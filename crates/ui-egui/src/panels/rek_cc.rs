@@ -187,7 +187,11 @@ pub fn button(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, w: Which, pref
     let tip = if reading {
         "Reading the captions...".to_string()
     } else if let Some(k) = &kept {
-        format!("Embedded captions: {} (click to turn {}; right-click to choose a track)", k.tracks.get(app.rek.cc.track.get(&root.0).copied().unwrap_or(0)).map_or("", |x| x.label.as_str()), if on { "off" } else { "on" })
+        format!(
+            "Embedded captions: {} (click to turn {}; right-click to choose a track)",
+            k.tracks.get(app.rek.cc.track.get(&root.0).copied().unwrap_or(0)).map_or("", |x| x.label.as_str()),
+            if on { "off" } else { "on" }
+        )
     } else if has_text {
         "This video has embedded captions: click to read them and show them here".to_string()
     } else if matches!(scan, Some(Scan::Looking)) {
@@ -240,7 +244,8 @@ pub fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, w: Which) {
     let size = (pic.height() * 0.05).clamp(11.0, 44.0);
     let p = ui.painter().with_clip_rect(pic);
     let galley = p.layout(cue.text.clone(), egui::FontId::proportional(size), Color32::WHITE, pic.width() * 0.88);
-    let box_rect = Rect::from_center_size(pos2(pic.center().x, pic.max.y - pic.height() * 0.08 - galley.size().y / 2.0), galley.size() + vec2(size * 0.8, size * 0.4));
+    let box_rect =
+        Rect::from_center_size(pos2(pic.center().x, pic.max.y - pic.height() * 0.08 - galley.size().y / 2.0), galley.size() + vec2(size * 0.8, size * 0.4));
     p.rect_filled(box_rect, 4.0, Color32::from_black_alpha(170));
     p.galley(box_rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }

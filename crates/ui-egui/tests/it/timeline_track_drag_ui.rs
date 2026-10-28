@@ -208,7 +208,6 @@ fn a_dragged_track_edge_follows_the_pointer() {
     d.frames(3);
     let moved = row_rect(&d, v3).max.y - before.max.y;
     assert!((moved - 16.0).abs() <= 2.0, "the bottom edge of V3 moved {moved} for a 16 point drag");
-
 }
 
 /// Right-click a track's header, then an item of its menu.

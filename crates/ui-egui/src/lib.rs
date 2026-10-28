@@ -44,6 +44,7 @@ pub use dock_ui::area_id as dock_area_id;
 const MAX_THUMB_TEXTURES: usize = 512;
 
 pub mod frames;
+pub mod gpu_bar;
 pub mod graphics_notice;
 pub mod header;
 pub mod i18n;
@@ -56,7 +57,6 @@ pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
-pub mod gpu_bar;
 mod render_dialog;
 mod rtl;
 pub mod scrub;

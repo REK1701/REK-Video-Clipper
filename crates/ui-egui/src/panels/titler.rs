@@ -62,7 +62,8 @@ enum Template {
     Crawl,
 }
 
-const TEMPLATES: [(Template, &str); 4] = [(Template::Centered, "Centered title"), (Template::LowerThird, "Lower third"), (Template::Credits, "Credits roll"), (Template::Crawl, "News crawl")];
+const TEMPLATES: [(Template, &str); 4] =
+    [(Template::Centered, "Centered title"), (Template::LowerThird, "Lower third"), (Template::Credits, "Credits roll"), (Template::Crawl, "News crawl")];
 
 fn frame_size(app: &FilmcraftApp) -> (f64, f64) {
     app.session.active_sequence().map(|q| (q.settings.width as f64, q.settings.height as f64)).unwrap_or((1920.0, 1080.0))
@@ -86,10 +87,18 @@ fn apply_template(app: &mut FilmcraftApp, t: Template) -> Result<(), String> {
     };
     match t {
         Template::Centered => {
-            first(app, "Your Title", h / 8.0, [w / 2.0, h / 2.0 + h / 22.0], "center", json!({"font_style": "Bold", "shadow": true, "shadow_distance": h / 100.0, "shadow_blur": h / 40.0}))?;
+            first(
+                app,
+                "Your Title",
+                h / 8.0,
+                [w / 2.0, h / 2.0 + h / 22.0],
+                "center",
+                json!({"font_style": "Bold", "shadow": true, "shadow_distance": h / 100.0, "shadow_blur": h / 40.0}),
+            )?;
         }
         Template::LowerThird => {
-            let bar = run(app, "graphics.newShape", json!({"shape": "rectangle", "position": [w * 0.30, h * 0.80], "size": [w * 0.52, h * 0.17], "seconds": dur}))?;
+            let bar =
+                run(app, "graphics.newShape", json!({"shape": "rectangle", "position": [w * 0.30, h * 0.80], "size": [w * 0.52, h * 0.17], "seconds": dur}))?;
             let clip = bar["clip"].as_u64().ok_or("the title was not created")?;
             run(app, "graphics.set", json!({"clip": clip, "layer": bar["layer"], "props": {"fill_color": "#0a0d1a", "opacity": 85}}))?;
             let a = run(app, "graphics.newText", json!({"clip": clip, "text": "Name Here", "size": h / 14.0, "position": [w * 0.06, h * 0.795]}))?;
@@ -106,7 +115,11 @@ fn apply_template(app: &mut FilmcraftApp, t: Template) -> Result<(), String> {
             let bar = run(app, "graphics.newShape", json!({"shape": "rectangle", "position": [w / 2.0, h * 0.93], "size": [w, h * 0.10], "seconds": dur}))?;
             let clip = bar["clip"].as_u64().ok_or("the title was not created")?;
             run(app, "graphics.set", json!({"clip": clip, "layer": bar["layer"], "props": {"fill_color": "#1c7d72", "opacity": 90}}))?;
-            run(app, "graphics.newText", json!({"clip": clip, "text": "Breaking news: type your headline here and it will scroll across the screen", "size": h / 24.0, "position": [w * 0.02, h * 0.945]}))?;
+            run(
+                app,
+                "graphics.newText",
+                json!({"clip": clip, "text": "Breaking news: type your headline here and it will scroll across the screen", "size": h / 24.0, "position": [w * 0.02, h * 0.945]}),
+            )?;
             run(app, "graphics.setRoll", json!({"clip": clip, "mode": "crawlLeft", "startOffScreen": true, "endOffScreen": true}))?;
         }
     }
@@ -121,14 +134,46 @@ struct Style {
 }
 
 const STYLES: [Style; 8] = [
-    Style { name: "Plain white", fill: "#ffffff", props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffffff", "stroke": false, "shadow": false, "background": false}) },
-    Style { name: "Bold yellow", fill: "#ffd23f", props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffd23f", "font_style": "Bold", "stroke": false, "shadow": true, "shadow_color": "#000000", "shadow_distance": 8, "shadow_blur": 12}) },
-    Style { name: "Black outline", fill: "#ffffff", props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffffff", "font_style": "Bold", "stroke": true, "stroke_color": "#000000", "stroke_width": 6, "stroke_type": 0, "shadow": false}) },
-    Style { name: "Drop shadow", fill: "#e6e9f7", props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#e6e9f7", "stroke": false, "shadow": true, "shadow_color": "#000000", "shadow_opacity": 80, "shadow_distance": 14, "shadow_angle": 135, "shadow_blur": 20}) },
-    Style { name: "Neon teal", fill: "#34d8c4", props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#34d8c4", "font_style": "Bold", "stroke": true, "stroke_color": "#1c7d72", "stroke_width": 3, "shadow": true, "shadow_color": "#34d8c4", "shadow_distance": 0, "shadow_blur": 60, "shadow_opacity": 90}) },
-    Style { name: "Gold gradient", fill: "#e3a72f", props: || json!({"fill": true, "fill_kind": 1, "gradient_start": "#ffe27a", "gradient_end": "#b8741a", "gradient_angle": 0, "font_style": "Bold", "stroke": true, "stroke_color": "#5a3a08", "stroke_width": 3, "shadow": true, "shadow_color": "#000000", "shadow_distance": 8, "shadow_blur": 10}) },
-    Style { name: "Label bar", fill: "#ffffff", props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffffff", "background": true, "background_color": "#0a0d1a", "background_opacity": 85, "background_size": 16, "background_radius": 10, "shadow": false}) },
-    Style { name: "Rose alert", fill: "#e2495c", props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#e2495c", "font_style": "Bold", "stroke": true, "stroke_color": "#ffffff", "stroke_width": 4, "shadow": false}) },
+    Style {
+        name: "Plain white",
+        fill: "#ffffff",
+        props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffffff", "stroke": false, "shadow": false, "background": false}),
+    },
+    Style {
+        name: "Bold yellow",
+        fill: "#ffd23f",
+        props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffd23f", "font_style": "Bold", "stroke": false, "shadow": true, "shadow_color": "#000000", "shadow_distance": 8, "shadow_blur": 12}),
+    },
+    Style {
+        name: "Black outline",
+        fill: "#ffffff",
+        props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffffff", "font_style": "Bold", "stroke": true, "stroke_color": "#000000", "stroke_width": 6, "stroke_type": 0, "shadow": false}),
+    },
+    Style {
+        name: "Drop shadow",
+        fill: "#e6e9f7",
+        props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#e6e9f7", "stroke": false, "shadow": true, "shadow_color": "#000000", "shadow_opacity": 80, "shadow_distance": 14, "shadow_angle": 135, "shadow_blur": 20}),
+    },
+    Style {
+        name: "Neon teal",
+        fill: "#34d8c4",
+        props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#34d8c4", "font_style": "Bold", "stroke": true, "stroke_color": "#1c7d72", "stroke_width": 3, "shadow": true, "shadow_color": "#34d8c4", "shadow_distance": 0, "shadow_blur": 60, "shadow_opacity": 90}),
+    },
+    Style {
+        name: "Gold gradient",
+        fill: "#e3a72f",
+        props: || json!({"fill": true, "fill_kind": 1, "gradient_start": "#ffe27a", "gradient_end": "#b8741a", "gradient_angle": 0, "font_style": "Bold", "stroke": true, "stroke_color": "#5a3a08", "stroke_width": 3, "shadow": true, "shadow_color": "#000000", "shadow_distance": 8, "shadow_blur": 10}),
+    },
+    Style {
+        name: "Label bar",
+        fill: "#ffffff",
+        props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#ffffff", "background": true, "background_color": "#0a0d1a", "background_opacity": 85, "background_size": 16, "background_radius": 10, "shadow": false}),
+    },
+    Style {
+        name: "Rose alert",
+        fill: "#e2495c",
+        props: || json!({"fill": true, "fill_kind": 0, "fill_color": "#e2495c", "font_style": "Bold", "stroke": true, "stroke_color": "#ffffff", "stroke_width": 4, "shadow": false}),
+    },
 ];
 
 // ---------------------------------------------------------------- the window
@@ -147,9 +192,15 @@ fn floating(app: &mut FilmcraftApp, ctx: &egui::Context) {
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("rek-titler-window"), builder, |ctx, class| {
         if class == egui::ViewportClass::EmbeddedWindow {
             let mut open = true;
-            egui::Window::new("Legacy Title Designer").id(egui::Id::unique("rek-titler")).open(&mut open).default_size([1180.0, 740.0]).resizable(true).collapsible(false).show(ctx, |ui| {
-                body(app, ui);
-            });
+            egui::Window::new("Legacy Title Designer")
+                .id(egui::Id::unique("rek-titler"))
+                .open(&mut open)
+                .default_size([1180.0, 740.0])
+                .resizable(true)
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    body(app, ui);
+                });
             if !open {
                 app.rek.titler.open = false;
             }
@@ -194,7 +245,17 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let r = Rect::from_min_size(pos2(x, top.min.y + 3.0), vec2(w, 28.0));
         let on = mode == m;
         let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
-        ui.painter().rect_filled(r, 14.0, if on { t.go_fill } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
+        ui.painter().rect_filled(
+            r,
+            14.0,
+            if on {
+                t.go_fill
+            } else if resp.hovered() {
+                t.btn_fill_hover
+            } else {
+                t.btn_fill
+            },
+        );
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(12.0), t.btn_text);
         app.auto.add(id, r, label);
         if resp.clicked()
@@ -234,7 +295,17 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let r = Rect::from_min_size(pos2(tools.min.x, ty), vec2(tools.width(), 28.0));
         let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
         let on = app.ui.tool == tool;
-        ui.painter().rect_filled(r, 14.0, if on { t.go_fill } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
+        ui.painter().rect_filled(
+            r,
+            14.0,
+            if on {
+                t.go_fill
+            } else if resp.hovered() {
+                t.btn_fill_hover
+            } else {
+                t.btn_fill
+            },
+        );
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(11.0), t.btn_text);
         app.auto.add(id, r, label);
         if resp.clicked() {
@@ -292,7 +363,13 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
 
     // ---- styles
-    ui.painter().text(pos2(styles.min.x, styles.min.y + 4.0), Align2::LEFT_TOP, "Title styles (applied to the selected text)", Tokens::semibold(12.0), t.text_dim);
+    ui.painter().text(
+        pos2(styles.min.x, styles.min.y + 4.0),
+        Align2::LEFT_TOP,
+        "Title styles (applied to the selected text)",
+        Tokens::semibold(12.0),
+        t.text_dim,
+    );
     let mut sx = styles.min.x;
     let sy = styles.min.y + 24.0;
     for (i, st) in STYLES.iter().enumerate() {
@@ -321,7 +398,13 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.rek.titler.name = it.name.clone();
         }
         let saved = app.session.project.source_graphics.contains_key(&it.item);
-        ui.painter().text(pos2(save_area.min.x, save_area.min.y + 4.0), Align2::LEFT_CENTER, if saved { "Saved in the project panel" } else { "Title name" }, Tokens::semibold(12.0), t.text_dim);
+        ui.painter().text(
+            pos2(save_area.min.x, save_area.min.y + 4.0),
+            Align2::LEFT_CENTER,
+            if saved { "Saved in the project panel" } else { "Title name" },
+            Tokens::semibold(12.0),
+            t.text_dim,
+        );
         let name_r = Rect::from_min_size(pos2(save_area.min.x, save_area.min.y + 16.0), vec2(250.0, 24.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(name_r));
         let resp = c.add_sized(name_r.size(), egui::TextEdit::singleline(&mut app.rek.titler.name));
@@ -465,7 +548,10 @@ fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipI
             let name = graphic::layer_display_name(e, li);
             let kind = if e.effect == graphic::TEXT_LAYER { "T" } else { "[]" };
             let label = format!("{kind}  {}", name.chars().take(28).collect::<String>());
-            let r = ui.add_sized([ui.available_width(), 24.0], egui::Button::new(egui::RichText::new(label).color(t.btn_text)).fill(if on { t.go_fill } else { t.btn_fill }).corner_radius(12.0));
+            let r = ui.add_sized(
+                [ui.available_width(), 24.0],
+                egui::Button::new(egui::RichText::new(label).color(t.btn_text)).fill(if on { t.go_fill } else { t.btn_fill }).corner_radius(12.0),
+            );
             app.auto.add(&format!("titler.object.{li}"), r.rect, &name);
             if r.clicked() {
                 actions.push(("graphics.selectLayer".into(), json!({"clip": clip.0, "layers": [li]})));
@@ -478,7 +564,9 @@ fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipI
             // stacking order, then centring in the picture
             ui.horizontal_wrapped(|ui| {
                 let mut small = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, on: bool| {
-                    let b = ui.add_enabled(on, egui::Button::new(egui::RichText::new(label).color(t.btn_text).size(12.0)).fill(t.btn_fill).corner_radius(12.0)).on_hover_text(tip);
+                    let b = ui
+                        .add_enabled(on, egui::Button::new(egui::RichText::new(label).color(t.btn_text).size(12.0)).fill(t.btn_fill).corner_radius(12.0))
+                        .on_hover_text(tip);
                     app.auto.add(&format!("titler.{id}"), b.rect, tip);
                     b.clicked()
                 };

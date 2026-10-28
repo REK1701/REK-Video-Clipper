@@ -45,7 +45,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let r = Rect::from_min_size(pos2(x, rect.min.y + 4.0 + row), vec2(w, 24.0));
         let resp = ui.interact(r, egui::Id::unique(("text-tab", tab)), Sense::click());
         let active = app.ui.text_tab == tab;
-        let fill = if active { t.go_fill } else if resp.hovered() { t.btn_fill_hover } else { t.btn_fill };
+        let fill = if active {
+            t.go_fill
+        } else if resp.hovered() {
+            t.btn_fill_hover
+        } else {
+            t.btn_fill
+        };
         ui.painter().rect_filled(r, 12.0, fill);
         ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, Tokens::semibold(12.5), t.btn_text);
         app.auto.add(&format!("text.tab.{tab}"), r, tab);

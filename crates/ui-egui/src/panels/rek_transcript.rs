@@ -163,7 +163,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if pill(ui, app, Rect::from_min_size(pos2(x, bar.min.y), vec2(52.0, 24.0)), "rek.transcript.prev", "Prev", false, true) {
                 jump = Some((cur + hits.len() - 1) % hits.len());
             }
-            if pill(ui, app, Rect::from_min_size(pos2(x + 58.0, bar.min.y), vec2(52.0, 24.0)), "rek.transcript.next", "Next", false, true) || (sresp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            if pill(ui, app, Rect::from_min_size(pos2(x + 58.0, bar.min.y), vec2(52.0, 24.0)), "rek.transcript.next", "Next", false, true)
+                || (sresp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
                 jump = Some((cur + 1) % hits.len());
             }
         }
@@ -269,7 +271,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
     // ---- pointer: click seeks, drag selects
     let over = |p: egui::Pos2| word_rects.iter().find(|(_, r)| r.contains(p)).map(|(i, _)| *i);
-    let (pressed, down, released, pos, shift) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos(), i.modifiers.shift));
+    let (pressed, down, released, pos, shift) =
+        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos(), i.modifiers.shift));
     let in_body = pos.is_some_and(|p| body.contains(p)) && ui.rect_contains_pointer(body);
     let st = &mut app.rek.transcript;
     if pressed && in_body {
@@ -305,7 +308,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         match app.session.execute("rek.transcript.send", json!({"from": a, "to": b, "mode": mode})) {
             Ok(r) => {
                 let words = r["range"]["words"].as_u64().unwrap_or(0);
-                app.ui.status = if mode == "marks" { format!("Source In/Out set to the selected passage ({words} words)") } else { format!("Sent {words} words to the timeline") };
+                app.ui.status = if mode == "marks" {
+                    format!("Source In/Out set to the selected passage ({words} words)")
+                } else {
+                    format!("Sent {words} words to the timeline")
+                };
             }
             Err(e) => app.ui.status = e.to_string(),
         }

@@ -83,7 +83,7 @@ use video_options::{field_options, fit_fill, frame_hold_options, insert_frame_ho
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         // ---------------- File ----------------
-        spec("file.newSequenceFromClip", "Sequence From Clip", &["File", "New"], None, r#"{"items":[id]?}"#, has_clip_items, sequence_from_clip),
+        spec("file.newSequenceFromClip", "Sequence From Clip", &["File", "New"], None, r#"{"items":[id]?,"name":str?}"#, has_clip_items, sequence_from_clip),
         spec(
             "file.newBinFromSelection",
             "Bin From Selection",

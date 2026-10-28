@@ -41,12 +41,12 @@ use clips::MAX_THUMBNAIL_TILES;
 use clips::{DuplicateMarkers, DuplicatesKey, draw_clip, draw_transition, duplicate_markers, paint_duplicate_stripes, paint_hatch, paint_through_edit};
 pub use clips::{thumbnail_tiles, zoomed_thumbnail_tiles};
 use headers::draw_headers;
+#[cfg(test)]
+use interact::free_track_for;
 pub(crate) use interact::wheel_input;
 use interact::{interact, move_transition_preview, preview_drag};
 #[cfg(test)]
 use layout::new_track_at;
-#[cfg(test)]
-use interact::free_track_for;
 pub(crate) use layout::reveal_playhead;
 use layout::video_row_tops;
 pub use layout::{Layout, Row, max_scroll, scroll_to_reveal, timeline_extent, zoom_about};

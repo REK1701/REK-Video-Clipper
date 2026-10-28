@@ -46,12 +46,16 @@ fn project_new(s: &mut Session, p: &Value) -> Result<Value> {
     let (root, file) = projectfs::create_folders(Path::new(parent), &name).map_err(other)?;
     s.execute("file.newProject", json!({ "name": name }))?;
     s.execute("file.saveAs", json!({ "path": file.to_string_lossy() }))?;
-    Ok(json!({ "root": root.to_string_lossy(), "file": file.to_string_lossy(), "masterVideos": projectfs::master_dir(&root).to_string_lossy(), "finishedVideos": projectfs::finished_dir(&root).to_string_lossy() }))
+    Ok(
+        json!({ "root": root.to_string_lossy(), "file": file.to_string_lossy(), "masterVideos": projectfs::master_dir(&root).to_string_lossy(), "finishedVideos": projectfs::finished_dir(&root).to_string_lossy() }),
+    )
 }
 
 fn project_info(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(match project_root(s) {
-        Some(r) => json!({ "root": r.to_string_lossy(), "masterVideos": projectfs::master_dir(&r).to_string_lossy(), "finishedVideos": projectfs::finished_dir(&r).to_string_lossy() }),
+        Some(r) => {
+            json!({ "root": r.to_string_lossy(), "masterVideos": projectfs::master_dir(&r).to_string_lossy(), "finishedVideos": projectfs::finished_dir(&r).to_string_lossy() })
+        }
         None => Value::Null,
     })
 }
@@ -86,7 +90,12 @@ fn youtube_analyze(_: &mut Session, p: &Value) -> Result<Value> {
 fn add_downloaded(s: &mut Session, p: &Value) -> Result<Value> {
     let file = str_p(p, "file").ok_or_else(|| bad("rek.youtube.addDownloaded", "need `file`"))?.to_string();
     let r = s.execute("file.import", json!({ "paths": [file] }))?;
-    let item = r.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64).ok_or_else(|| other(format!("the video could not be imported: {}", r.get("errors").map(|e| e.to_string()).unwrap_or_default())))?;
+    let item = r
+        .get("items")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_u64)
+        .ok_or_else(|| other(format!("the video could not be imported: {}", r.get("errors").map(|e| e.to_string()).unwrap_or_default())))?;
     let mut words = 0usize;
     if let Some(t) = p.get("transcript").filter(|t| !t.is_null()) {
         let r = s.execute("transcript.set", json!({ "item": item, "transcript": t }))?;
@@ -101,7 +110,8 @@ fn youtube_download(s: &mut Session, p: &Value) -> Result<Value> {
     let lang = str_p(p, "lang").unwrap_or("en").to_string();
     let root = need_root(s, "rek.youtube.download")?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let d = rek_clipper::job::fetch(&url, &lang, &projectfs::master_dir(&root), &rek_clipper::options::DownloadOptions::load(), &cancel, &mut |_, _| {}).map_err(other)?;
+    let d = rek_clipper::job::fetch(&url, &lang, &projectfs::master_dir(&root), &rek_clipper::options::DownloadOptions::load(), &cancel, &mut |_, _| {})
+        .map_err(other)?;
     let t = d.transcript.as_ref().map(|t| t.to_engine_json());
     let added = add_downloaded(s, &json!({ "file": d.file.to_string_lossy(), "transcript": t }))?;
     Ok(json!({ "item": added["item"], "words": added["words"], "file": d.file.to_string_lossy(), "title": d.info.title, "transcriptNote": d.transcript_note }))
@@ -182,7 +192,26 @@ fn proxy_encoders() -> Vec<&'static str> {
 fn proxy_encoder_args(encoder: &str) -> Vec<&'static str> {
     match encoder {
         "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ll", "-rc", "vbr", "-cq", "27", "-g", "4", "-bf", "0", "-pix_fmt", "yuv420p"],
-        "h264_amf" => vec!["-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed", "-rc", "cqp", "-qp_i", "27", "-qp_p", "27", "-g", "4", "-bf", "0", "-pix_fmt", "yuv420p"],
+        "h264_amf" => vec![
+            "-c:v",
+            "h264_amf",
+            "-usage",
+            "ultralowlatency",
+            "-quality",
+            "speed",
+            "-rc",
+            "cqp",
+            "-qp_i",
+            "27",
+            "-qp_p",
+            "27",
+            "-g",
+            "4",
+            "-bf",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+        ],
         _ => vec!["-c:v", "libx264", "-preset", "ultrafast", "-crf", "27", "-g", "4", "-bf", "0", "-tune", "fastdecode", "-pix_fmt", "yuv420p"],
     }
 }
@@ -207,7 +236,14 @@ fn run_ffmpeg_proxy(ffmpeg: &Path, input: &str, output: &str, base: u64, prog: &
     Err(last)
 }
 
-fn run_ffmpeg_proxy_with(ffmpeg: &Path, input: &str, output: &str, base: u64, prog: &filmcraft_export::Progress, encoder: &str) -> std::result::Result<(), String> {
+fn run_ffmpeg_proxy_with(
+    ffmpeg: &Path,
+    input: &str,
+    output: &str,
+    base: u64,
+    prog: &filmcraft_export::Progress,
+    encoder: &str,
+) -> std::result::Result<(), String> {
     use std::io::{BufRead, BufReader, Read};
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
@@ -301,7 +337,8 @@ fn proxy_make(s: &mut Session, p: &Value) -> Result<Value> {
     let job_items: Vec<ItemId> = work.iter().map(|w| w.0).collect();
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let n = work.len();
-    let job = crate::Job { id, label: format!("Scrub proxy ({n} clip{})", if n == 1 { "" } else { "s" }), progress: Default::default(), result: Default::default() };
+    let job =
+        crate::Job { id, label: format!("Scrub proxy ({n} clip{})", if n == 1 { "" } else { "s" }), progress: Default::default(), result: Default::default() };
     job.progress.total.store(total, Ordering::Relaxed);
     let outputs: Arc<std::sync::Mutex<Vec<(ItemId, String)>>> = Arc::default();
     let (prog, res, outs) = (job.progress.clone(), job.result.clone(), outputs.clone());
@@ -345,7 +382,14 @@ fn proxy_make(s: &mut Session, p: &Value) -> Result<Value> {
                 *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
                 Err(e)
             }
-            None => Ok(filmcraft_export::Report { path: String::new(), frames, seconds: secs, bytes, render_fps: frames as f64 / secs.max(1e-6), extra_files: Vec::new() }),
+            None => Ok(filmcraft_export::Report {
+                path: String::new(),
+                frames,
+                seconds: secs,
+                bytes,
+                render_fps: frames as f64 / secs.max(1e-6),
+                extra_files: Vec::new(),
+            }),
         };
         *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = match &r {
             Ok(_) => format!("Done in {secs:.1}s"),
@@ -429,7 +473,11 @@ fn captions_set(s: &mut Session, p: &Value) -> Result<Value> {
             .filter_map(|c| {
                 let (a, b) = (c.get("start")?.as_f64()?, c.get("end")?.as_f64()?);
                 let text = c.get("text")?.as_str()?.to_string();
-                (b > a && a.is_finite() && b.is_finite() && !text.trim().is_empty()).then(|| filmcraft_project::SourceCue { start: Tick::from_seconds_f64(a.max(0.0)), end: Tick::from_seconds_f64(b), text })
+                (b > a && a.is_finite() && b.is_finite() && !text.trim().is_empty()).then(|| filmcraft_project::SourceCue {
+                    start: Tick::from_seconds_f64(a.max(0.0)),
+                    end: Tick::from_seconds_f64(b),
+                    text,
+                })
             })
             .collect();
         if cues.is_empty() {
@@ -502,11 +550,39 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("rek.project.info", "REK project folders", &[], "{}", project_info, false),
         spec("rek.youtube.analyze", "Look up a YouTube video", &[], r#"{"url":str}"#, youtube_analyze, false),
         spec("rek.youtube.addDownloaded", "Add a downloaded video", &[], r#"{"file":str,"transcript":transcriptJson?}"#, add_downloaded, true),
-        spec("rek.transcript.send", "Send transcript passage to the timeline", &[], r#"{"from":word,"to":word?,"mode":"append|insert|overwrite|marks"="append","item":id?,"padBefore":f64=0.10,"padAfter":f64=0.25}"#, transcript_send, true),
-        spec("rek.proxy.make", "Fast Scrub Proxy", &["Clip", "Proxy"], r#"{"items":[id]?,"minWidth":px=0,"force":bool=false,"wait":bool=false}"#, proxy_make, true),
+        spec(
+            "rek.transcript.send",
+            "Send transcript passage to the timeline",
+            &[],
+            r#"{"from":word,"to":word?,"mode":"append|insert|overwrite|marks"="append","item":id?,"padBefore":f64=0.10,"padAfter":f64=0.25}"#,
+            transcript_send,
+            true,
+        ),
+        spec(
+            "rek.proxy.make",
+            "Fast Scrub Proxy",
+            &["Clip", "Proxy"],
+            r#"{"items":[id]?,"minWidth":px=0,"force":bool=false,"wait":bool=false}"#,
+            proxy_make,
+            true,
+        ),
         spec("rek.captions.scan", "Scan for embedded captions", &[], r#"{"item":id?}"#, captions_scan, false),
-        spec("rek.captions.set", "Keep embedded captions", &[], r#"{"item":id,"tracks":[{"label":str,"language":str,"kind":str,"cues":[{"start":secs,"end":secs,"text":str}]}],"transcript":bool=true}"#, captions_set, true),
-        spec("rek.captions.load", "Read Embedded Captions", &["Clip", "Captions"], r#"{"item":id?,"track":n?,"transcript":bool=true}  (blocking)"#, captions_load, true),
+        spec(
+            "rek.captions.set",
+            "Keep embedded captions",
+            &[],
+            r#"{"item":id,"tracks":[{"label":str,"language":str,"kind":str,"cues":[{"start":secs,"end":secs,"text":str}]}],"transcript":bool=true}"#,
+            captions_set,
+            true,
+        ),
+        spec(
+            "rek.captions.load",
+            "Read Embedded Captions",
+            &["Clip", "Captions"],
+            r#"{"item":id?,"track":n?,"transcript":bool=true}  (blocking)"#,
+            captions_load,
+            true,
+        ),
         spec("rek.captions.clear", "Clear Embedded Captions", &["Clip", "Captions"], r#"{"item":id?}"#, captions_clear, true),
         spec("rek.youtube.download", "Download from YouTube", &[], r#"{"url":str,"lang":str="en"}  (blocking)"#, youtube_download, true),
     ]
@@ -603,7 +679,8 @@ mod tests {
         data.extend((n * 2).to_le_bytes());
         data.extend(std::iter::repeat_n(0u8, (n * 2) as usize));
         std::fs::write(&wav, data).unwrap();
-        let t = rek_clipper::transcript::parse_json3(r#"{"events":[{"tStartMs":100,"dDurationMs":800,"segs":[{"utf8":"hello world"}]}]}"#, "en", "test").unwrap();
+        let t =
+            rek_clipper::transcript::parse_json3(r#"{"events":[{"tStartMs":100,"dDurationMs":800,"segs":[{"utf8":"hello world"}]}]}"#, "en", "test").unwrap();
         let r = s.execute("rek.youtube.addDownloaded", json!({ "file": wav.to_string_lossy(), "transcript": t.to_engine_json() })).unwrap();
         assert_eq!(r["words"], 2);
         let item = filmcraft_project::ItemId(r["item"].as_u64().unwrap());
@@ -618,14 +695,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let srt = dir.join("s.srt");
-        std::fs::write(&srt, "1
+        std::fs::write(
+            &srt,
+            "1
 00:00:00,500 --> 00:00:01,500
 Hello there
 
 2
 00:00:02,000 --> 00:00:03,000
 Second <i>line</i>
-").unwrap();
+",
+        )
+        .unwrap();
         let mp4 = dir.join("with subs.mp4");
         let st = std::process::Command::new(&ffmpeg)
             .args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=160x120:d=4:r=10", "-i"])
@@ -653,5 +734,4 @@ Second <i>line</i>
         assert!(s.project.source_captions.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

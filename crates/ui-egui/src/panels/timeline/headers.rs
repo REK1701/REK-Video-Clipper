@@ -193,7 +193,9 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
                 if std::mem::take(fresh) {
                     resp.request_focus();
                     if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
-                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
                         state.store(ui.ctx(), resp.id);
                     }
                 }

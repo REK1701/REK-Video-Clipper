@@ -57,13 +57,7 @@ pub(super) fn draw_waveform(app: &mut FilmcraftApp, p: &egui::Painter, body: Rec
     let dynamic = app.ui.extras.dynamic_waveforms;
     let dur_px = body.width().max(1.0);
     // amplitude (0..1, already gained) to a fraction of the half-lane height
-    let level = |a: f32| -> f32 {
-        if dynamic {
-            ((20.0 * a.max(1e-5).log10() + 48.0) / 48.0).clamp(0.0, 1.0)
-        } else {
-            a.clamp(0.0, 1.0)
-        }
-    };
+    let level = |a: f32| -> f32 { if dynamic { ((20.0 * a.max(1e-5).log10() + 48.0) / 48.0).clamp(0.0, 1.0) } else { a.clamp(0.0, 1.0) } };
     let h = lane_h(n);
     let centred = h >= 12.0;
     let mut mesh = egui::Mesh::default();

@@ -55,7 +55,11 @@ impl FilmcraftApp {
                 ui.painter().rect_filled(bar, 5.0, t.separator);
                 ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())), 5.0, t.accent);
                 self.auto.add("render.dialog.progress", bar, &format!("{:.0}%", fraction * 100.0));
-                ui.label(egui::RichText::new(format!("{:.0}%  ·  {}{left}", fraction * 100.0, tlf!("{done} of {total} frames", done, total))).size(11.5).color(t.text_dim));
+                ui.label(
+                    egui::RichText::new(format!("{:.0}%  ·  {}{left}", fraction * 100.0, tlf!("{done} of {total} frames", done, total)))
+                        .size(11.5)
+                        .color(t.text_dim),
+                );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let c = panels::rek::pill(ui, &t, tl!("Cancel"), panels::rek::Kind::Normal, true);

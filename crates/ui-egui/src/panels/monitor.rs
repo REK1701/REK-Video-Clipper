@@ -195,8 +195,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         let grid = mv.transparency_grid && !channel;
         // (the Source monitor's clips draw on the GPU too: a sequence open in it takes the CPU)
         // (FILMCRAFT_SOURCE_CPU=1 keeps it on the CPU, to compare the two)
-        let source_clip = which == Which::Source && std::env::var_os("FILMCRAFT_SOURCE_CPU").is_none() && matches!(target, Target::Item(i) if app.session.project.item(i).is_some_and(|p| !matches!(p.kind, filmcraft_project::ItemKind::Sequence(_))));
-        let use_gpu = (which == Which::Program || source_clip) && app.gpu.is_some() && !channel && !grid && !crate::panels::menu_dialogs::software_renderer(app);
+        let source_clip = which == Which::Source
+            && std::env::var_os("FILMCRAFT_SOURCE_CPU").is_none()
+            && matches!(target, Target::Item(i) if app.session.project.item(i).is_some_and(|p| !matches!(p.kind, filmcraft_project::ItemKind::Sequence(_))));
+        let use_gpu =
+            (which == Which::Program || source_clip) && app.gpu.is_some() && !channel && !grid && !crate::panels::menu_dialogs::software_renderer(app);
         // render previews are opaque, so the grid and Display Mode ▸ Alpha take live renders
         let live = grid || display == DisplayMode::Alpha;
         let cpu_target = target;
@@ -237,7 +240,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))));
             match found {
                 Some((k, plan)) => (app.gpu_present(k, &plan).map(|(id, _)| id), Some(k)),
-                None if source_clip => (app.gpu.as_ref().and_then(|g| g.source.as_ref()).and_then(|s| s.texture), app.gpu.as_ref().and_then(|g| g.source.as_ref()).and_then(|s| s.last_key)),
+                None if source_clip => (
+                    app.gpu.as_ref().and_then(|g| g.source.as_ref()).and_then(|s| s.texture),
+                    app.gpu.as_ref().and_then(|g| g.source.as_ref()).and_then(|s| s.last_key),
+                ),
                 None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
             }
         } else if grid {

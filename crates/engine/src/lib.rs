@@ -13,6 +13,7 @@
 pub mod aaf_omf;
 pub mod autosave;
 pub mod captions;
+pub mod clear;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
@@ -36,7 +37,6 @@ pub mod narration;
 pub mod panels;
 pub mod paste_media;
 pub mod perf;
-pub mod clear;
 pub mod presets;
 pub mod previews;
 pub mod project_manager;
@@ -1328,8 +1328,6 @@ mod mixer_tests;
 #[cfg(test)]
 mod multicam_tests;
 #[cfg(test)]
-mod sequence_sound_tests;
-#[cfg(test)]
 mod narration_tests;
 #[cfg(test)]
 mod nest_editing_tests;
@@ -1369,6 +1367,8 @@ mod roll_linked_tests;
 mod scopes_tests;
 #[cfg(test)]
 mod sequence_inspect_tests;
+#[cfg(test)]
+mod sequence_sound_tests;
 #[cfg(test)]
 mod sequence_tabs_tests;
 #[cfg(test)]

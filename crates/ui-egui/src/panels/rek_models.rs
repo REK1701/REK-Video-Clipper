@@ -215,7 +215,9 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 }
                 app.rek.ai.rescan();
             }
-            Err(e) if e == "cancelled" => m.note = Some((true, format!("Stopped. The part of {name} that was downloaded is kept; Download continues from there."))),
+            Err(e) if e == "cancelled" => {
+                m.note = Some((true, format!("Stopped. The part of {name} that was downloaded is kept; Download continues from there.")))
+            }
             Err(e) => {
                 log::error!("model download {name}: {e}");
                 m.note = Some((false, e));
@@ -248,7 +250,12 @@ fn start_download(app: &mut FilmcraftApp, repo: &str, path: &str, known: Option<
             if let Some(free) = models::free_space(&dir)
                 && free + part < file.size + (1 << 30)
             {
-                return Err(format!("There is not enough free disk space: {} needs {:.1} GB and only {:.1} GB is free.", file.name, file.size as f64 / 1e9, free as f64 / 1e9));
+                return Err(format!(
+                    "There is not enough free disk space: {} needs {:.1} GB and only {:.1} GB is free.",
+                    file.name,
+                    file.size as f64 / 1e9,
+                    free as f64 / 1e9
+                ));
             }
             models::download(&repo, &file, &dir, &cancel, &mut |d, t| {
                 let _ = tx.send(DlMsg::Progress(d, t));
@@ -378,7 +385,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                     }
                 });
             }
-            let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(row.max.x - 78.0, row.min.y - 2.0), vec2(78.0, 28.0))));
+            let mut bui =
+                ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(row.max.x - 78.0, row.min.y - 2.0), vec2(78.0, 28.0))));
             let b = pill(&mut bui, &t, "Rescan", Kind::Normal, !busy_model);
             app.auto.add("rek.models.rescan", b.rect, "Look for graphics cards again");
             rescan = b.clicked();
@@ -391,7 +399,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                     });
                 }
                 Some(d) if d.is_empty() => {
-                    ui.add(egui::Label::new(RichText::new("No graphics card was found for the AI; it will run on the CPU.").size(12.0).color(t.text_dim)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new("No graphics card was found for the AI; it will run on the CPU.").size(12.0).color(t.text_dim)).wrap(),
+                    );
                 }
                 Some(d) => {
                     for c in d {
@@ -426,7 +436,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                 ui.horizontal_wrapped(|ui| {
                     let is_sel = m.name == selected;
                     ui.label(RichText::new(&m.name).size(12.5).color(if is_sel { t.go_fill } else { t.text }));
-                    let fit = best.as_ref().map(|d| gpu::fit_note(d, m.size_mb)).map(|f| format!(" - {f} on {}", best.as_ref().map(|d| d.name.as_str()).unwrap_or(""))).unwrap_or_default();
+                    let fit = best
+                        .as_ref()
+                        .map(|d| gpu::fit_note(d, m.size_mb))
+                        .map(|f| format!(" - {f} on {}", best.as_ref().map(|d| d.name.as_str()).unwrap_or("")))
+                        .unwrap_or_default();
                     ui.label(RichText::new(format!("{}{fit}", gb(m.size_mb))).size(11.5).color(t.text_dim));
                 });
                 ui.horizontal(|ui| {
@@ -515,7 +529,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         card(ui, &mut |ui| {
             ui.label(RichText::new("Find more on Hugging Face").strong().size(12.5).color(t.text));
             ui.add(egui::Label::new(RichText::new("Type a name (for example: llama 3 8b), or paste a Hugging Face link.").size(11.5).color(t.text_dim)).wrap());
-            let r = ui.add(egui::TextEdit::singleline(&mut app.rek.ai.mdl.query).id_salt("rek-models-query").hint_text("Model name or link").desired_width(ui.available_width()).text_color(t.text));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut app.rek.ai.mdl.query)
+                    .id_salt("rek-models-query")
+                    .hint_text("Model name or link")
+                    .desired_width(ui.available_width())
+                    .text_color(t.text),
+            );
             app.auto.add("rek.models.query", r.rect, "Search Hugging Face");
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let net_busy = app.rek.ai.mdl.net_busy;
@@ -543,7 +563,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             if let Some((repo, files)) = app.rek.ai.mdl.repo.clone() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(&repo).strong().size(12.0).color(t.text));
-                ui.add(egui::Label::new(RichText::new("Smaller files run on smaller cards and are a little less accurate. Q4 is a good middle.").size(11.5).color(t.text_dim)).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Smaller files run on smaller cards and are a little less accurate. Q4 is a good middle.").size(11.5).color(t.text_dim),
+                    )
+                    .wrap(),
+                );
                 for (i, f) in files.iter().enumerate() {
                     let have = models_now.iter().any(|m| m.name == f.name);
                     ui.horizontal_wrapped(|ui| {
@@ -575,14 +600,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         m.devices = None;
         m.video_cards = None;
     }
-    if let Some(choice) = set_video && choice != m.video_choice {
+    if let Some(choice) = set_video
+        && choice != m.video_choice
+    {
         gpu::save_video_adapter(choice.as_deref());
         m.video_choice = choice;
     }
     if cancel_dl && let Some(d) = &m.dl {
         d.cancel.store(true, Ordering::Relaxed);
     }
-    if let Some(p) = set_placement && p != m.placement {
+    if let Some(p) = set_placement
+        && p != m.placement
+    {
         m.placement = p;
         gpu::save_placement(&m.placement);
         // the loaded model keeps its old place until it is loaded again

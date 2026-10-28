@@ -248,7 +248,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         ui.close();
     }
     if ui.button(tl!("New Sequence From Clip")).clicked() {
-        actions.push(("file.newSequence".into(), json!({"fromItem": id.0})));
+        actions.push(("file.newSequenceFromClip".into(), json!({"items": group})));
         ui.close();
     }
     if ui.button(tl!("Duplicate")).clicked() {
@@ -263,7 +263,8 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         actions.push(("clip.setPosterFrame".into(), h.map(|h| json!({"item": id.0, "time": h.time})).unwrap_or(json!({}))));
         ui.close();
     }
-    if ui.button(tl!("Fast Scrub Proxy")).on_hover_text(tl!("Make a small copy of this video for smooth scrubbing (export still uses the original)")).clicked() {
+    if ui.button(tl!("Fast Scrub Proxy")).on_hover_text(tl!("Make a small copy of this video for smooth scrubbing (export still uses the original)")).clicked()
+    {
         actions.push(("rek.proxy.make".into(), json!({"items": group})));
         ui.close();
     }

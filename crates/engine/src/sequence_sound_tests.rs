@@ -106,7 +106,9 @@ fn audio_channels_changes_every_selected_project_clip() {
     for i in [mono, stereo, surround] {
         assert_eq!(format(&s, i), Some(AudioChannels::Adaptive));
     }
-    let n = |s: &Session, i: ItemId| s.project.item(i).and_then(|it| it.as_media()).and_then(|m| m.interpret.audio_channels.as_ref().map(|a| a.clips.clone())).unwrap();
+    let n = |s: &Session, i: ItemId| {
+        s.project.item(i).and_then(|it| it.as_media()).and_then(|m| m.interpret.audio_channels.as_ref().map(|a| a.clips.clone())).unwrap()
+    };
     assert_eq!(n(&s, surround), vec![vec![0, 1, 2, 3, 4, 5]]);
     assert_eq!(n(&s, mono), vec![vec![0]]);
     // back to what each file is

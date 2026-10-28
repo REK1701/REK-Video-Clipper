@@ -740,7 +740,10 @@ pub fn waveform(
                         let f1 = (x as f32 + 1.0 - area.min.x) / area.width();
                         let (lo, hi) = column_peak(peaks, shown, f0 as f64, f1 as f64);
                         if hi - lo > 0.002 {
-                            mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, mid - hi.min(1.0) * half), pos2(x as f32 + 1.0, mid - lo.max(-1.0) * half + 1.0)), col);
+                            mesh.add_colored_rect(
+                                Rect::from_min_max(pos2(x as f32, mid - hi.min(1.0) * half), pos2(x as f32 + 1.0, mid - lo.max(-1.0) * half + 1.0)),
+                                col,
+                            );
                         }
                     }
                 }

@@ -149,7 +149,11 @@ fn download_options(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let before = o.clone();
     ui.add_space(10.0);
     egui::CollapsingHeader::new(RichText::new(tl!("Additional download options")).strong().color(t.text)).default_open(true).show(ui, |ui| {
-        ui.label(RichText::new(tl!("These apply to every download. The original MP4 is always saved, in the project's Master Videos folder.")).color(t.text_dim).size(11.5));
+        ui.label(
+            RichText::new(tl!("These apply to every download. The original MP4 is always saved, in the project's Master Videos folder."))
+                .color(t.text_dim)
+                .size(11.5),
+        );
         ui.add_space(4.0);
         let mut row = |ui: &mut egui::Ui, id: &str, label: &str, v: &mut bool| {
             let r = ui.checkbox(v, label);
@@ -204,42 +208,47 @@ fn new_project_window(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut create = false;
     let mut browse = false;
     let mut close = false;
-    egui::Window::new(tl!("New REK Project")).id(egui::Id::unique("rek-new-project")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-        ui.set_width(520.0);
-        egui::Grid::new("rek-new-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label(tl!("Project name"));
-            let r = ui.add(egui::TextEdit::singleline(&mut app.rek.new_name).desired_width(380.0));
-            app.auto.add("rek.new.name", r.rect, "Project name");
-            ui.end_row();
-            ui.label(tl!("Location"));
+    egui::Window::new(tl!("New REK Project"))
+        .id(egui::Id::unique("rek-new-project"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            egui::Grid::new("rek-new-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label(tl!("Project name"));
+                let r = ui.add(egui::TextEdit::singleline(&mut app.rek.new_name).desired_width(380.0));
+                app.auto.add("rek.new.name", r.rect, "Project name");
+                ui.end_row();
+                ui.label(tl!("Location"));
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut app.rek.new_parent).desired_width(300.0));
+                    app.auto.add("rek.new.location", r.rect, "Location");
+                    if pill(ui, &t, &tl!("Browse…"), Kind::Normal, true).clicked() {
+                        browse = true;
+                    }
+                });
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new(tl!("The project is a self-contained folder:")).color(t.text_dim).size(12.0));
+            ui.label(RichText::new("    Project Files   •   Master Videos   •   Finished Videos").color(t.text).size(12.0));
+            ui.label(RichText::new(tl!("You can move or archive the whole folder to another drive and open it again later.")).color(t.text_dim).size(12.0));
+            if !app.rek.new_error.is_empty() {
+                ui.add_space(4.0);
+                ui.colored_label(t.danger, &app.rek.new_error);
+            }
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut app.rek.new_parent).desired_width(300.0));
-                app.auto.add("rek.new.location", r.rect, "Location");
-                if pill(ui, &t, &tl!("Browse…"), Kind::Normal, true).clicked() {
-                    browse = true;
+                let ok = !app.rek.new_name.trim().is_empty() && !app.rek.new_parent.trim().is_empty();
+                if pill(ui, &t, &tl!("Create project"), Kind::Go, ok).clicked() || (ok && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    create = true;
+                }
+                if pill(ui, &t, &tl!("Cancel"), Kind::Normal, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close = true;
                 }
             });
-            ui.end_row();
         });
-        ui.add_space(6.0);
-        ui.label(RichText::new(tl!("The project is a self-contained folder:")).color(t.text_dim).size(12.0));
-        ui.label(RichText::new("    Project Files   •   Master Videos   •   Finished Videos").color(t.text).size(12.0));
-        ui.label(RichText::new(tl!("You can move or archive the whole folder to another drive and open it again later.")).color(t.text_dim).size(12.0));
-        if !app.rek.new_error.is_empty() {
-            ui.add_space(4.0);
-            ui.colored_label(t.danger, &app.rek.new_error);
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let ok = !app.rek.new_name.trim().is_empty() && !app.rek.new_parent.trim().is_empty();
-            if pill(ui, &t, &tl!("Create project"), Kind::Go, ok).clicked() || (ok && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                create = true;
-            }
-            if pill(ui, &t, &tl!("Cancel"), Kind::Normal, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                close = true;
-            }
-        });
-    });
     if browse {
         let at = Some(app.rek.new_parent.clone()).filter(|p| std::path::Path::new(p).is_dir());
         app.pick_ui(FileDialog::Folder { at }, |app, paths| {
@@ -407,7 +416,10 @@ pub fn youtube_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // address
     let mut lookup = false;
     ui.horizontal(|ui| {
-        let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut app.rek.url).desired_width(ui.available_width() - 110.0).hint_text(tl!("Paste a YouTube link…")));
+        let r = ui.add_enabled(
+            !busy,
+            egui::TextEdit::singleline(&mut app.rek.url).desired_width(ui.available_width() - 110.0).hint_text(tl!("Paste a YouTube link…")),
+        );
         app.auto.add("rek.youtube.url", r.rect, "YouTube link");
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let can = !busy && app.rek.analyzing.is_none() && !app.rek.url.trim().is_empty();
@@ -431,16 +443,25 @@ pub fn youtube_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut start = false;
     if let Some(info) = app.rek.info.clone() {
         ui.add_space(8.0);
-        egui::Frame::new().fill(t.field_bg).stroke(egui::Stroke::new(1.0, t.panel_line)).corner_radius(12.0).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-            ui.label(RichText::new(&info.title).strong().size(14.0));
-            ui.label(RichText::new(&info.uploader).color(t.text_dim));
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("{}  •  {}", info.best_label, fmt_duration(info.duration))).color(t.timecode));
-                let manual = info.captions.iter().any(|c| !c.auto);
-                let caps = if info.captions.is_empty() { tl!("no captions") } else if manual { tl!("captions available") } else { tl!("auto captions") };
-                ui.label(RichText::new(caps).color(if info.captions.is_empty() { t.danger } else { t.text_dim }));
-            });
-        });
+        egui::Frame::new().fill(t.field_bg).stroke(egui::Stroke::new(1.0, t.panel_line)).corner_radius(12.0).inner_margin(egui::Margin::same(10)).show(
+            ui,
+            |ui| {
+                ui.label(RichText::new(&info.title).strong().size(14.0));
+                ui.label(RichText::new(&info.uploader).color(t.text_dim));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("{}  •  {}", info.best_label, fmt_duration(info.duration))).color(t.timecode));
+                    let manual = info.captions.iter().any(|c| !c.auto);
+                    let caps = if info.captions.is_empty() {
+                        tl!("no captions")
+                    } else if manual {
+                        tl!("captions available")
+                    } else {
+                        tl!("auto captions")
+                    };
+                    ui.label(RichText::new(caps).color(if info.captions.is_empty() { t.danger } else { t.text_dim }));
+                });
+            },
+        );
         // transcript language: real captions and original-language tracks, not machine translations
         let mut own: Vec<_> = info.captions.iter().filter(|c| !c.auto || c.lang.ends_with("-orig")).collect();
         if own.is_empty() {

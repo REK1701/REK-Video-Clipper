@@ -23,7 +23,17 @@ impl FilmcraftApp {
         match made {
             Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
-                self.gpu = Some(GpuState { render_state: rs, compositor, texture: None, last_key: None, size: (0, 0), last_ms: 0.0, broken, max_texture, source: None });
+                self.gpu = Some(GpuState {
+                    render_state: rs,
+                    compositor,
+                    texture: None,
+                    last_key: None,
+                    size: (0, 0),
+                    last_ms: 0.0,
+                    broken,
+                    max_texture,
+                    source: None,
+                });
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),
         }
@@ -52,7 +62,8 @@ impl FilmcraftApp {
         if source {
             // the Source monitor draws with its own compositor into its own texture
             if g.source.is_none() {
-                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&g.render_state.device, &g.render_state.queue)));
+                let made =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&g.render_state.device, &g.render_state.queue)));
                 let Ok(compositor) = made else {
                     self.disable_gpu("compositor panicked");
                     return None;

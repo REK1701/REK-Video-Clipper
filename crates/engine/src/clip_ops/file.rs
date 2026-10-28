@@ -23,7 +23,7 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let sound = crate::commands::sequence_sound_for(&s.project, first);
     let n_audio = sound.map_or(1, |(_, n)| n);
     let n0 = s.history.undo.len();
-    let name = pi.name.clone();
+    let name = str_p(p, "name").map(str::to_string).or_else(|| crate::commands::sequence_name_from(&s.project, first)).unwrap_or_else(|| pi.name.clone());
     let bin = s.project.root.parent_of(first).filter(|b| *b != s.project.root.id);
     let seq = s.edit("New Sequence From Clip", |pr, st| {
         let id = pr.new_sequence(&name, settings, 1, n_audio.max(1), bin);

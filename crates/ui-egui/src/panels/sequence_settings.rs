@@ -143,7 +143,8 @@ fn new_sequence_params(d: &SequenceSettingsDraft) -> (Map<String, Value>, Map<St
     // an audio track of its own type is sent as such; the others are the channel format's kind
     if d.track_types.iter().take(d.audio_tracks as usize).any(|t| !t.is_empty()) {
         let own = own_track_type(&d.mix);
-        let types: Vec<&str> = (0..d.audio_tracks.min(256) as usize).map(|i| d.track_types.get(i).map_or(own, |t| if t.is_empty() { own } else { t.as_str() })).collect();
+        let types: Vec<&str> =
+            (0..d.audio_tracks.min(256) as usize).map(|i| d.track_types.get(i).map_or(own, |t| if t.is_empty() { own } else { t.as_str() })).collect();
         p.insert("trackTypes".into(), json!(types));
     }
     // what's left: only the settings `file.newSequence` has no parameter for

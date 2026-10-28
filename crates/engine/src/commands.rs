@@ -709,6 +709,22 @@ pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     st
 }
 
+/// The name of a sequence made from `item`: a clip's own name, and "<name> Comp" for a sequence (the new one nests it).
+pub(crate) fn sequence_name_from(p: &Project, item: ItemId) -> Option<String> {
+    let it = p.item(item)?;
+    Some(if matches!(it.kind, ItemKind::Sequence(_)) { format!("{} Comp", it.name) } else { it.name.clone() })
+}
+
+/// The settings of a sequence made from `item`: a sequence's own, exactly (frame size, rate, pixel aspect, audio master,
+/// preset label and the rest), a clip's size and rate, or the default for anything else.
+pub(crate) fn sequence_settings_from(p: &Project, item: ItemId) -> Option<SequenceSettings> {
+    let it = p.item(item)?;
+    Some(match &it.kind {
+        ItemKind::Sequence(q) => q.settings.clone(),
+        _ => it.as_media().map(default_seq_settings_for)?,
+    })
+}
+
 /// The kind of audio track a new track of a sequence with this master is: a 5.1 master has 5.1 tracks and a
 /// mono one mono tracks; otherwise standard (stereo) ones.
 pub(crate) fn default_track_type(master: filmcraft_project::AudioChannels) -> filmcraft_project::AudioChannels {
@@ -953,7 +969,9 @@ pub(crate) fn conform_audio_track(
     let takes = |t: &Track| !t.locked && !used.contains(&t.id) && wanted.fits_track(t.channels);
     let pref = preferred.and_then(|id| q.audio_tracks.iter().find(|t| t.id == id)).or_else(|| q.audio_tracks.get(preferred_idx));
     // a locked destination blocks the edit, as it does for any clip
-    if preferred.is_some() && let Some(t) = pref.filter(|t| t.locked) {
+    if preferred.is_some()
+        && let Some(t) = pref.filter(|t| t.locked)
+    {
         return Err(bad(label, format!("{} is locked", t.name)));
     }
     if let Some(t) = pref.filter(|t| takes(t)) {
@@ -986,7 +1004,6 @@ pub(crate) fn conform_audio_track(
     q.audio_tracks.push(t);
     Ok(id)
 }
-
 
 /// `timeline.place` for one item (`item`).
 fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1351,8 +1368,9 @@ fn build() -> Vec<CommandSpec> {
                     from_ids.insert(0, one);
                 }
                 let mut st = SequenceSettings::default();
-                if let Some(from) = from_ids.first().and_then(|i| s.project.item(*i)).and_then(|i| i.as_media()) {
-                    st = default_seq_settings_for(from);
+                let from_sequence = from_ids.first().and_then(|i| s.project.item(*i)).is_some_and(|i| matches!(i.kind, ItemKind::Sequence(_)));
+                if let Some(from) = from_ids.first().and_then(|i| sequence_settings_from(&s.project, *i)) {
+                    st = from;
                 }
                 if let Some(w) = checked_u32_p(p, "width", "file.newSequence")? {
                     st.width = w;
@@ -1377,7 +1395,12 @@ fn build() -> Vec<CommandSpec> {
                     ),
                     None => None,
                 };
-                st.preset = format!("{}x{} {}", st.width, st.height, st.frame_rate.label());
+                // a sequence made from a sequence keeps the original's preset label as well as its numbers; any
+                // override given makes it a custom size
+                let overridden = ["width", "height", "fps"].iter().any(|k| p.get(*k).is_some());
+                if !from_sequence || overridden {
+                    st.preset = format!("{}x{} {}", st.width, st.height, st.frame_rate.label());
+                }
                 st.validate().map_err(|e| bad("file.newSequence", e))?;
                 // made from a clip: the sequence is that clip's kind of sound (a 5.1 file gives a 5.1
                 // master and one 5.1 track), not the preset's three stereo tracks
@@ -1395,9 +1418,10 @@ fn build() -> Vec<CommandSpec> {
                     let list = list.as_array().ok_or_else(|| bad("file.newSequence", "`trackTypes` is a list of track types"))?;
                     for t in list.iter().take(256) {
                         let name = t.as_str().ok_or_else(|| bad("file.newSequence", "`trackTypes` is a list of track types"))?;
-                        track_types.push(crate::mixer::channels_from(name).ok_or_else(|| {
-                            bad("file.newSequence", format!("unknown track type `{name}` (Standard, Mono, 5.1, Adaptive)"))
-                        })?);
+                        track_types.push(
+                            crate::mixer::channels_from(name)
+                                .ok_or_else(|| bad("file.newSequence", format!("unknown track type `{name}` (Standard, Mono, 5.1, Adaptive)")))?,
+                        );
                     }
                 }
                 let nv = checked_u32_p(p, "video", "file.newSequence")?.unwrap_or(3);
@@ -1406,7 +1430,10 @@ fn build() -> Vec<CommandSpec> {
                     return Err(bad("file.newSequence", "at most 256 video and 256 audio tracks are supported"));
                 }
                 let n = s.project.sequences().count() + 1;
-                let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("Sequence {n:02}"));
+                let name = str_p(p, "name")
+                    .map(str::to_string)
+                    .or_else(|| from_ids.first().and_then(|i| sequence_name_from(&s.project, *i)))
+                    .unwrap_or_else(|| format!("Sequence {n:02}"));
                 let seq_label = s.prefs.labels.defaults.sequence;
                 let id = s.edit("New Sequence", |pr, st2| {
                     let id = pr.new_sequence(&name, st, nv as usize, na as usize, None);

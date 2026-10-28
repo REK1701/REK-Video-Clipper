@@ -163,7 +163,8 @@ fn source_transcript(app: &FilmcraftApp) -> Option<(ItemId, rt::Transcript)> {
     let item = app.session.state.source_item?;
     let (root, _, _) = app.session.project.resolve_media(item)?;
     let tr = app.session.project.transcripts.get(&root)?;
-    let words: Vec<rt::Word> = tr.words.iter().map(|w| rt::Word { t: w.text.clone(), s: w.start.seconds(), e: w.end.seconds().max(w.start.seconds()) }).collect();
+    let words: Vec<rt::Word> =
+        tr.words.iter().map(|w| rt::Word { t: w.text.clone(), s: w.start.seconds(), e: w.end.seconds().max(w.start.seconds()) }).collect();
     (!words.is_empty()).then(|| (root, rt::Transcript::from_cleaned(&tr.language, &tr.source, words)))
 }
 
@@ -172,7 +173,12 @@ fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
     let placement = crate::panels::rek_models::placement(app);
     let ai = &mut app.rek.ai;
     let Some(model) = ai.models.iter().find(|m| m.name == ai.model).cloned() else {
-        ai.chat.push(Chat { from_user: false, text: format!("No AI model was found. Put a .gguf model file in:\n{}", paths::shared_llm_dir().display()), item: None, matches: vec![] });
+        ai.chat.push(Chat {
+            from_user: false,
+            text: format!("No AI model was found. Put a .gguf model file in:\n{}", paths::shared_llm_dir().display()),
+            item: None,
+            matches: vec![],
+        });
         return;
     };
     // a different model is loaded: drop it first
@@ -223,7 +229,12 @@ fn send(app: &mut FilmcraftApp) {
         return;
     }
     let Some((_, t)) = source_transcript(app) else {
-        app.rek.ai.chat.push(Chat { from_user: false, text: "Open a video with a transcript in the Source monitor first.".into(), item: None, matches: vec![] });
+        app.rek.ai.chat.push(Chat {
+            from_user: false,
+            text: "Open a video with a transcript in the Source monitor first.".into(),
+            item: None,
+            matches: vec![],
+        });
         return;
     };
     let ai = &mut app.rek.ai;
@@ -273,57 +284,75 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let stick = std::mem::take(&mut app.rek.ai.stick);
     let chat = app.rek.ai.chat.iter().map(|c| (c.from_user, c.text.clone(), c.item, c.matches.clone())).collect::<Vec<_>>();
     let current = app.session.state.source_item.and_then(|i| app.session.project.resolve_media(i).map(|m| m.0));
-    egui::ScrollArea::vertical().id_salt("rek-ai-chat").max_height(chat_h).min_scrolled_height(chat_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if chat.is_empty() {
-            ui.add_space(8.0);
-            ui.label(RichText::new("Describe the part of the video you want, in your own words, and the AI will find where it starts and ends.").color(t.text_dim).size(12.5));
-        }
-        for (ci, (from_user, text, item, matches)) in chat.iter().enumerate() {
-            ui.add_space(6.0);
-            let fill = if *from_user { t.btn_fill.gamma_multiply(0.45) } else { t.field_bg };
-            egui::Frame::new().fill(fill).corner_radius(12.0).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(if *from_user { "You" } else { "AI" }).size(11.0).color(if *from_user { t.text_dim } else { t.go_fill }).strong());
-                ui.label(RichText::new(text).size(13.0).color(t.text));
-                for (mi, m) in matches.iter().enumerate() {
-                    ui.add_space(4.0);
-                    egui::Frame::new().fill(t.panel_bg).stroke(Stroke::new(1.0, t.panel_line)).corner_radius(10.0).inner_margin(Margin::same(8)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let title = if m.title.is_empty() { format!("Section {}", mi + 1) } else { m.title.clone() };
-                        ui.label(RichText::new(title).strong().size(13.0).color(t.text));
-                        ui.label(RichText::new(format!("{} - {}   {:.0} s   score {:.0}/10", m_stamp(m.s), m_stamp(m.e), (m.e - m.s).max(0.0), m.score)).size(11.5).color(t.text_dim));
-                        if !m.reason.is_empty() {
-                            ui.label(RichText::new(&m.reason).size(12.0).color(t.text_dim));
-                        }
-                        let usable = item.is_some() && *item == current || item.is_some();
-                        ui.horizontal(|ui| {
-                            let h = pill(ui, &t, "Highlight", Kind::Go, usable);
-                            app.auto.add(&format!("rek.ai.highlight.{ci}.{mi}"), h.rect, "Highlight");
-                            if h.clicked() && let Some(it) = item {
-                                act = Some(Act::Highlight(*it, m.clone()));
-                            }
-                            let a = pill(ui, &t, "Add to timeline", Kind::Normal, usable);
-                            app.auto.add(&format!("rek.ai.add.{ci}.{mi}"), a.rect, "Add to timeline");
-                            if a.clicked() && let Some(it) = item {
-                                act = Some(Act::Add(*it, m.clone()));
-                            }
-                        });
-                    });
-                }
-            });
-        }
-        if busy {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(app.rek.ai.job.as_ref().map(|j| j.message.clone()).unwrap_or_default()).color(t.text_dim).size(12.0));
-            });
-        }
-        if stick || busy {
-            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-        }
-    });
+    egui::ScrollArea::vertical().id_salt("rek-ai-chat").max_height(chat_h).min_scrolled_height(chat_h).auto_shrink([false, false]).stick_to_bottom(true).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            if chat.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Describe the part of the video you want, in your own words, and the AI will find where it starts and ends.")
+                        .color(t.text_dim)
+                        .size(12.5),
+                );
+            }
+            for (ci, (from_user, text, item, matches)) in chat.iter().enumerate() {
+                ui.add_space(6.0);
+                let fill = if *from_user { t.btn_fill.gamma_multiply(0.45) } else { t.field_bg };
+                egui::Frame::new().fill(fill).corner_radius(12.0).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(if *from_user { "You" } else { "AI" }).size(11.0).color(if *from_user { t.text_dim } else { t.go_fill }).strong());
+                    ui.label(RichText::new(text).size(13.0).color(t.text));
+                    for (mi, m) in matches.iter().enumerate() {
+                        ui.add_space(4.0);
+                        egui::Frame::new().fill(t.panel_bg).stroke(Stroke::new(1.0, t.panel_line)).corner_radius(10.0).inner_margin(Margin::same(8)).show(
+                            ui,
+                            |ui| {
+                                ui.set_width(ui.available_width());
+                                let title = if m.title.is_empty() { format!("Section {}", mi + 1) } else { m.title.clone() };
+                                ui.label(RichText::new(title).strong().size(13.0).color(t.text));
+                                ui.label(
+                                    RichText::new(format!("{} - {}   {:.0} s   score {:.0}/10", m_stamp(m.s), m_stamp(m.e), (m.e - m.s).max(0.0), m.score))
+                                        .size(11.5)
+                                        .color(t.text_dim),
+                                );
+                                if !m.reason.is_empty() {
+                                    ui.label(RichText::new(&m.reason).size(12.0).color(t.text_dim));
+                                }
+                                let usable = item.is_some() && *item == current || item.is_some();
+                                ui.horizontal(|ui| {
+                                    let h = pill(ui, &t, "Highlight", Kind::Go, usable);
+                                    app.auto.add(&format!("rek.ai.highlight.{ci}.{mi}"), h.rect, "Highlight");
+                                    if h.clicked()
+                                        && let Some(it) = item
+                                    {
+                                        act = Some(Act::Highlight(*it, m.clone()));
+                                    }
+                                    let a = pill(ui, &t, "Add to timeline", Kind::Normal, usable);
+                                    app.auto.add(&format!("rek.ai.add.{ci}.{mi}"), a.rect, "Add to timeline");
+                                    if a.clicked()
+                                        && let Some(it) = item
+                                    {
+                                        act = Some(Act::Add(*it, m.clone()));
+                                    }
+                                });
+                            },
+                        );
+                    }
+                });
+            }
+            if busy {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(app.rek.ai.job.as_ref().map(|j| j.message.clone()).unwrap_or_default()).color(t.text_dim).size(12.0));
+                });
+            }
+            if stick || busy {
+                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+            }
+        },
+    );
 
     // ---- prompt box: multi-line, no length limit, scrolls
     ui.add_space(6.0);
@@ -369,7 +398,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let label = {
         let m = &app.rek.ai.model;
         let keep = ((pick_w - 36.0) / 6.5).max(8.0) as usize;
-        if m.is_empty() { "No model found".to_string() } else if m.chars().count() > keep { format!("{}...", m.chars().take(keep.saturating_sub(3)).collect::<String>()) } else { m.clone() }
+        if m.is_empty() {
+            "No model found".to_string()
+        } else if m.chars().count() > keep {
+            format!("{}...", m.chars().take(keep.saturating_sub(3)).collect::<String>())
+        } else {
+            m.clone()
+        }
     };
     let presp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::unique("rek-ai-model"));
     app.auto.add("rek.ai.model", picker, "AI model");
@@ -398,7 +433,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             ui.add(egui::Label::new(RichText::new(format!("{msg} (a large model can take a minute)")).size(12.0).color(t.text_dim)).truncate());
         });
     } else {
-        let (status, col) = if loaded { (format!("Ready - running on {}", app.rek.ai.server_info().unwrap_or_default()), t.go_fill) } else { ("Loads when you ask".to_string(), t.text_dim) };
+        let (status, col) = if loaded {
+            (format!("Ready - running on {}", app.rek.ai.server_info().unwrap_or_default()), t.go_fill)
+        } else {
+            ("Loads when you ask".to_string(), t.text_dim)
+        };
         ui.add(egui::Label::new(RichText::new(status).size(12.0).color(col)).truncate());
     }
     let b = pill(ui, &t, "Models and graphics card", Kind::Normal, true);

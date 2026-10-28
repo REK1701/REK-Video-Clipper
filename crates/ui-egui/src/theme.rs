@@ -525,14 +525,7 @@ impl Tokens {
 pub fn chamfer_points(r: egui::Rect, cut: f32) -> Vec<egui::Pos2> {
     let c = cut.min(r.width().min(r.height()) / 3.0).max(0.0);
     let (l, t, rt, b) = (r.min.x, r.min.y, r.max.x, r.max.y);
-    vec![
-        egui::pos2(l + c, t),
-        egui::pos2(rt, t),
-        egui::pos2(rt, b - c),
-        egui::pos2(rt - c, b),
-        egui::pos2(l, b),
-        egui::pos2(l, t + c),
-    ]
+    vec![egui::pos2(l + c, t), egui::pos2(rt, t), egui::pos2(rt, b - c), egui::pos2(rt - c, b), egui::pos2(l, b), egui::pos2(l, t + c)]
 }
 
 /// A chamfered panel: fill + 1 pt border. Top-left and bottom-right corners are cut (as the design bible shows).

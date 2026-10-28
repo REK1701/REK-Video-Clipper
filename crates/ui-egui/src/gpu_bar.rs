@@ -80,7 +80,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         app.auto.add("topbar.gpu.chip", chip, "Graphics card choice");
         painter.rect_filled(chip, 10.0, if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
         painter.text(pos2(chip.min.x + 12.0, chip.center().y), Align2::LEFT_CENTER, "GPU", Tokens::ui(11.0), t.btn_text);
-        crate::icons::paint(&painter, Rect::from_center_size(pos2(chip.max.x - 13.0, chip.center().y), vec2(12.0, 12.0)), crate::icons::Icon::ChevronDown, t.btn_text);
+        crate::icons::paint(
+            &painter,
+            Rect::from_center_size(pos2(chip.max.x - 13.0, chip.center().y), vec2(12.0, 12.0)),
+            crate::icons::Icon::ChevronDown,
+            t.btn_text,
+        );
         let open_id = egui::Id::unique("gpu-picker-open");
         if resp.clicked() {
             ui.ctx().data_mut(|d| {
@@ -89,12 +94,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             });
         }
         if ui.ctx().data(|d| d.get_temp::<bool>(open_id).unwrap_or(false)) {
-            let area = egui::Area::new(open_id.with("area")).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(pos2(chip.max.x, rect.max.y + 2.0)).show(
-                ui.ctx(),
-                |ui| {
+            let area = egui::Area::new(open_id.with("area"))
+                .order(egui::Order::Foreground)
+                .pivot(Align2::RIGHT_TOP)
+                .fixed_pos(pos2(chip.max.x, rect.max.y + 2.0))
+                .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| crate::panels::rek_models::picker_ui(app, ui));
-                },
-            );
+                });
             if area.response.clicked_elsewhere() && !resp.clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
             }
@@ -115,9 +121,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         }
         let short = short_name(&card.name);
         let label = painter.layout_no_wrap(short.clone(), Tokens::ui(10.5), t.text_dim);
-        painter
-            .with_clip_rect(Rect::from_min_size(block.min, vec2(NAME_W, block.height())))
-            .galley(pos2(block.min.x, block.center().y - label.size().y / 2.0), label, t.text_dim);
+        painter.with_clip_rect(Rect::from_min_size(block.min, vec2(NAME_W, block.height()))).galley(
+            pos2(block.min.x, block.center().y - label.size().y / 2.0),
+            label,
+            t.text_dim,
+        );
         let bar = Rect::from_min_size(pos2(block.min.x + NAME_W + 4.0, block.center().y - 3.0), vec2(BAR_W, 6.0));
         let fraction = (utilization / 100.0).clamp(0.0, 1.0);
         let colour = if utilization >= 92.0 {
@@ -128,7 +136,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             t.go_fill
         };
         painter.rect_filled(bar, 3.0, t.separator);
-        painter.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * fraction).max(if utilization > 0.5 { 2.0 } else { 0.0 }), bar.height())), 3.0, colour);
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, vec2((bar.width() * fraction).max(if utilization > 0.5 { 2.0 } else { 0.0 }), bar.height())),
+            3.0,
+            colour,
+        );
         // this app's own share of it, brighter, from the left
         if app_utilization > 0.5 {
             let own = (bar.width() * (app_utilization / 100.0).clamp(0.0, fraction)).max(2.0);

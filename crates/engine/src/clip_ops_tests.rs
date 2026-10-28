@@ -1139,7 +1139,12 @@ fn a_stereo_file_made_5_1_goes_on_a_5_1_track() {
     s.execute("project.select", json!({"items": [ocean.0]})).unwrap();
     // a stereo clip on the stereo track A1 stays there
     let r = s.execute("timeline.place", json!({"item": ocean.0, "track": "V3", "audioTrack": "A1", "seconds": 60.0})).unwrap();
-    let on_a1 = r["clips"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).any(|id| s.active_sequence().unwrap().audio_tracks[0].items.iter().any(|i| i.id.0 == id));
+    let on_a1 = r["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .any(|id| s.active_sequence().unwrap().audio_tracks[0].items.iter().any(|i| i.id.0 == id));
     assert!(on_a1, "stereo on stereo");
     let r = s.execute("clip.audioChannels", json!({"format": "5.1"})).unwrap();
     assert_eq!(r["items"][0]["clips"], json!([[0, 1, silent, silent, silent, silent]]));
@@ -1149,7 +1154,8 @@ fn a_stereo_file_made_5_1_goes_on_a_5_1_track() {
     let r = s.execute("timeline.place", json!({"item": ocean.0, "track": "V3", "audioTrack": "A1", "seconds": 90.0})).unwrap();
     let ids: Vec<u64> = r["clips"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
     let q = s.active_sequence().unwrap();
-    let (track, item) = q.audio_tracks.iter().find_map(|t| t.items.iter().find(|i| ids.contains(&i.id.0)).map(|i| (t, i))).expect("the audio clip is on a track");
+    let (track, item) =
+        q.audio_tracks.iter().find_map(|t| t.items.iter().find(|i| ids.contains(&i.id.0)).map(|i| (t, i))).expect("the audio clip is on a track");
     assert_eq!(track.channels, AudioChannels::Surround51, "a 5.1 clip needs a 5.1 track");
     assert_eq!(item.source_channels, vec![0, 1, 0, silent, silent, silent]);
     assert!(q.audio_tracks.len() > before, "a 5.1 track was added");
@@ -1195,3 +1201,35 @@ fn applied_transform_centres_its_points_in_the_clip_picture() {
     }
 }
 
+#[test]
+fn sequence_made_from_a_sequence_is_its_comp_with_the_same_settings() {
+    let mut s = demo();
+    let src = item_named(&s, "Desert_Dunes.mp4");
+    let r = s
+        .execute("file.newSequence", json!({"name": "Scene", "width": 2048, "height": 858, "fps": 25.0, "sampleRate": 44100, "mix": "5.1", "trackType": "5.1"}))
+        .unwrap();
+    let orig = ItemId(r["sequence"].as_u64().unwrap());
+    {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(orig).unwrap();
+        q.settings.preset = "My own preset".into();
+        q.settings.par = (2, 1);
+    }
+    let want = s.project.sequence(orig).unwrap().settings.clone();
+    for (command, params) in [("file.newSequence", json!({"fromItem": orig.0})), ("file.newSequenceFromClip", json!({"items": [orig.0]}))] {
+        let r = s.execute(command, params).unwrap();
+        let comp = ItemId(r["sequence"].as_u64().unwrap());
+        assert_eq!(s.project.item(comp).unwrap().name, "Scene Comp", "{command}");
+        assert_eq!(s.project.sequence(comp).unwrap().settings, want, "{command}: every setting carries over");
+        let q = s.project.sequence(comp).unwrap();
+        assert_eq!(q.video_tracks[0].items.len(), 1, "{command}: the original is nested");
+    }
+    // a clip keeps its own name, with no "Comp"
+    for (command, params) in [("file.newSequence", json!({"fromItem": src.0})), ("file.newSequenceFromClip", json!({"items": [src.0]}))] {
+        let r = s.execute(command, params).unwrap();
+        let made = ItemId(r["sequence"].as_u64().unwrap());
+        assert_eq!(s.project.item(made).unwrap().name, "Desert_Dunes.mp4", "{command}");
+    }
+    // an explicit name wins
+    let r = s.execute("file.newSequence", json!({"fromItem": orig.0, "name": "Mine"})).unwrap();
+    assert_eq!(s.project.item(ItemId(r["sequence"].as_u64().unwrap())).unwrap().name, "Mine");
+}

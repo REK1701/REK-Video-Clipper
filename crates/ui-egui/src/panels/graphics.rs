@@ -56,8 +56,8 @@ pub(crate) use ime::{DrawnImeEditor, current_reset_destination, finish_graphics_
 pub(crate) use layer_identity::current_layer_identity;
 pub use overlay::monitor_overlay;
 pub(crate) use overlay::{TEXT_EDIT_ID, deselect_on_monitor, select_all_edited_text};
-pub use properties::{dialogs, properties};
 pub(crate) use properties::{color32, pv};
+pub use properties::{dialogs, properties};
 #[cfg(test)]
 use text_edit::{
     apply_surrounding_deletion, char_boundary_ceil, char_boundary_floor, clamp_edit_offsets, next_n_chars, prev_n_chars, surrounding_byte_deletion_ranges,
