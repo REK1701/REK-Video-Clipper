@@ -26,3 +26,24 @@ REK Video Clipper is a fork of [FilmCraft](https://github.com/storytold/filmcraf
   multicam UI tests stalled in about a third of the full runs.
 - Everything else REK-specific (Auto Proxy, Saved Looks, presets bins, Clear dialog, status bar, per-channel waveforms,
   HEVC 4:2:2, the REK header) was re-applied on top of upstream's file layout.
+
+## Drop 2026-10-28 (scanned, not merged)
+
+Branch `upstream-2026-10-28` holds the drop on top of `upstream-0.13`. It is a lint-compliance refactor, not a feature
+release: 314 files, about 21,000 changed lines, new workspace lints (`cognitive_complexity`, `too_many_arguments`,
+`wildcard_imports` set to deny), 124 wildcard imports removed, long functions split into pieces and argument lists
+turned into option structs (`DragOptions`, `Matrix`), and `ItemKind::Media` now holds a `Box<MediaClip>`.
+
+What a trial merge showed (scratch worktree, `main` untouched):
+
+- A full merge conflicts in 14 files (the whole `hevc` decoder where our 4:2:2 work lives, `timeline`, `monitor`,
+  `render/plan.rs`, `aaf/write.rs`, `nvdec/cuvid.rs`) and the files that merge cleanly still do not compile against our
+  side: the refactor changes function signatures and re-export paths that our edits rely on.
+- Taking only the encoder work (`h264enc`, `export`, `frame`) builds and passes, bar two known failures: `gpu_hook_scenarios`
+  (fails on `main` too) and the new `pinned_decisions` hash for the VBR case (upstream's value is machine specific: the
+  old and the new encoder give identical hashes here). The H.264 output is byte identical. Upstream's measured 22 %
+  faster CPU export did not show on this machine (4.59 to 4.64 s, old and new).
+- The new NVENC / VA-API / NVDEC ABI layout tests (test only) apply cleanly except `nvdec`.
+- The Windows MSI install policy (`packaging/windows`) is for FilmCraft's MSI; REK Video Clipper uses Inno Setup.
+
+Decision: nothing merged. Do not adopt the new lint levels. A later drop goes on top of `upstream-2026-10-28`.
