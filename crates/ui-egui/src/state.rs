@@ -507,6 +507,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Transcript: why the last press of Transcribe did nothing (shown under the button).
+    #[serde(default)]
+    pub transcript_note: String,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -1028,6 +1031,7 @@ impl Default for UiState {
             caption_search: String::new(),
             transcript_sel: None,
             transcript_search: String::new(),
+            transcript_note: String::new(),
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),

@@ -176,7 +176,10 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let items = targets(s, p);
     if items.is_empty() {
-        return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
+        return Err(bad(
+            "transcript.generate",
+            "nothing to transcribe: select a clip that has audio on the Timeline, or open a sequence with audio (scripts: pass `items`)",
+        ));
     }
     let t = transcriber(s, p)?;
     // Settings ▸ Media Analysis & Transcription: language (or auto-detect) and speaker labelling

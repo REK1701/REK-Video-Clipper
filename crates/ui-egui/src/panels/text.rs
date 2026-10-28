@@ -575,7 +575,16 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.painter().text(r.center(), Align2::CENTER_CENTER, tl!("Transcribe"), Tokens::semibold(12.0), Color32::WHITE);
         app.auto.add("text.transcript.generate", r, "Transcribe");
         if resp.clicked() {
+            app.ui.transcript_note.clear();
             actions.push(("transcript.generate".into(), json!({})));
+        }
+        // what the job is doing, or why nothing started: under the button, where it is seen
+        let (line, bad) = transcribe_line(app);
+        if !line.is_empty() {
+            // wrapped to the panel, which can be narrow
+            let color = if bad { t.hot_text } else { t.text };
+            let galley = ui.painter().layout(line, Tokens::ui(12.0), color, (rect.width() - 24.0).max(60.0));
+            ui.painter().galley(pos2(c.x - galley.size().x / 2.0, c.y + 50.0), galley, color);
         }
         run(app, ui, actions);
         return;
@@ -739,9 +748,29 @@ fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
     let ctx = ui.ctx().clone();
     for (cmd, p) in actions {
         if let Err(e) = crate::menus::invoke(app, &ctx, &cmd, p) {
+            if cmd == "transcript.generate" {
+                app.ui.transcript_note = e.clone();
+            }
             app.ui.status = e;
         }
     }
+}
+
+/// The line under the Transcribe button: the running job's progress, why the last job or press failed, else nothing.
+/// The second value is whether it is a problem.
+fn transcribe_line(app: &FilmcraftApp) -> (String, bool) {
+    use std::sync::atomic::Ordering;
+    if let Some(j) = app.session.jobs.iter().rev().find(|j| j.label.starts_with("Transcribing")) {
+        let status = j.progress.status.lock().map(|s| s.clone()).unwrap_or_default();
+        if !j.progress.finished.load(Ordering::Relaxed) {
+            return (format!("{} {:.0}%", tl!("Transcribing…"), j.progress.fraction().clamp(0.0, 1.0) * 100.0), false);
+        }
+        let failed = j.result.lock().map(|r| matches!(r.as_ref(), Some(Err(e)) if e != "stopped")).unwrap_or(false);
+        if failed {
+            return (status, true);
+        }
+    }
+    (app.ui.transcript_note.clone(), true)
 }
 
 #[cfg(test)]
