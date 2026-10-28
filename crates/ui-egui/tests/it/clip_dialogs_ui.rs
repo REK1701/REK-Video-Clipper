@@ -528,3 +528,40 @@ fn project_context_menu_audio_channels_keeps_the_selection() {
         assert!(m.interpret.audio_channels.as_ref().is_some_and(|a| a.format == filmcraft_engine::project::AudioChannels::Adaptive), "item {id}");
     }
 }
+
+#[test]
+fn create_captions_dialog_starts_at_premieres_values_and_makes_the_track() {
+    let mut d = Driver::new();
+    let (item, sin) = {
+        let q = d.app().session.active_sequence().unwrap();
+        let a = &q.audio_tracks[0].items[0];
+        (a.item.0, a.source_in.0)
+    };
+    let sec = |x: f64| sin + (x * 254_016_000_000.0) as i64;
+    let words: Vec<Value> = ["One", "two", "three", "four", "five", "six", "seven", "eight"]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": sec(i as f64 * 0.5), "end": sec(i as f64 * 0.5 + 0.4)}))
+        .collect();
+    d.exec("transcript.set", json!({"item": item, "transcript": {"language": "en", "words": words}}));
+    d.menu("transcript.createCaptions");
+    let p = d.app().ui.clip_dialog.as_ref().expect("the dialog opens").params.clone();
+    assert_eq!((p["maxChars"].as_u64(), p["minSeconds"].as_f64(), p["gapFrames"].as_u64(), p["lines"].as_u64()), (Some(42), Some(3.0), Some(2), Some(1)));
+    for id in [
+        "createCaptions.maxChars",
+        "createCaptions.minSeconds",
+        "createCaptions.gapFrames",
+        "createCaptions.lines.1",
+        "createCaptions.lines.2",
+        "createCaptions.ok",
+    ] {
+        assert!(d.has(id), "{id}");
+    }
+    d.ok("ui.set", json!({"clipDialog": {"maxChars": 12.0}}));
+    d.click("createCaptions.lines.2");
+    d.click("createCaptions.ok");
+    assert!(d.app().ui.clip_dialog.is_none());
+    let q = d.app().session.active_sequence().unwrap();
+    let n = q.caption_tracks.first().map_or(0, |t| t.captions.len());
+    assert!(n > 1, "12 characters a line splits eight words into several captions: {n}");
+}

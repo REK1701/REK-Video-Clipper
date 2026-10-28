@@ -26,6 +26,7 @@
 //! - Field Options `fieldOptions.*`: `reverseFieldDominance`, `processing.<none|alwaysDeinterlace|flickerRemoval>`;
 //! - Clip Speed / Duration `speedDuration.*`: `speed`, `reverse`, `ripple`,
 //!   `interpolation.<frameSampling|frameBlending|opticalFlow>`;
+//! - Create Captions `createCaptions.*`: `maxChars`, `minSeconds`, `gapFrames`, `lines.<1|2>`;
 //! - Close Project `closeProject.save`, `closeProject.dontSave`, `closeProject.cancel`;
 //! - Quit (asked when the window is closed with unsaved changes, see [`intercept_quit`])
 //!   `quit.save`, `quit.dontSave`, `quit.cancel`.
@@ -60,6 +61,7 @@ fn meta(command: &str) -> Option<(&'static str, &'static str)> {
         "clip.frameHoldOptions" => (tl!("Frame Hold Options"), "frameHold"),
         "clip.fieldOptions" => (tl!("Field Options"), "fieldOptions"),
         "clip.speedDuration" => (tl!("Clip Speed / Duration"), "speedDuration"),
+        "transcript.createCaptions" => (tl!("Create Captions"), "createCaptions"),
         "file.closeProject" => (tl!("Save Project"), "closeProject"),
         "app.quit" => (tl!("Save Project"), "quit"),
         _ => return None,
@@ -169,6 +171,8 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             )
         }
         "clip.nest" => (json!({"name": filmcraft_engine::commands::next_nested_name(s)}), Value::Null),
+        // the dialog's starting values are Premiere's: 42 characters, 3 seconds at least, 2 frames apart, one line
+        "transcript.createCaptions" => (json!({"maxChars": 42, "minSeconds": 3.0, "gapFrames": 2, "lines": 1}), Value::Null),
         "clip.makeSubclip" => {
             let d = filmcraft_engine::clip_ops::subclip_defaults(s, &json!({})).unwrap_or_else(|| json!({}));
             (json!({"name": d["name"], "startFrame": d["startFrame"], "endFrame": d["endFrame"], "restrictTrims": true}), json!({"fps": d["fps"]}))
@@ -429,6 +433,21 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 text(ui, &mut elems, pre, p, "timecode", tl!("Media Start:"), 120.0);
                 number(ui, &mut elems, pre, p, "seconds", tl!("Duration:"), 0.05..=86_400.0, " s");
             }
+            "transcript.createCaptions" => {
+                number(ui, &mut elems, pre, p, "maxChars", tl!("Maximum length in characters:"), 1.0..=200.0, "");
+                number(ui, &mut elems, pre, p, "minSeconds", tl!("Minimum duration in seconds:"), 0.1..=30.0, " s");
+                number(ui, &mut elems, pre, p, "gapFrames", tl!("Gap between captions (frames):"), 0.0..=60.0, "");
+                ui.horizontal(|ui| {
+                    ui.label(tl!("Lines:"));
+                    for (n, l) in [(1_u64, tl!("Single")), (2, tl!("Double"))] {
+                        let r = ui.radio(p["lines"].as_u64() == Some(n), l);
+                        push(&mut elems, format!("{pre}.lines.{n}"), &r, l);
+                        if r.clicked() {
+                            p["lines"] = json!(n);
+                        }
+                    }
+                });
+            }
             "clip.nest" => {
                 // the name is ready to type over, and Enter accepts it
                 let mut v = p["name"].as_str().unwrap_or_default().to_string();
@@ -483,7 +502,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(tl!("Preset:"));
-                            egui::ComboBox::from_id_salt("audio-channel-preset").selected_text(if use_file { tl!("Use File") } else { tl!("Custom") }).show_ui(ui, |ui| {
+                            craft_ui::ComboBox::from_id_salt("audio-channel-preset").selected_text(if use_file { tl!("Use File") } else { tl!("Custom") }).show_ui(ui, |ui| {
                                 let r = ui.selectable_label(use_file, tl!("Use File"));
                                 push(&mut elems, format!("{pre}.preset.file"), &r, "Use File");
                                 if r.clicked() {
@@ -520,7 +539,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     let is_file = format == file_default.format && clips == file_default.clips;
                     ui.horizontal(|ui| {
                         ui.label(tl!("Preset:"));
-                        egui::ComboBox::from_id_salt("audio-channel-preset").selected_text(if is_file { tl!("Use File") } else { tl!("Custom") }).show_ui(ui, |ui| {
+                        craft_ui::ComboBox::from_id_salt("audio-channel-preset").selected_text(if is_file { tl!("Use File") } else { tl!("Custom") }).show_ui(ui, |ui| {
                             let r = ui.selectable_label(is_file, tl!("Use File"));
                             push(&mut elems, format!("{pre}.preset.file"), &r, "Use File");
                             if r.clicked() {
@@ -795,6 +814,14 @@ fn finish(d: &ClipDialogDraft) -> Value {
     match d.command.as_str() {
         "file.newOfflineFile" if p["name"].as_str().is_some_and(str::is_empty) => {
             p.as_object_mut().map(|m| m.remove("name"));
+        }
+        // whole numbers, as the command takes them
+        "transcript.createCaptions" => {
+            for key in ["maxChars", "gapFrames"] {
+                if let Some(n) = p[key].as_f64() {
+                    p[key] = json!(n.max(0.0).round() as u64);
+                }
+            }
         }
         "clip.modifyTimecode" if p["reset"].as_bool() == Some(true) => {
             p.as_object_mut().map(|m| m.remove("timecode"));
