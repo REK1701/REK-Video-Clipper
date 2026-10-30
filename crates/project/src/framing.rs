@@ -1,9 +1,10 @@
-//! Framing: aspect-ratio bars and the timeline timecode, drawn over the finished picture of a sequence.
+//! Framing: an aspect-ratio bar set and the timeline timecode, drawn over the finished picture of a sequence.
 //!
 //! A film shot in 16:9 and shown as 2.35:1 is framed with black bars; this stores them as data instead of as a
-//! premade picture on a video track. Each [`FramingBar`] is a ratio (width / height) with a colour: wider than the
-//! frame it makes bars above and below, narrower it makes bars at the sides. The bars are worked out from the size
-//! of the output, so they are exact at any resolution. Several can be on at once; the widest bar on each side wins.
+//! premade picture on a video track. The [`FramingBar`] is a ratio (width / height) with a colour and an on/off switch:
+//! wider than the frame it makes bars above and below, narrower it makes bars at the sides. The bars are worked out
+//! from the size of the output, so they are exact at any resolution. A sequence has one bar set at a time; changing the
+//! ratio replaces it.
 //!
 //! The data is per sequence, shown in the Program monitor and, unless the export switches it off, baked into the
 //! rendered picture. Nested sequences are not framed (only the sequence being shown or exported is).
@@ -28,28 +29,39 @@ pub const PRESETS: &[(&str, f32)] = &[
     ("9:16", 9.0 / 16.0),
 ];
 
+/// Colours offered next to the colour picker, as `(name, sRGB + alpha)`.
+pub const COLORS: &[(&str, [u8; 4])] = &[
+    ("Black", [0, 0, 0, 255]),
+    ("Dark grey", [32, 32, 32, 255]),
+    ("Grey", [128, 128, 128, 255]),
+    ("White", [255, 255, 255, 255]),
+    ("Black, half see-through", [0, 0, 0, 128]),
+    ("Red", [200, 30, 30, 255]),
+    ("Green", [30, 160, 60, 255]),
+    ("Blue", [30, 80, 200, 255]),
+];
+
 /// The smallest and largest ratio a bar can have (the frame must keep some picture).
 pub const MIN_RATIO: f32 = 0.2;
 pub const MAX_RATIO: f32 = 6.0;
 
-fn yes() -> bool {
-    true
-}
-
-/// One aspect-ratio bar set.
+/// The aspect-ratio bar set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct FramingBar {
-    pub id: u32,
-    /// Shown in the UI (`2.35:1`).
-    pub name: String,
     /// Width / height of the picture the bars leave open.
     pub ratio: f32,
-    /// This bar set is drawn.
-    #[serde(default = "yes")]
+    /// The bars are drawn.
     pub enabled: bool,
     /// sRGB + alpha.
     pub color: [u8; 4],
+}
+
+impl Default for FramingBar {
+    /// 2.35:1 in black, switched off: the ratio the dropdown starts on.
+    fn default() -> Self {
+        Self { ratio: 2.35, enabled: false, color: [0, 0, 0, 255] }
+    }
 }
 
 /// Where the timecode sits.
@@ -116,17 +128,15 @@ impl Default for FramingTimecode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Framing {
-    /// The eye of the framing track: off hides every bar and the timecode (monitor and export).
+    /// The eye of the framing track: off hides the bars and the timecode (monitor and export).
     pub visible: bool,
-    pub bars: Vec<FramingBar>,
+    pub bar: FramingBar,
     pub timecode: FramingTimecode,
-    /// The next bar id.
-    pub next_id: u32,
 }
 
 impl Default for Framing {
     fn default() -> Self {
-        Self { visible: true, bars: Vec::new(), timecode: FramingTimecode::default(), next_id: 1 }
+        Self { visible: true, bar: FramingBar::default(), timecode: FramingTimecode::default() }
     }
 }
 
@@ -140,43 +150,20 @@ pub struct BarExtent {
 }
 
 impl Framing {
-    /// Nothing to store: no bars and no timecode (the eye does not matter then).
+    /// Nothing to store: every setting is the default (the ratio and colour the user picked are kept even while the
+    /// bars are off).
     pub fn is_empty(&self) -> bool {
-        self.bars.is_empty() && !self.timecode.enabled
+        *self == Self::default()
     }
 
-    pub fn bar(&self, id: u32) -> Option<&FramingBar> {
-        self.bars.iter().find(|b| b.id == id)
+    /// The bars that are drawn (none while the track's eye is off or the bars are switched off).
+    pub fn active(&self) -> Option<&FramingBar> {
+        (self.visible && self.bar.enabled).then_some(&self.bar)
     }
 
-    pub fn bar_mut(&mut self, id: u32) -> Option<&mut FramingBar> {
-        self.bars.iter_mut().find(|b| b.id == id)
-    }
-
-    /// Add a bar set; `ratio` is clamped to [`MIN_RATIO`]..=[`MAX_RATIO`]. Returns its id.
-    pub fn add(&mut self, name: &str, ratio: f32, color: [u8; 4]) -> u32 {
-        let id = self.next_id.max(self.bars.iter().map(|b| b.id + 1).max().unwrap_or(1));
-        self.next_id = id.saturating_add(1);
-        let ratio = clamp_ratio(ratio);
-        let name = if name.trim().is_empty() { ratio_name(ratio) } else { name.trim().to_string() };
-        self.bars.push(FramingBar { id, name, ratio, enabled: true, color });
-        id
-    }
-
-    /// The enabled bars (empty while the track's eye is off).
-    pub fn active(&self) -> impl Iterator<Item = &FramingBar> {
-        self.bars.iter().filter(move |b| self.visible && b.enabled)
-    }
-
-    /// The extent of the bars on a frame of `frame_ratio` (width / height): for each axis the widest bar.
+    /// The extent of the bars on a frame of `frame_ratio` (width / height); none when they are not drawn.
     pub fn extent(&self, frame_ratio: f32) -> BarExtent {
-        let mut e = BarExtent::default();
-        for b in self.active() {
-            let x = b.extent(frame_ratio);
-            e.vertical = e.vertical.max(x.vertical);
-            e.horizontal = e.horizontal.max(x.horizontal);
-        }
-        e
+        self.active().map(|b| b.extent(frame_ratio)).unwrap_or_default()
     }
 }
 
@@ -194,6 +181,11 @@ impl FramingBar {
             e.horizontal = ((1.0 - self.ratio / frame_ratio) / 2.0).clamp(0.0, 0.49);
         }
         e
+    }
+
+    /// The name shown for the ratio (`2.35:1`).
+    pub fn name(&self) -> String {
+        ratio_name(self.ratio)
     }
 }
 
@@ -223,52 +215,48 @@ pub fn parse_ratio(s: &str) -> Option<f32> {
 mod tests {
     use super::*;
 
-    const BLACK: [u8; 4] = [0, 0, 0, 255];
+    fn on(ratio: f32) -> Framing {
+        Framing { bar: FramingBar { ratio, enabled: true, ..Default::default() }, ..Default::default() }
+    }
 
     #[test]
     fn a_wide_bar_bars_above_and_below() {
-        let mut f = Framing::default();
-        f.add("", 2.35, BLACK);
-        let e = f.extent(16.0 / 9.0);
+        let e = on(2.35).extent(16.0 / 9.0);
         // 16:9 inside 2.35:1 leaves 75.7 % of the height, bars of 12.2 % each
         assert!((e.vertical - 0.1218).abs() < 0.001, "{e:?}");
         assert_eq!(e.horizontal, 0.0);
     }
 
     #[test]
-    fn a_narrow_bar_bars_the_sides_and_the_widest_wins() {
-        let mut f = Framing::default();
-        f.add("", 1.0, BLACK);
-        f.add("", 2.35, BLACK);
-        f.add("", 1.85, BLACK);
-        let e = f.extent(16.0 / 9.0);
+    fn a_narrow_bar_bars_the_sides() {
+        let e = on(1.0).extent(16.0 / 9.0);
         assert!((e.horizontal - 0.21875).abs() < 0.001, "1:1 in 16:9 leaves 56.25 % of the width: {e:?}");
-        assert!((e.vertical - 0.1218).abs() < 0.001, "2.35 beats 1.85: {e:?}");
+        assert_eq!(e.vertical, 0.0);
     }
 
     #[test]
-    fn the_eye_and_the_switches_turn_bars_off() {
-        let mut f = Framing::default();
-        let a = f.add("", 2.35, BLACK);
+    fn the_eye_and_the_switch_turn_the_bars_off() {
+        let mut f = on(2.35);
         f.visible = false;
         assert_eq!(f.extent(16.0 / 9.0), BarExtent::default());
         f.visible = true;
-        f.bar_mut(a).unwrap().enabled = false;
+        f.bar.enabled = false;
         assert_eq!(f.extent(16.0 / 9.0), BarExtent::default());
+        assert!(f.active().is_none());
     }
 
     #[test]
     fn hostile_ratios_and_frames_are_harmless() {
-        let mut f = Framing::default();
-        f.add("", f32::NAN, BLACK);
-        f.add("", 1.0e9, BLACK);
-        f.add("", -3.0, BLACK);
-        assert!(f.bars.iter().all(|b| (MIN_RATIO..=MAX_RATIO).contains(&b.ratio)));
-        for fr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert_eq!(f.extent(fr), BarExtent::default());
+        for r in [f32::NAN, f32::INFINITY, -3.0, 0.0, 1.0e9] {
+            let e = FramingBar { ratio: r, enabled: true, ..Default::default() }.extent(16.0 / 9.0);
+            assert!(e.vertical <= 0.49 && e.horizontal <= 0.49, "{r}: {e:?}");
         }
-        let e = f.extent(16.0 / 9.0);
-        assert!(e.vertical <= 0.49 && e.horizontal <= 0.49);
+        assert_eq!(clamp_ratio(f32::NAN), 16.0 / 9.0);
+        assert_eq!(clamp_ratio(1.0e9), MAX_RATIO);
+        assert_eq!(clamp_ratio(-3.0), MIN_RATIO);
+        for fr in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(on(2.35).extent(fr), BarExtent::default());
+        }
     }
 
     #[test]
@@ -284,16 +272,23 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_not_reused_and_the_file_round_trips() {
+    fn the_default_is_nothing_and_a_chosen_ratio_is_kept_while_off() {
+        assert!(Framing::default().is_empty());
         let mut f = Framing::default();
-        let a = f.add("Scope", 2.35, [10, 20, 30, 200]);
-        let b = f.add("", 1.85, BLACK);
-        f.bars.retain(|x| x.id != a);
-        let c = f.add("", 2.0, BLACK);
-        assert!(c > b);
+        f.bar.ratio = 1.85;
+        assert!(!f.is_empty(), "the ratio picked while the bars are off is saved with the project");
+    }
+
+    #[test]
+    fn the_file_round_trips_and_older_files_still_load() {
+        let mut f = on(2.39);
+        f.bar.color = [10, 20, 30, 200];
+        f.timecode.enabled = true;
         let json = serde_json::to_string(&f).unwrap();
         assert_eq!(serde_json::from_str::<Framing>(&json).unwrap(), f);
-        // an old file without the key, and one with only some of it
         assert_eq!(serde_json::from_str::<Framing>("{}").unwrap(), Framing::default());
+        // an earlier version stored a list of bars: it is ignored, not an error
+        let old = r#"{"visible":true,"bars":[{"id":1,"name":"2.35:1","ratio":2.35,"enabled":true,"color":[0,0,0,255]}],"nextId":2}"#;
+        assert_eq!(serde_json::from_str::<Framing>(old).unwrap(), Framing::default());
     }
 }

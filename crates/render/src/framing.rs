@@ -131,14 +131,13 @@ pub fn bar_rects(bar: &FramingBar, w: usize, h: usize) -> Vec<(i32, i32, usize, 
 
 fn bar_overlays(f: &Framing, w: usize, h: usize) -> Vec<PictureOverlay> {
     let mut v = Vec::new();
-    for bar in f.active() {
+    if let Some(bar) = f.active() {
         let c = [bar.color[0] as f32 / 255.0, bar.color[1] as f32 / 255.0, bar.color[2] as f32 / 255.0, bar.color[3] as f32 / 255.0];
         let color = premul_linear(c);
-        if color[3] <= 0.0 {
-            continue;
-        }
-        for (x, y, rw, rh) in bar_rects(bar, w, h) {
-            v.push(PictureOverlay::Fill { x, y, w: rw, h: rh, color });
+        if color[3] > 0.0 {
+            for (x, y, rw, rh) in bar_rects(bar, w, h) {
+                v.push(PictureOverlay::Fill { x, y, w: rw, h: rh, color });
+            }
         }
     }
     v

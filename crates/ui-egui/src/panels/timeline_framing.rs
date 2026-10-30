@@ -1,13 +1,13 @@
-//! The Framing track of the Timeline: one row, always there, between the ruler and the tracks (above the caption tracks). It holds the aspect-ratio
-//! bars that are drawn over the picture (and baked into exports) and the timeline timecode.
+//! The Framing track of the Timeline: one row, always there, between the ruler and the tracks (above the caption tracks).
+//! It holds the aspect-ratio bars that are drawn over the picture (and baked into exports) and the timeline timecode.
 //!
-//! Each bar set is a chip: click the chip to switch it on or off, click its colour square to change the colour and
-//! opacity, right-click it to change the ratio or remove it. `+` adds a ratio (a preset or any number). `TC` opens the
+//! One bar set at a time: a switch turns the bars on and off, a drop-down picks the aspect ratio (a preset, or any
+//! ratio typed in), a second drop-down holds the colour (quick colours and a picker with opacity). `TC` opens the
 //! timecode settings. The eye in the header shows or hides the whole track. Every change is one `framing.*` command;
 //! every element registers an automation id (`timeline.framing.*`).
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use filmcraft_project::{Framing, FramingBar, Sequence};
+use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use filmcraft_project::{Framing, Sequence};
 use serde_json::{Value, json};
 
 use super::timeline::{DIVIDER_H, Layout};
@@ -17,11 +17,10 @@ use crate::theme::Tokens;
 
 /// Height of the Framing row.
 pub const ROW_H: f32 = 28.0;
-/// The badge colour of the track.
-const BADGE: Color32 = Color32::from_rgb(0x2f, 0x8f, 0x83);
-
 /// Height of the Framing row and the strip under it: the Timeline reserves it between the ruler and the tracks.
 pub const BLOCK_H: f32 = ROW_H + DIVIDER_H;
+/// The badge colour of the track.
+const BADGE: Color32 = Color32::from_rgb(0x2f, 0x8f, 0x83);
 
 fn color32(c: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
@@ -70,26 +69,19 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
     );
     painter.line_segment([pos2(row.min.x + hw - 0.5, row.min.y), pos2(row.min.x + hw - 0.5, row.max.y)], Stroke::new(1.0, t.separator));
 
-    // chips along the lane
-    let font = FontId::proportional(11.0);
-    let mut x = content.min.x + 8.0;
+    // the controls along the lane: switch, ratio, colour, TC
     let cy = row.center().y;
     let ch = ROW_H - 8.0;
-    for b in &f.bars {
-        let galley = painter.layout_no_wrap(b.name.clone(), font.clone(), if b.enabled && f.visible { Color32::WHITE } else { t.text_dim });
-        let w = galley.size().x + 36.0;
-        let chip = Rect::from_min_size(pos2(x, cy - ch / 2.0), vec2(w, ch));
-        x += w + 6.0;
-        if chip.min.x > lane.max.x {
-            break;
-        }
-        bar_chip(app, ui, &painter, t, f, b, chip, galley, &mut actions);
-    }
-    // + (add a ratio)
-    let add = Rect::from_min_size(pos2(x, cy - ch / 2.0), vec2(ch + 6.0, ch));
-    x += add.width() + 6.0;
-    add_button(app, ui, &painter, t, add, &mut actions);
-    // TC (timecode settings)
+    let mut x = content.min.x + 10.0;
+    let switch = Rect::from_min_size(pos2(x, cy - 8.0), vec2(32.0, 16.0));
+    x += switch.width() + 8.0;
+    on_off_switch(app, ui, &painter, t, f, switch, &mut actions);
+    let ratio = Rect::from_min_size(pos2(x, cy - ch / 2.0), vec2(104.0, ch));
+    x += ratio.width() + 8.0;
+    ratio_dropdown(app, ui, f, ratio, &mut actions);
+    let color = Rect::from_min_size(pos2(x, cy - ch / 2.0), vec2(92.0, ch));
+    x += color.width() + 8.0;
+    color_dropdown(app, ui, &painter, t, f, color, &mut actions);
     let tc = Rect::from_min_size(pos2(x + 6.0, cy - ch / 2.0), vec2(34.0, ch));
     timecode_button(app, ui, &painter, t, f, tc, &mut actions);
     if !f.visible {
@@ -98,101 +90,94 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
     run(app, ui, actions);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bar_chip(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    t: &Tokens,
-    f: &Framing,
-    b: &FramingBar,
-    chip: Rect,
-    galley: std::sync::Arc<egui::Galley>,
-    actions: &mut Vec<(String, Value)>,
-) {
-    let on = b.enabled && f.visible;
-    let resp = ui.interact(chip, egui::Id::unique(("framing-bar", b.id)), Sense::click());
-    painter.rect_filled(chip, 4.0, if on { t.field_bg } else { t.tl_bg });
-    painter.rect_stroke(chip, 4.0, Stroke::new(1.0, if on { BADGE } else { t.separator }), StrokeKind::Inside);
+/// The switch that turns the bars on and off.
+fn on_off_switch(app: &mut FilmcraftApp, ui: &mut egui::Ui, painter: &egui::Painter, t: &Tokens, f: &Framing, rect: Rect, actions: &mut Vec<(String, Value)>) {
+    let on = f.bar.enabled;
+    let resp = ui.interact(rect, egui::Id::unique("framing-switch"), Sense::click());
+    painter.rect_filled(rect, rect.height() / 2.0, if on { BADGE } else { t.field_bg });
+    painter.rect_stroke(rect, rect.height() / 2.0, Stroke::new(1.0, if on { BADGE } else { t.separator }), StrokeKind::Inside);
+    let knob_x = if on { rect.max.x - rect.height() / 2.0 } else { rect.min.x + rect.height() / 2.0 };
+    painter.circle_filled(pos2(knob_x, rect.center().y), rect.height() / 2.0 - 2.5, Color32::WHITE);
     if resp.hovered() {
-        painter.rect_filled(chip, 4.0, t.hover);
+        painter.rect_stroke(rect, rect.height() / 2.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
     }
-    // the colour square
-    let sw = Rect::from_min_size(pos2(chip.min.x + 6.0, chip.center().y - 7.0), vec2(14.0, 14.0));
-    painter.rect_filled(sw, 2.0, Color32::from_gray(90));
-    painter.rect_filled(Rect::from_min_max(sw.min, pos2(sw.center().x, sw.center().y)), 2.0, Color32::from_gray(150));
-    painter.rect_filled(sw, 2.0, color32(b.color));
-    painter.rect_stroke(sw, 2.0, Stroke::new(1.0, if on { Color32::WHITE } else { t.text_faint }), StrokeKind::Outside);
-    painter.galley(pos2(chip.min.x + 26.0, chip.center().y - galley.size().y / 2.0), galley, t.text);
-    let id = b.id;
-    app.auto.add(&format!("timeline.framing.bar.{id}"), chip, &b.name);
-    let sw_resp = ui.interact(sw, egui::Id::unique(("framing-swatch", b.id)), Sense::click());
-    app.auto.add(&format!("timeline.framing.bar.{id}.color"), sw, "Framing Bar Colour");
-    egui::Popup::menu(&sw_resp).show(|ui| {
-        ui.set_min_width(220.0);
-        let mut c = color32(b.color);
-        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::OnlyBlend) {
-            let [r, g, bl, a] = c.to_srgba_unmultiplied();
-            actions.push(("framing.setBar".into(), json!({"bar": id, "color": [r, g, bl, a]})));
-        }
-    });
-    if resp.clicked() && !sw_resp.contains_pointer() {
-        actions.push(("framing.setBar".into(), json!({"bar": id, "enabled": !b.enabled})));
+    app.auto.add("timeline.framing.toggle", rect, "Framing Bars On/Off");
+    if resp.on_hover_text(tl!("Show the aspect-ratio bars")).clicked() {
+        actions.push(("framing.setBar".into(), json!({"enabled": !on})));
     }
-    resp.context_menu(|ui| {
-        ui.set_min_width(200.0);
-        let state_id = egui::Id::unique(("framing-ratio-text", id));
-        let mut text: String = ui.data_mut(|d| d.get_temp::<String>(state_id)).unwrap_or_else(|| format!("{}", b.ratio));
-        ui.horizontal(|ui| {
-            ui.label(tl!("Ratio"));
-            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(70.0));
-            app.auto.add(&format!("timeline.framing.bar.{id}.ratio"), r.rect, "Framing Bar Ratio");
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                actions.push(("framing.setBar".into(), json!({"bar": id, "ratio": text.clone()})));
-                ui.close();
+}
+
+/// The aspect ratio drop-down: the presets, and a box for any other ratio.
+fn ratio_dropdown(app: &mut FilmcraftApp, ui: &mut egui::Ui, f: &Framing, rect: Rect, actions: &mut Vec<(String, Value)>) {
+    let current = f.bar.name();
+    let custom_id = egui::Id::unique("framing-custom-ratio");
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        let r = craft_ui::ComboBox::from_id_salt("framing-ratio").selected_text(current.clone()).width(rect.width() - 14.0).show_ui(ui, |ui| {
+            for (name, ratio) in filmcraft_project::framing::PRESETS {
+                let here = (f.bar.ratio - ratio).abs() < 0.0005;
+                let r = ui.selectable_label(here, *name);
+                app.auto.add(&format!("timeline.framing.ratio.option.{name}"), r.rect, name);
+                if r.clicked() {
+                    actions.push(("framing.setBar".into(), json!({"preset": name})));
+                }
             }
+            ui.separator();
+            let mut text: String = ui.data_mut(|d| d.get_temp::<String>(custom_id)).unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label(tl!("Other"));
+                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(64.0).hint_text("2.35"));
+                app.auto.add("timeline.framing.ratio.custom", r.rect, "Custom Framing Ratio");
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
+                    actions.push(("framing.setBar".into(), json!({"ratio": text.trim()})));
+                    text.clear();
+                    ui.close();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(custom_id, text));
         });
-        ui.data_mut(|d| d.insert_temp(state_id, text));
-        ui.separator();
-        let rm = ui.button(tl!("Remove"));
-        app.auto.add(&format!("timeline.framing.bar.{id}.remove"), rm.rect, "Remove Framing Bar");
-        if rm.clicked() {
-            actions.push(("framing.removeBar".into(), json!({"bar": id})));
-            ui.close();
-        }
+        let response = crate::widgets::accessible_name(r.response, tl!("Framing aspect ratio"));
+        app.auto.add("timeline.framing.ratio", response.rect, "Framing Aspect Ratio");
     });
 }
 
-fn add_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, painter: &egui::Painter, t: &Tokens, rect: Rect, actions: &mut Vec<(String, Value)>) {
-    let resp = ui.interact(rect, egui::Id::unique("framing-add"), Sense::click());
-    painter.rect_filled(rect, 4.0, if resp.hovered() { t.hover } else { t.tl_bg });
+/// The colour drop-down: quick colours and a picker with opacity.
+fn color_dropdown(app: &mut FilmcraftApp, ui: &mut egui::Ui, painter: &egui::Painter, t: &Tokens, f: &Framing, rect: Rect, actions: &mut Vec<(String, Value)>) {
+    let resp = ui.interact(rect, egui::Id::unique("framing-color"), Sense::click());
+    painter.rect_filled(rect, 4.0, if resp.hovered() { t.hover } else { t.field_bg });
     painter.rect_stroke(rect, 4.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
-    painter.text(rect.center(), Align2::CENTER_CENTER, "+", Tokens::semibold(13.0), t.text);
-    app.auto.add("timeline.framing.add", rect, "Add Framing Bar");
+    let sw = Rect::from_min_size(pos2(rect.min.x + 6.0, rect.center().y - 7.0), vec2(14.0, 14.0));
+    painter.rect_filled(sw, 2.0, Color32::from_gray(90));
+    painter.rect_filled(Rect::from_min_max(sw.min, pos2(sw.center().x, sw.center().y)), 2.0, Color32::from_gray(150));
+    painter.rect_filled(sw, 2.0, color32(f.bar.color));
+    painter.rect_stroke(sw, 2.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
+    painter.text(pos2(sw.max.x + 8.0, rect.center().y), Align2::LEFT_CENTER, tl!("Colour"), Tokens::ui(11.0), t.text);
+    // a small down arrow, drawn (not a character: not every font has it)
+    let (ax, ay) = (rect.max.x - 11.0, rect.center().y);
+    painter.add(egui::Shape::convex_polygon(vec![pos2(ax - 4.0, ay - 2.0), pos2(ax + 4.0, ay - 2.0), pos2(ax, ay + 3.0)], t.text_dim, Stroke::NONE));
+    app.auto.add("timeline.framing.color", rect, "Framing Bar Colour");
     egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(150.0);
-        for (name, _) in filmcraft_project::framing::PRESETS {
-            let r = ui.button(*name);
-            app.auto.add(&format!("timeline.framing.add.{name}"), r.rect, name);
-            if r.clicked() {
-                actions.push(("framing.addBar".into(), json!({"preset": name})));
-                ui.close();
-            }
-        }
-        ui.separator();
-        let state_id = egui::Id::unique("framing-add-text");
-        let mut text: String = ui.data_mut(|d| d.get_temp::<String>(state_id)).unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.label(tl!("Custom"));
-            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(70.0).hint_text("2.35"));
-            app.auto.add("timeline.framing.add.custom", r.rect, "Custom Framing Ratio");
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
-                actions.push(("framing.addBar".into(), json!({"ratio": text.trim()})));
-                text.clear();
-                ui.close();
+        ui.set_min_width(236.0);
+        ui.label(tl!("Quick colours"));
+        ui.horizontal_wrapped(|ui| {
+            for (name, c) in filmcraft_project::framing::COLORS {
+                let (r, cr) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                ui.painter().rect_filled(r, 3.0, Color32::from_gray(110));
+                ui.painter().rect_filled(r, 3.0, color32(*c));
+                let on = *c == f.bar.color;
+                ui.painter().rect_stroke(r, 3.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { Color32::WHITE } else { t.separator }), StrokeKind::Outside);
+                app.auto.add(&format!("timeline.framing.color.option.{name}"), r, name);
+                if cr.on_hover_text(*name).clicked() {
+                    actions.push(("framing.setBar".into(), json!({"color": c})));
+                }
             }
         });
-        ui.data_mut(|d| d.insert_temp(state_id, text));
+        ui.separator();
+        ui.label(tl!("Any colour, with opacity"));
+        let mut c = color32(f.bar.color);
+        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::OnlyBlend) {
+            let [r, g, b, a] = c.to_srgba_unmultiplied();
+            actions.push(("framing.setBar".into(), json!({"color": [r, g, b, a]})));
+        }
     });
 }
 

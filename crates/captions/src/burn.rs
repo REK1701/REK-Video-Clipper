@@ -417,7 +417,7 @@ mod tests {
 #[cfg(test)]
 mod framing_tests {
     use super::*;
-    use filmcraft_project::{CaptionFormat, ClipId, TrackId};
+    use filmcraft_project::{CaptionFormat, ClipId, FramingBar, TrackId};
     use filmcraft_time::Tick;
 
     fn track(style: CaptionStyle) -> CaptionTrack {
@@ -436,9 +436,7 @@ mod framing_tests {
     }
 
     fn framing() -> Framing {
-        let mut f = Framing::default();
-        f.add("", 2.35, [0, 0, 0, 255]);
-        f
+        Framing { bar: FramingBar { ratio: 2.35, enabled: true, color: [0, 0, 0, 255] }, ..Default::default() }
     }
 
     const W: usize = 1920;

@@ -526,7 +526,7 @@ fn framing_is_baked_into_an_export_unless_switched_off() {
     let mut p = (*p).clone();
     {
         let f = &mut p.sequence_mut(seq).unwrap().framing;
-        f.add("", 2.35, [0, 0, 0, 255]);
+        f.bar = filmcraft_project::FramingBar { ratio: 2.35, enabled: true, color: [0, 0, 0, 255] };
         f.timecode.enabled = true;
     }
     let p = Arc::new(p);
