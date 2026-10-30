@@ -130,3 +130,35 @@ fn an_exported_frame_has_the_bars() {
     assert_ne!(img.get_pixel(w / 2, 0).0, [0, 255, 0, 255], "the eye is off");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn captions_can_be_set_to_sit_in_or_above_the_bars() {
+    let mut s = demo();
+    s.execute("captions.newTrack", json!({})).unwrap();
+    s.execute("captions.add", json!({"text": "Under the bars", "seconds": 0, "durationSeconds": 2})).unwrap();
+    s.execute("framing.addBar", json!({"ratio": 2.35})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let (w, h) = s.project.sequence(seq).map(|q| (q.settings.width as usize, q.settings.height as usize)).unwrap();
+    let bar = {
+        let q = s.project.sequence(seq).unwrap();
+        (q.framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32
+    };
+    let y_of = |s: &Session| {
+        let q = s.project.sequence(seq).unwrap();
+        let o = filmcraft_render::caption_overlays(q, filmcraft_time::Tick::ZERO, w, h);
+        (o[0].y, o[0].h as i32)
+    };
+    let (free_y, _) = y_of(&s);
+    s.execute("captions.setStyle", json!({"framing": "insideBars"})).unwrap();
+    let (y, oh) = y_of(&s);
+    assert!(y >= h as i32 - bar && y + oh <= h as i32, "in the bottom bar: y {y} h {oh} bar {bar}");
+    s.execute("captions.setStyle", json!({"framing": "aboveBars"})).unwrap();
+    let (y, oh) = y_of(&s);
+    assert!(y + oh <= h as i32 - bar, "above the bar: ends at {} bar starts {}", y + oh, h as i32 - bar);
+    s.execute("captions.setStyle", json!({"framing": "free"})).unwrap();
+    assert_eq!(y_of(&s).0, free_y);
+    // the up and down distance (margin) still places free captions
+    s.execute("captions.setStyle", json!({"margin": 0.3})).unwrap();
+    assert!(y_of(&s).0 < free_y, "a bigger margin moves bottom captions up");
+    assert!(s.execute("captions.setStyle", json!({"framing": "sideways"})).is_err());
+}

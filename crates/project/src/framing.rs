@@ -66,6 +66,17 @@ pub enum TimecodePosition {
 }
 
 impl TimecodePosition {
+    /// The name the commands use (`topLeft` … `bottomRight`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TopLeft => "topLeft",
+            Self::TopCenter => "topCenter",
+            Self::TopRight => "topRight",
+            Self::BottomLeft => "bottomLeft",
+            Self::BottomCenter => "bottomCenter",
+            Self::BottomRight => "bottomRight",
+        }
+    }
     pub fn is_top(self) -> bool {
         matches!(self, Self::TopLeft | Self::TopCenter | Self::TopRight)
     }

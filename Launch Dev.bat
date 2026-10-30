@@ -1,4 +1,4 @@
 @echo off
-rem Starts the dev build of REK Video Clipper: target\release\filmcraft.exe, the only copy.
-rem It is rebuilt by tools\fc-run.ps1, or by whoever changed the code; this file never builds.
-start "" "%~dp0target\release\filmcraft.exe"
+rem Starts the dev build of REK Video Clipper: target\release\REK Video Clipper.exe, the only copy.
+rem It is built by tools\build-release.ps1 (or tools\fc-run.ps1); this file never builds.
+start "" "%~dp0target\release\REK Video Clipper.exe"

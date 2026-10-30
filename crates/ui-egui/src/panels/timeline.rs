@@ -65,7 +65,7 @@ use waveforms::{source_peaks, waveform_display_gain};
 const TOP_H: f32 = 58.0; // timecode + toolbar (left) / ruler (right)
 const RULER_H: f32 = 44.0;
 const SCROLLBAR_H: f32 = 17.0;
-const DIVIDER_H: f32 = 5.0;
+pub(crate) const DIVIDER_H: f32 = 5.0;
 const MASTER_H: f32 = 34.0;
 /// The selected gap between two clips (#648, #668).
 const GAP_FILL: Color32 = Color32::from_gray(224);
@@ -297,7 +297,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let rate = seq.settings.frame_rate;
     let dt = ctx.input(|i| i.stable_dt).min(0.05) as f64;
     let header_w = app.ui.timeline.header_w;
-    let content = Rect::from_min_max(pos2(rect.min.x + header_w, rect.min.y + TOP_H), pos2(rect.max.x - SCROLLBAR_H, rect.max.y - SCROLLBAR_H));
+    // the Framing row sits between the ruler and the tracks, outside `content` (the tracks and caption rows)
+    let content = Rect::from_min_max(
+        pos2(rect.min.x + header_w, rect.min.y + TOP_H + super::timeline_framing::BLOCK_H),
+        pos2(rect.max.x - SCROLLBAR_H, rect.max.y - SCROLLBAR_H),
+    );
     let ruler = Rect::from_min_max(pos2(content.min.x, rect.min.y + TOP_H - RULER_H), pos2(content.max.x, rect.min.y + TOP_H));
     app.last_timeline_width = content.width();
     let painter = ui.painter().clone();
@@ -399,6 +403,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // ---- rows
     // caption tracks sit in their own area above the video tracks
     let cap_n = seq.caption_tracks.len();
+    let framing_area = Rect::from_min_max(pos2(rect.min.x, rect.min.y + TOP_H), pos2(content.max.x, rect.min.y + TOP_H + super::timeline_framing::ROW_H));
     let caption_area = Rect::from_min_max(pos2(rect.min.x, content.min.y), pos2(content.max.x, content.min.y + cap_n as f32 * super::timeline_captions::ROW_H));
     let cap_h = if cap_n > 0 { caption_area.height() + DIVIDER_H } else { 0.0 };
     let tracks_area = Rect::from_min_max(pos2(content.min.x, content.min.y + cap_h), content.max);
@@ -650,6 +655,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         t.hot_text,
     );
 
+    // ---- Framing row: the strip under it (its controls are placed after the Timeline's own interaction, below, so they get the clicks)
+    painter.rect_filled(Rect::from_min_max(pos2(rect.min.x, framing_area.max.y), pos2(content.max.x, framing_area.max.y + DIVIDER_H)), 0.0, t.app_bg);
+
     // ---- caption tracks
     if cap_n > 0 {
         painter.rect_filled(Rect::from_min_max(pos2(rect.min.x, caption_area.max.y), pos2(content.max.x, caption_area.max.y + DIVIDER_H)), 0.0, t.app_bg);
@@ -710,6 +718,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     super::timeline_volume::interact(app, ui, seq, &layout, aclip);
     // track keyframes (drawn and edited on top of the clips)
     super::timeline_automation::show(app, ui, seq, &layout, aclip);
+    // the Framing row on top of the Timeline's own pointer area, like the caption rows
+    super::timeline_framing::paint(app, ui, seq, framing_area, &layout, &t);
     if cap_n > 0 {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout);
     }

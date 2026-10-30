@@ -7,7 +7,7 @@
 //! frame. Renderers composite overlays over the finished picture.
 
 use filmcraft_color::srgb_to_linear;
-use filmcraft_project::{Caption, CaptionAlign, CaptionAnchor, CaptionStyle, CaptionTrack, Sequence};
+use filmcraft_project::{Caption, CaptionAlign, CaptionAnchor, CaptionFraming, CaptionStyle, CaptionTrack, Framing, Sequence};
 use filmcraft_time::Tick;
 
 use filmcraft_text::{ParagraphStyle, TextStyle, layout, render};
@@ -116,7 +116,7 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
         return None;
     }
     let scale = h as f32 / 1080.0;
-    let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0, h as f32);
+    let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0, (h as f32).max(4.0));
     let max_w = w as f32 * 0.9;
     let ts = caption_style(&style.font, px);
     let mut lines: Vec<String> = Vec::new();
@@ -253,9 +253,36 @@ pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Optio
     render_caption(c, &track.style, w, h)
 }
 
+/// [`track_overlay`] placed against the sequence's Framing bars when the track's style asks for it
+/// ([`CaptionFraming`]): centred in the bar on the anchored side, or just above it. Middle-anchored captions, a style
+/// that is `Free`, a hidden Framing track and a frame the bars do not reach all leave the captions where the anchor
+/// and margin put them.
+pub fn track_overlay_framed(track: &CaptionTrack, t: Tick, w: usize, h: usize, framing: &Framing) -> Option<Overlay> {
+    let mut o = track_overlay(track, t, w, h)?;
+    if track.style.framing == CaptionFraming::Free || w == 0 || h == 0 {
+        return Some(o);
+    }
+    let bar = (framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32;
+    if bar <= 0 {
+        return Some(o);
+    }
+    let (frame_h, oh) = (h as i32, o.h as i32);
+    // a small gap between the captions and the bar's edge
+    let gap = (h as f32 * 0.02).round() as i32;
+    let y = match (track.style.anchor, track.style.framing) {
+        (CaptionAnchor::Bottom, CaptionFraming::InsideBars) => frame_h - bar + (bar - oh) / 2,
+        (CaptionAnchor::Bottom, CaptionFraming::AboveBars) => frame_h - bar - gap - oh,
+        (CaptionAnchor::Top, CaptionFraming::InsideBars) => (bar - oh) / 2,
+        (CaptionAnchor::Top, CaptionFraming::AboveBars) => bar + gap,
+        _ => o.y,
+    };
+    o.y = y.clamp(0, (frame_h - oh).max(0));
+    Some(o)
+}
+
 /// Overlays of every visible caption track of a sequence at `t`, bottom track first.
 pub fn sequence_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<Overlay> {
-    seq.caption_tracks.iter().rev().filter_map(|tr| track_overlay(tr, t, w, h)).collect()
+    seq.caption_tracks.iter().rev().filter_map(|tr| track_overlay_framed(tr, t, w, h, &seq.framing)).collect()
 }
 
 #[cfg(test)]
@@ -384,5 +411,102 @@ mod tests {
         assert!(track_overlay(&t, Tick(5), 100, 100).is_some());
         t.enabled = false;
         assert!(track_overlay(&t, Tick(5), 100, 100).is_none());
+    }
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+    use filmcraft_project::{CaptionFormat, ClipId, TrackId};
+    use filmcraft_time::Tick;
+
+    fn track(style: CaptionStyle) -> CaptionTrack {
+        let mut t = CaptionTrack::new(TrackId(1), "Subtitle".into(), CaptionFormat::Subtitle);
+        t.style = style;
+        t.captions.push(Caption {
+            id: ClipId(2),
+            start: Tick(0),
+            duration: Tick(1000),
+            text: "Under the bars".into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+        });
+        t
+    }
+
+    fn framing() -> Framing {
+        let mut f = Framing::default();
+        f.add("", 2.35, [0, 0, 0, 255]);
+        f
+    }
+
+    const W: usize = 1920;
+    const H: usize = 1080;
+
+    /// The bar height of 2.35:1 on 1920x1080.
+    fn bar() -> i32 {
+        (framing().extent(W as f32 / H as f32).vertical * H as f32).round() as i32
+    }
+
+    #[test]
+    fn inside_the_bar_the_caption_is_centred_in_the_bottom_bar() {
+        let st = CaptionStyle { framing: CaptionFraming::InsideBars, ..Default::default() };
+        let o = track_overlay_framed(&track(st), Tick(0), W, H, &framing()).unwrap();
+        let bar_top = H as i32 - bar();
+        assert!(o.y >= bar_top, "starts inside the bar: y {} bar {}", o.y, bar_top);
+        assert!(o.y + o.h as i32 <= H as i32, "ends inside the frame");
+        let centre = o.y + o.h as i32 / 2;
+        assert!((centre - (bar_top + bar() / 2)).abs() <= 2, "centred: {centre}");
+    }
+
+    #[test]
+    fn above_the_bars_the_caption_ends_just_over_the_bar() {
+        let st = CaptionStyle { framing: CaptionFraming::AboveBars, ..Default::default() };
+        let o = track_overlay_framed(&track(st), Tick(0), W, H, &framing()).unwrap();
+        let end = o.y + o.h as i32;
+        assert!(end <= H as i32 - bar(), "above the bar: ends {end}, bar starts {}", H as i32 - bar());
+        assert!(end >= H as i32 - bar() - 40, "just above it, not far up: ends {end}");
+    }
+
+    #[test]
+    fn a_top_anchor_uses_the_top_bar() {
+        let inside = CaptionStyle { anchor: CaptionAnchor::Top, framing: CaptionFraming::InsideBars, ..Default::default() };
+        let o = track_overlay_framed(&track(inside), Tick(0), W, H, &framing()).unwrap();
+        assert!(o.y + o.h as i32 <= bar(), "inside the top bar: y {} h {}", o.y, o.h);
+        let above = CaptionStyle { anchor: CaptionAnchor::Top, framing: CaptionFraming::AboveBars, ..Default::default() };
+        let o = track_overlay_framed(&track(above), Tick(0), W, H, &framing()).unwrap();
+        assert!(o.y >= bar(), "below the top bar: y {}", o.y);
+    }
+
+    #[test]
+    fn without_bars_or_with_free_placement_nothing_moves() {
+        for (style, f) in [
+            (CaptionStyle::default(), framing()),
+            (CaptionStyle { framing: CaptionFraming::InsideBars, ..Default::default() }, Framing::default()),
+            (CaptionStyle { framing: CaptionFraming::AboveBars, anchor: CaptionAnchor::Middle, ..Default::default() }, framing()),
+        ] {
+            let plain = track_overlay(&track(style.clone()), Tick(0), W, H).unwrap();
+            let o = track_overlay_framed(&track(style), Tick(0), W, H, &f).unwrap();
+            assert_eq!(o.y, plain.y);
+        }
+        let plain = track_overlay(&track(CaptionStyle::default()), Tick(0), W, H).unwrap();
+        // the Framing track's eye off: the bars are not there, so neither is the placement
+        let mut hidden = framing();
+        hidden.visible = false;
+        let st = CaptionStyle { framing: CaptionFraming::AboveBars, ..Default::default() };
+        assert_eq!(track_overlay_framed(&track(st), Tick(0), W, H, &hidden).unwrap().y, plain.y);
+    }
+
+    #[test]
+    fn hostile_sizes_stay_inside_the_frame() {
+        for (w, h) in [(1usize, 1usize), (3, 2), (50, 400), (640, 360)] {
+            for placement in [CaptionFraming::InsideBars, CaptionFraming::AboveBars] {
+                let st = CaptionStyle { framing: placement, ..Default::default() };
+                if let Some(o) = track_overlay_framed(&track(st), Tick(0), w, h, &framing()) {
+                    assert!(o.y >= 0 && o.y as usize + o.h <= h.max(o.h), "{w}x{h}: y {} h {}", o.y, o.h);
+                }
+            }
+        }
     }
 }

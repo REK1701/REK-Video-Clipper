@@ -70,6 +70,20 @@ pub enum CaptionAnchor {
     Bottom,
 }
 
+/// How a caption track sits relative to the sequence's Framing bars (aspect-ratio bars drawn over the picture).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptionFraming {
+    /// The anchor and margin place the captions on the whole frame, over the bars if they reach there.
+    #[default]
+    Free,
+    /// Centred in the bar on the anchored side (the bottom bar for the default bottom anchor); with no bar there,
+    /// as `Free`.
+    InsideBars,
+    /// Just inside the picture, above the bar on the anchored side.
+    AboveBars,
+}
+
 /// Track-level caption style (Premiere's caption track style / Essential Graphics text settings).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,6 +100,8 @@ pub struct CaptionStyle {
     pub background_color: [u8; 4],
     pub align: CaptionAlign,
     pub anchor: CaptionAnchor,
+    /// Where the captions sit relative to the Framing bars (see [`CaptionFraming`]).
+    pub framing: CaptionFraming,
     /// Distance from the anchored frame edge, as a fraction of the frame height.
     pub margin: f32,
     /// Line height as a multiple of the font size.
@@ -105,6 +121,7 @@ impl Default for CaptionStyle {
             background_color: [0, 0, 0, 191],
             align: CaptionAlign::Center,
             anchor: CaptionAnchor::Bottom,
+            framing: CaptionFraming::Free,
             margin: 0.08,
             line_spacing: 1.25,
             outline: 0.0,

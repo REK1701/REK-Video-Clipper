@@ -8,7 +8,7 @@
 //! the selection marks In/Out and can be extracted or lifted (`transcript.*` commands).
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
+use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat, CaptionFraming};
 use filmcraft_time::{TimeDisplay, format_time};
 use serde_json::{Value, json};
 
@@ -739,6 +739,27 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
             app.auto.add(&format!("text.captions.style.anchor.{name}"), resp.rect, name);
             if resp.clicked() {
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "anchor": name})));
+            }
+        }
+        // up and down: the distance from the anchored edge, and where the captions sit against the Framing bars
+        let mut up = st.margin * 100.0;
+        let resp = ui.add(crate::widgets::number_drag(&mut up).range(0.0..=45.0).speed(0.2).suffix(" %"));
+        app.auto.add("text.captions.style.margin", resp.rect, "Caption distance from the edge");
+        let resp = resp.on_hover_text(tl!("Distance from the edge, as a share of the picture height"));
+        let escaped = resp.drag_stopped() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if !escaped && (resp.drag_stopped() || (resp.changed() && !resp.dragged())) {
+            actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "margin": up / 100.0})));
+        }
+        ui.label(egui::RichText::new(tl!("Bars")).size(11.0).color(app.tokens.text_dim));
+        for (a, name, label, tip) in [
+            (CaptionFraming::Free, "free", tl!("Free"), tl!("Ignore the Framing bars")),
+            (CaptionFraming::InsideBars, "insideBars", tl!("In"), tl!("Centre the captions in the bar")),
+            (CaptionFraming::AboveBars, "aboveBars", tl!("Above"), tl!("Keep the captions just above the bar")),
+        ] {
+            let resp = ui.selectable_label(st.framing == a, label).on_hover_text(tip);
+            app.auto.add(&format!("text.captions.style.framing.{name}"), resp.rect, name);
+            if resp.clicked() {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "framing": name})));
             }
         }
     });

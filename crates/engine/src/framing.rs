@@ -88,7 +88,9 @@ fn set_bar(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active_sequence().is_none_or(|q| q.framing.bar(id).is_none()) {
         return Err(bad(cmd, format!("no framing bar {id}")));
     }
-    s.edit_sequence("Framing Bar", move |q, _, _| {
+    // dragging a colour or typing a ratio is one undo step; switching a bar on or off is its own
+    let merge = enabled.is_none().then(|| format!("framing.bar.{id}"));
+    s.edit_sequence_as("Framing Bar", merge.as_deref(), move |q, _, _| {
         let Some(b) = q.framing.bar_mut(id) else { return Err(EngineError::Other(format!("no framing bar {id}"))) };
         if let Some(r) = ratio {
             // a name that was just the ratio follows it; one the user typed stays
