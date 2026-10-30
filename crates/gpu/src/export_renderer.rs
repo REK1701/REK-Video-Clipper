@@ -111,7 +111,7 @@ impl ExportRenderer {
                 if wgpu::Instance::enabled_backend_features().is_empty() {
                     return None;
                 }
-                let instance = wgpu::Instance::default();
+                let instance = crate::adapter::native_instance();
                 // the card chosen in the settings, else wgpu's own pick
                 let adapter = match crate::adapter::export_adapter(&instance) {
                     Some(a) => a,
