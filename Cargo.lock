@@ -2503,6 +2503,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "filmcraft-audio-dsp",
+ "filmcraft-captions",
  "filmcraft-codecs",
  "filmcraft-color",
  "filmcraft-edit",
