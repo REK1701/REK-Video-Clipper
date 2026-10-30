@@ -65,3 +65,13 @@ straight from the video frame (less conversion work in playback).
 
 Left out, because they need the newer shared library (`craft-libs` moved from 92d392c to 04aa170, not fetched or
 inspected): Effect Controls font/style drop-downs, effects dropped on Effect Controls, the update prompt accent.
+
+### 2026-10-30 merge: what went in, and the one thing taken back out
+
+`main` took the 0.14 changes except the Effect Controls drop-downs, the Effect Controls drop and the update prompt accent
+(they need craft-libs 04aa170), and except the pause-aware word times (`crates/speech/src/vad.rs`, `whisper.rs`).
+The word-time change was merged, measured and taken out again: on three real Scene 8 dialogue takes (6A take 2, 5A take 2,
+12 take 1) it made words fit the sound more tightly (share of word time with sound 66-84% to 94-100%) but it also
+placed the quiet first line of 6A take 2 about 11 s early ("How you doing there, hun?" at 14.8 s where the speech is at
+29-30 s; the old code had it at 26-30 s), and covered less of the sound (73-82% against 83-94%). The upstream version is
+still on branch `upstream-0.14`; try it again after a later drop changes `vad.rs`.
