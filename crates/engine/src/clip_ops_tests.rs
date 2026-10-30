@@ -1356,3 +1356,37 @@ fn video_effect_on_only_an_audio_clip_is_refused_without_an_undo_step() {
     assert!(r.is_err(), "{r:?}");
     assert_eq!(s.history.undo.len(), undo0, "no undo step");
 }
+
+/// A still, a Color Matte and an adjustment layer have no media to run out of, so their head can be
+/// pulled left (up to the clip before them, or time zero) just like their tail can be pushed right.
+#[test]
+fn matte_and_adjustment_layer_heads_extend_left() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    s.execute("file.newSequence", json!({"name": "HeadExtend"})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#336699", "seconds": 5})).unwrap();
+    let matte = ItemId(matte["item"].as_u64().unwrap());
+    let layer = s.execute("file.newAdjustmentLayer", json!({"seconds": 5})).unwrap();
+    let layer = ItemId(layer["item"].as_u64().unwrap());
+    for (item, at) in [(matte, 48), (layer, 48)] {
+        s.execute("timeline.place", json!({"item": item.0, "time": rate.tick_of(at).0, "track": "new"})).unwrap();
+    }
+    let seq = s.active_sequence().unwrap().clone();
+    let on = |item: ItemId| seq.video_tracks.iter().flat_map(|t| &t.items).find(|i| i.item == item).unwrap().clone();
+    for item in [matte, layer] {
+        let c = on(item);
+        let end = c.end();
+        s.execute("timeline.trim", json!({"clip": c.id.0, "edge": "in", "mode": "regular", "deltaFrames": -20})).unwrap();
+        let got = clip(&s, c.id.0);
+        assert_eq!(got.start, c.start - rate.tick_of(20), "head moved 20 frames earlier");
+        assert_eq!(got.end(), end, "the tail stayed");
+        assert_eq!(got.source_in, Tick::ZERO);
+        // far beyond the start of the timeline: stops at zero
+        s.execute("timeline.trim", json!({"clip": c.id.0, "edge": "in", "mode": "regular", "deltaFrames": -100000})).unwrap();
+        assert_eq!(clip(&s, c.id.0).start, Tick::ZERO, "stops at the start of the timeline");
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(clip(&s, c.id.0).start, c.start, "both extensions undo");
+    }
+}

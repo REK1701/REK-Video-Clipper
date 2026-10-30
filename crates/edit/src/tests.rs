@@ -1106,3 +1106,51 @@ fn trim_caption_shorter_than_min_duration_does_not_cross_bounds() {
         assert!(c.duration >= Tick(1000), "{edge:?}: caption shrank: {:?}", c.duration);
     }
 }
+
+/// A still, matte, adjustment layer or title has no media to run out of: its head extends left up to the
+/// previous clip or time zero, with the In point kept at zero, and trimming it back in gives the same length.
+#[test]
+fn an_item_without_media_extends_its_head_left() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    fx.put(v1, 0, 4, 0);
+    let still = fx.put(v1, 10, 10, 0);
+    let mut n = fx.next;
+    fn ctx(n: &mut u64) -> EditCtx<'_> {
+        EditCtx { next_id: n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    }
+
+    // stops at the clip before it
+    let d = trim(&mut fx.seq, still, Edge::In, TrimMode::Regular, -f(100), &mut ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(6));
+    let it = fx.seq.find_item(still).unwrap().1;
+    assert_eq!((it.start, it.duration, it.source_in), (f(4), f(16), Tick::ZERO));
+    assert_eq!(it.end(), f(20), "the tail did not move");
+
+    // a shorter head and a longer one are inverse edits
+    trim(&mut fx.seq, still, Edge::In, TrimMode::Regular, f(5), &mut ctx(&mut n)).unwrap();
+    assert_eq!(fx.seq.find_item(still).unwrap().1.source_in, f(5));
+    let d = trim(&mut fx.seq, still, Edge::In, TrimMode::Regular, -f(8), &mut ctx(&mut n)).unwrap();
+    assert_eq!(d, -f(5), "back to the start of the gap");
+    let it = fx.seq.find_item(still).unwrap().1;
+    assert_eq!((it.start, it.source_in), (f(4), Tick::ZERO), "the In point never goes below zero");
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn the_first_item_without_media_extends_to_time_zero_and_no_further() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let layer = fx.put(v1, 6, 10, 0);
+    let mut n = fx.next;
+    let mut ctx = EditCtx { next_id: &mut n, media_duration: &|_| None, media_start: &|_| Tick::ZERO, min_duration: f(1) };
+    let d = trim(&mut fx.seq, layer, Edge::In, TrimMode::Regular, -f(50), &mut ctx).unwrap();
+    assert_eq!(d, -f(6));
+    assert_eq!(fx.seq.find_item(layer).unwrap().1.start, Tick::ZERO);
+    // media with real length still cannot extend past its first frame
+    let mut fx = Fx::new();
+    let clip = fx.put(fx.v(0), 6, 10, 0);
+    let mut n = fx.next;
+    let d = trim(&mut fx.seq, clip, Edge::In, TrimMode::Regular, -f(3), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(d, Tick::ZERO);
+}

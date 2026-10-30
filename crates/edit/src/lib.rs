@@ -724,7 +724,10 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
             let handle = match (it.reverse, media) {
                 (true, Some(m)) => (m - it.source_out()).max(Tick::ZERO),
                 (true, None) => Tick::MAX,
-                (false, _) => head(ctx, it),
+                // a still, matte, generator, adjustment layer or title has no start to run out of:
+                // its head can be pulled earlier as far as the previous clip (or time zero) allows
+                (false, None) => Tick::MAX,
+                (false, Some(_)) => head(ctx, it),
             };
             let max_ext = if handle == Tick::MAX { Tick::MAX } else { Tick((handle.0 as f64 / speed).floor() as i64) };
             let lo = if mode == TrimMode::Regular { (-(it.start - prev_end)).max(-max_ext) } else { -max_ext };
@@ -762,7 +765,9 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
     match edge {
         Edge::In => {
             if !it.reverse && it.frame_hold.is_none() {
-                it.source_in += src_of(d, speed);
+                // never before media time zero: an item with no real media (a still, matte or
+                // adjustment layer) extends past its In point and keeps it at zero
+                it.source_in = (it.source_in + src_of(d, speed)).max(Tick::ZERO);
             }
             it.duration -= d;
             if move_start {

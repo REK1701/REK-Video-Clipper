@@ -838,8 +838,14 @@ mod trim_preview_tests {
     fn trimming_the_music_keeps_its_waveform_in_place() {
         let (mut app, seq) = demo();
         let music = seq.audio_tracks.iter().flat_map(|t| &t.items).find(|i| i.name.contains("Ambient")).unwrap().clone();
-        for (edge, delta) in [(filmcraft_edit::Edge::In, 5), (filmcraft_edit::Edge::Out, -5), (filmcraft_edit::Edge::In, -1)] {
-            let delta = Tick(delta * filmcraft_time::TICKS_PER_SECOND);
+        // (a head can only be pulled back as far as the clip's In point: the last step is what fits)
+        let back = -music.source_in.min(Tick(filmcraft_time::TICKS_PER_SECOND));
+        let steps = [
+            (filmcraft_edit::Edge::In, Tick(5 * filmcraft_time::TICKS_PER_SECOND)),
+            (filmcraft_edit::Edge::Out, Tick(-5 * filmcraft_time::TICKS_PER_SECOND)),
+            (filmcraft_edit::Edge::In, back),
+        ];
+        for (edge, delta) in steps {
             app.tl.drag = Some(Drag::Trim { clip: music.id, edge, mode: filmcraft_edit::TrimMode::Regular, delta, from: Tick::ZERO, linked: true });
             let (mut out, mut edited) = (HashMap::new(), HashMap::new());
             preview_drag(&app, &seq, &mut out, &mut edited);
