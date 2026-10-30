@@ -47,3 +47,21 @@ What a trial merge showed (scratch worktree, `main` untouched):
 - The Windows MSI install policy (`packaging/windows`) is for FilmCraft's MSI; REK Video Clipper uses Inno Setup.
 
 Decision: nothing merged. Do not adopt the new lint levels. A later drop goes on top of `upstream-2026-10-28`.
+
+## Drop 2026-10-30 (FilmCraft 0.14.0, scanned, not merged)
+
+Branch `upstream-0.14` holds the drop on top of `upstream-2026-10-28` (141 files, about 5,000 lines, no more lint
+refactor). Branch `sync-0.14-trial` is a scratch trial: the 10-28 to 10-30 changes applied to `main` (`git apply --3way`),
+17 files conflicted, ours kept where we had edited the file. It compiles; 4,092 tests pass and 7 fail, four of them
+already failing on `main` (`gpu_hook_scenarios`, `gpu_effect_chains_match_cpu`, `gpu_effects_match_cpu_exactly`, the NVENC
+HEVC HDR factory test) and three that need parts we left out (the CLI single-frame warning test, the render shortcut
+test, the Effect Controls drop test).
+
+What it brings: pause-aware word times in transcripts (`speech::vad`), the Caption Export Settings dialog (SRT, WebVTT,
+SCC, MCC, EBU STL, TTML, DFXP; the formats were already written by `captions.export`), MP4 faststart and GIF binary
+transparency export options, a single-frame In/Out export warning, audio decoder panics contained, WAV extensible,
+LUT BOM, timescale rounding, grouped clip selection, source range placement, strikethrough text, and monitor bytes
+straight from the video frame (less conversion work in playback).
+
+Left out, because they need the newer shared library (`craft-libs` moved from 92d392c to 04aa170, not fetched or
+inspected): Effect Controls font/style drop-downs, effects dropped on Effect Controls, the update prompt accent.
