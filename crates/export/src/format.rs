@@ -263,6 +263,10 @@ pub struct ExportSettings {
     /// Burn the visible caption tracks into the picture (Export ▸ Captions ▸ Burn Captions Into
     /// Video).
     pub burn_captions: bool,
+    /// Draw the sequence's Framing track (aspect-ratio bars, the timeline timecode) into the picture, as the Program
+    /// monitor shows it. On by default; a sequence without framing is unaffected.
+    #[serde(default = "framing_on")]
+    pub burn_framing: bool,
     /// This export is one part of a larger job (render previews): the caller owns
     /// `progress.total`, `finished` and the final status; this call only adds to `done`.
     #[serde(default)]
@@ -424,6 +428,7 @@ impl Default for ExportSettings {
             quality: 90,
             bitrate_kbps: 20_000,
             burn_captions: false,
+            burn_framing: true,
             part_of_batch: false,
             max_threads: 0,
             prores_profile: String::new(),
@@ -537,4 +542,9 @@ impl ExportSettings {
         self.validate_bitrate_mode()?;
         Ok(())
     }
+}
+
+/// Serde default for [`ExportSettings::burn_framing`].
+fn framing_on() -> bool {
+    true
 }

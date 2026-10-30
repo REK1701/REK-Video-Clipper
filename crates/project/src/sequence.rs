@@ -166,6 +166,9 @@ pub struct Sequence {
     /// Split In/Out points (Markers ▸ Mark Split): per-channel overrides of `mark_in`/`mark_out`.
     #[serde(default, skip_serializing_if = "SplitMarks::is_empty")]
     pub split: SplitMarks,
+    /// Aspect-ratio bars and the timeline timecode drawn over the picture (the Framing track).
+    #[serde(default, skip_serializing_if = "Framing::is_empty")]
+    pub framing: Framing,
 }
 
 /// Split edit points: separate video and audio In/Out points (Markers ▸ Mark Split). `None` means

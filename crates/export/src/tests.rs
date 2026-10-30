@@ -517,3 +517,39 @@ impl FrameRenderer for FakeRenderer {
         Some(filmcraft_render::Image::new(320, 180))
     }
 }
+
+/// The Framing track is baked into an export (lossless PNG frames, read back exactly): the bars are on by default,
+/// the timecode is over the bar, and `burn_framing = false` leaves the picture alone.
+#[test]
+fn framing_is_baked_into_an_export_unless_switched_off() {
+    let (p, seq, m) = project();
+    let mut p = (*p).clone();
+    {
+        let f = &mut p.sequence_mut(seq).unwrap().framing;
+        f.add("", 2.35, [0, 0, 0, 255]);
+        f.timecode.enabled = true;
+    }
+    let p = Arc::new(p);
+    let frame = |name: &str, burn: bool| {
+        let path = tmp(name);
+        let mut s = ExportSettings { format: Format::PngSequence, path: path.clone(), burn_framing: burn, ..Default::default() };
+        s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(1)));
+        export(&p, seq, &s, &m, &Progress::default()).unwrap();
+        let file = path.replace(".png", "000.png");
+        image::load_from_memory(&std::fs::read(file).unwrap()).unwrap().to_rgba8()
+    };
+    let on = frame("framing-on.png", true);
+    assert_eq!(on.dimensions(), (320, 180));
+    // 2.35:1 on 320x180 leaves 136 lines of picture: 22 above and 22 below
+    assert_eq!(on.get_pixel(5, 0).0, [0, 0, 0, 255], "top bar");
+    assert_eq!(on.get_pixel(5, 21).0, [0, 0, 0, 255], "last line of the top bar");
+    assert_eq!(on.get_pixel(5, 22).0, [255, 0, 0, 255], "first picture line is the red matte");
+    assert_eq!(on.get_pixel(5, 179).0, [0, 0, 0, 255], "bottom bar");
+    // the timecode is white on the bottom bar (bottom centre), never on the picture
+    let white =
+        |img: &image::RgbaImage, y0: u32, y1: u32| (y0..y1).flat_map(|y| (0..320).map(move |x| (x, y))).filter(|&(x, y)| img.get_pixel(x, y).0[1] > 60).count();
+    assert!(white(&on, 158, 180) > 8, "timecode digits on the bottom bar");
+    assert_eq!(white(&on, 22, 158), 0, "nothing on the picture");
+    let off = frame("framing-off.png", false);
+    assert!(off.pixels().all(|px| px.0 == [255, 0, 0, 255]), "the picture alone when the export switches framing off");
+}

@@ -1,0 +1,190 @@
+//! The Framing track drawn over the picture: aspect-ratio bars and the timeline timecode (`filmcraft_project::framing`).
+//!
+//! Bars are plain fills ([`PictureOverlay::Fill`]): the CPU paints them straight into the canvas. A GPU plan needs a
+//! picture per bar (a one-pixel layer stretched over the rectangle fades towards its edges), so it gets one the size
+//! of the bar, kept between frames ([`fill_frame`]). The timecode is a small raster ([`PictureOverlay::Raster`]).
+//!
+//! The order over the picture is: bars, then the timecode, then the captions, so the timecode can sit on a bar and
+//! the captions on both.
+
+use filmcraft_captions::burn::Overlay;
+use filmcraft_frame::VideoFrame;
+use filmcraft_geom::{Affine, Vec2};
+use filmcraft_project::{Framing, FramingBar, Sequence, TimecodePosition};
+use filmcraft_time::{Tick, TimeDisplay, format_time};
+use std::sync::Arc;
+
+use crate::graphics::{burn_text_colored, measure_text, premul_linear};
+use crate::image::Image;
+use crate::plan::PlanLayer;
+use crate::{Blend, RenderOptions};
+
+/// Something drawn over the finished picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PictureOverlay {
+    /// A picture placed at `(x, y)` (premultiplied linear RGBA).
+    Raster(Overlay),
+    /// A rectangle of one colour (premultiplied linear RGBA).
+    Fill { x: i32, y: i32, w: usize, h: usize, color: [f32; 4] },
+}
+
+impl PictureOverlay {
+    /// Composite over a premultiplied RGBA f32 canvas of `cw`×`ch` pixels.
+    pub fn composite_onto(&self, canvas: &mut [f32], cw: usize, ch: usize) {
+        match self {
+            Self::Raster(o) => o.composite_onto(canvas, cw, ch),
+            Self::Fill { x, y, w, h, color } => {
+                let (x0, y0) = ((*x).clamp(0, cw as i32) as usize, (*y).clamp(0, ch as i32) as usize);
+                let x1 = (*x as i64 + *w as i64).clamp(0, cw as i64) as usize;
+                let y1 = (*y as i64 + *h as i64).clamp(0, ch as i64) as usize;
+                let k = 1.0 - color[3];
+                for row in y0..y1 {
+                    let Some(line) = canvas.get_mut((row * cw + x0) * 4..(row * cw + x1) * 4) else { continue };
+                    for p in line.chunks_exact_mut(4) {
+                        for c in 0..4 {
+                            p[c] = color[c] + p[c] * k;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// As a layer of a GPU frame plan.
+    pub fn plan_layer(&self) -> PlanLayer {
+        match self {
+            Self::Raster(o) => PlanLayer::new(
+                Arc::new(VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px.clone())),
+                Affine::translate(o.x as f64, o.y as f64),
+                1.0,
+                Blend::Normal,
+            ),
+            Self::Fill { x, y, w, h, color } => PlanLayer::new(fill_frame(*w, *h, *color), Affine::translate(*x as f64, *y as f64), 1.0, Blend::Normal),
+        }
+    }
+}
+
+/// A `w`×`h` picture of one colour. The last few are kept: a bar is the same picture on every frame of a playback or an
+/// export, so it is built once and the GPU sees the same frame again.
+fn fill_frame(w: usize, h: usize, color: [f32; 4]) -> Arc<VideoFrame> {
+    static KEPT: std::sync::Mutex<Vec<((usize, usize, [u32; 4]), Arc<VideoFrame>)>> = std::sync::Mutex::new(Vec::new());
+    let key = (w, h, color.map(f32::to_bits));
+    let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, f)) = kept.iter().find(|(k, _)| *k == key) {
+        return Arc::clone(f);
+    }
+    let px: Vec<f32> = (0..w.saturating_mul(h)).flat_map(|_| color).collect();
+    let frame = Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px));
+    if kept.len() >= 12 {
+        kept.remove(0);
+    }
+    kept.push((key, Arc::clone(&frame)));
+    frame
+}
+
+/// What to draw over the picture at `t` on a `w`×`h` frame: the framing (when `opts.framing`), then the captions (when
+/// `opts.captions`). Only the sequence that is shown or exported gets them, never a nested one (`opts.depth`).
+pub fn picture_overlays(seq: &Sequence, t: Tick, w: usize, h: usize, opts: RenderOptions) -> Vec<PictureOverlay> {
+    let mut v = Vec::new();
+    if opts.framing && opts.depth == 0 {
+        v.extend(framing_overlays(seq, t, w, h));
+    }
+    if opts.captions {
+        v.extend(crate::caption_overlays(seq, t, w, h).into_iter().map(PictureOverlay::Raster));
+    }
+    v
+}
+
+/// The bars, then the timecode.
+pub fn framing_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<PictureOverlay> {
+    let f = &seq.framing;
+    if !f.visible || w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let mut v = bar_overlays(f, w, h);
+    if f.timecode.enabled
+        && let Some(o) = timecode_overlay(seq, t, w, h)
+    {
+        v.push(PictureOverlay::Raster(o));
+    }
+    v
+}
+
+/// The rectangles of one bar set on a `w`×`h` frame: `(x, y, w, h)`.
+pub fn bar_rects(bar: &FramingBar, w: usize, h: usize) -> Vec<(i32, i32, usize, usize)> {
+    let e = bar.extent(w as f32 / h.max(1) as f32);
+    let mut r = Vec::new();
+    // at least one pixel of picture is always left
+    let bh = ((h as f32 * e.vertical).round() as usize).min(h.saturating_sub(1) / 2);
+    let bw = ((w as f32 * e.horizontal).round() as usize).min(w.saturating_sub(1) / 2);
+    if bh > 0 {
+        r.push((0, 0, w, bh));
+        r.push((0, (h - bh) as i32, w, bh));
+    }
+    if bw > 0 {
+        // the sides stop at the top and bottom bars of the same set (there are none: one axis is nonzero)
+        r.push((0, 0, bw, h));
+        r.push(((w - bw) as i32, 0, bw, h));
+    }
+    r
+}
+
+fn bar_overlays(f: &Framing, w: usize, h: usize) -> Vec<PictureOverlay> {
+    let mut v = Vec::new();
+    for bar in f.active() {
+        let c = [bar.color[0] as f32 / 255.0, bar.color[1] as f32 / 255.0, bar.color[2] as f32 / 255.0, bar.color[3] as f32 / 255.0];
+        let color = premul_linear(c);
+        if color[3] <= 0.0 {
+            continue;
+        }
+        for (x, y, rw, rh) in bar_rects(bar, w, h) {
+            v.push(PictureOverlay::Fill { x, y, w: rw, h: rh, color });
+        }
+    }
+    v
+}
+
+/// The sequence timecode at `t` (the first frame shows the sequence's start timecode).
+pub fn timeline_timecode(seq: &Sequence, t: Tick) -> String {
+    let shifted = Tick(t.0.saturating_add(seq.settings.frame_rate.frame_duration().0.saturating_mul(seq.start_timecode)));
+    format_time(shifted, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64)
+}
+
+/// The timecode as a small picture placed on the frame by `framing.timecode`.
+pub fn timecode_overlay(seq: &Sequence, t: Tick, w: usize, h: usize) -> Option<Overlay> {
+    let tc = &seq.framing.timecode;
+    let px = (tc.size.clamp(6.0, 300.0) * h as f32 / 1080.0).max(6.0);
+    let text = timeline_timecode(seq, t);
+    let (tw, th) = measure_text(&text, "JetBrains Mono", px)?;
+    let pad = px * 0.35;
+    let (iw, ih) = ((tw + 2.0 * pad).ceil() as usize + 2, (th + 2.0 * pad).ceil() as usize + 2);
+    if iw == 0 || ih == 0 || iw.saturating_mul(ih) > 4 << 20 {
+        return None;
+    }
+    let mut img = Image::new(iw, ih);
+    let color = [tc.color[0] as f32 / 255.0, tc.color[1] as f32 / 255.0, tc.color[2] as f32 / 255.0, tc.color[3] as f32 / 255.0];
+    burn_text_colored(&mut img, &text, "JetBrains Mono", Vec2::new(iw as f64 / 2.0, ih as f64 / 2.0), px, color, if tc.background { 0.8 } else { 0.0 });
+    // where on the frame
+    let e = seq.framing.extent(w as f32 / h.max(1) as f32);
+    let edge = (h as f32 * 0.02).round() as i32;
+    let bar_h = (h as f32 * e.vertical).round() as i32;
+    let side = (w as f32 * e.horizontal).round() as i32 + edge;
+    let x = match tc.position.column() {
+        0 => side,
+        1 => (w as i32 - iw as i32) / 2,
+        _ => w as i32 - iw as i32 - side,
+    };
+    let y = if tc.position.is_top() {
+        if tc.inside_bars && bar_h > 0 { (bar_h - ih as i32) / 2 } else { edge + bar_h * i32::from(!tc.inside_bars) }
+    } else if tc.inside_bars && bar_h > 0 {
+        h as i32 - bar_h + (bar_h - ih as i32) / 2
+    } else {
+        h as i32 - ih as i32 - edge - bar_h * i32::from(!tc.inside_bars)
+    };
+    Some(Overlay { x, y, w: iw, h: ih, px: img.px })
+}
+
+/// Whether a timecode position is on the top edge (re-exported for callers that only have this module).
+pub fn is_top(p: TimecodePosition) -> bool {
+    p.is_top()
+}

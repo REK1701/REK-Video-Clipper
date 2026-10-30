@@ -21,6 +21,7 @@ pub mod demo;
 pub mod doc_path;
 pub mod essential_sound;
 pub mod export_tools;
+pub mod framing;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -1232,7 +1233,7 @@ impl Session {
     fn render_program_with(&self, scale: f32, t: Tick, provider: &dyn filmcraft_render::SourceProvider) -> Result<filmcraft_render::Image> {
         let seq = self.renderable_sequence(scale)?;
         let t = self.sequence_rate().snap(t.max(Tick::ZERO));
-        let opts = filmcraft_render::RenderOptions { scale, captions: true, ..Default::default() };
+        let opts = filmcraft_render::RenderOptions { scale, captions: true, framing: true, ..Default::default() };
         Ok(filmcraft_render::render_sequence(&self.project, seq, t, opts, provider))
     }
 
@@ -1312,6 +1313,8 @@ mod explicit_targets_tests;
 mod export_tests;
 #[cfg(test)]
 mod file_tests;
+#[cfg(test)]
+mod framing_tests;
 #[cfg(test)]
 mod gap_selection_tests;
 #[cfg(test)]

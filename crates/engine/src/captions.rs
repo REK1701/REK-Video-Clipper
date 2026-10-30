@@ -73,7 +73,7 @@ fn one_caption(s: &Session, p: &Value, cmd: &str) -> Result<ClipId> {
     caption_ids(s, p).first().copied().ok_or_else(|| bad(cmd, "no caption (pass `caption` or select one)"))
 }
 
-fn parse_color(v: &Value) -> Option<[u8; 4]> {
+pub(crate) fn parse_color(v: &Value) -> Option<[u8; 4]> {
     if let Some(a) = v.as_array() {
         let c: Vec<u8> = a.iter().filter_map(|x| x.as_u64().map(|n| n.min(255) as u8)).collect();
         return match c.len() {

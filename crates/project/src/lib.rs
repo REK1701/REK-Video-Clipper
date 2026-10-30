@@ -13,6 +13,7 @@ pub mod caption;
 pub mod effect;
 pub mod essential;
 pub mod find;
+pub mod framing;
 pub mod graphic;
 pub mod graphic_design;
 pub mod gtemplate;
@@ -35,6 +36,7 @@ pub use caption::{Caption, CaptionAlign, CaptionAnchor, CaptionFormat, CaptionSt
 pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, effect_defs, find_effect};
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
+pub use framing::{Framing, FramingBar, FramingTimecode, TimecodePosition};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};
 pub use keyframe::{Interpolation, Keyframe, Param, ParamValue};
 pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
@@ -378,6 +380,7 @@ impl Project {
             multicam: None,
             merged: None,
             split: SplitMarks::default(),
+            framing: Framing::default(),
         };
         for i in 0..v {
             let id = TrackId(self.alloc_id());

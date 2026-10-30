@@ -1023,7 +1023,7 @@ fn provider(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>) -> J
 }
 
 fn plan_job(job: &Job, seq: ItemId, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> (filmcraft_render::plan::FramePlan, bool) {
-    let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
+    let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, framing: true, ..Default::default() };
     if let Some(frame) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
     {
@@ -1032,15 +1032,8 @@ fn plan_job(job: &Job, seq: ItemId, pool: &Arc<MediaPool>, services: &Arc<dyn Se
         let (w, h) = filmcraft_render::output_size(q, job.scale);
         let matrix = filmcraft_geom::Affine::scale(w as f64 / frame.width.max(1) as f64, h as f64 / frame.height.max(1) as f64);
         let mut layers = vec![filmcraft_render::plan::PlanLayer { frame, matrix, opacity: 1.0, blend: filmcraft_render::Blend::Normal, fx: None, input: None }];
-        for o in filmcraft_render::caption_overlays(q, job.time, w, h) {
-            layers.push(filmcraft_render::plan::PlanLayer {
-                frame: Arc::new(filmcraft_frame::VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px)),
-                matrix: filmcraft_geom::Affine::translate(o.x as f64, o.y as f64),
-                opacity: 1.0,
-                blend: filmcraft_render::Blend::Normal,
-                fx: None,
-                input: None,
-            });
+        for o in filmcraft_render::picture_overlays(q, job.time, w, h, opts) {
+            layers.push(o.plan_layer());
         }
         return (filmcraft_render::plan::FramePlan::Layers { width: w, height: h, layers }, true);
     }
@@ -1062,14 +1055,15 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
             img.transformed(w, h, &filmcraft_geom::Affine::scale(w as f64 / img.w.max(1) as f64, h as f64 / img.h.max(1) as f64))
         };
         if matches!(job.key.target, Target::Sequence(_)) {
-            for o in filmcraft_render::caption_overlays(q, job.time, w, h) {
+            let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, framing: true, ..Default::default() };
+            for o in filmcraft_render::picture_overlays(q, job.time, w, h, opts) {
                 o.composite_onto(&mut img.px, w, h);
             }
         }
         return (Rgba { w: img.w, h: img.h, px: img.over_black_with_alpha_rgba8() }, true);
     }
     let provider = provider(job, pool, services);
-    let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
+    let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, framing: true, ..Default::default() };
     let img = match job.key.target {
         Target::Sequence(seq) | Target::SequencePlan(seq) | Target::SequenceLive(seq) => {
             let (w, h, px) = filmcraft_render::render_sequence_rgba8(&job.project, seq, job.time, opts, &provider);

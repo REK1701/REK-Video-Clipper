@@ -253,15 +253,8 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     if layers.exhausted {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
-    if opts.captions {
-        for o in crate::caption_overlays(seq, t, w, h) {
-            layers.push(PlanLayer::new(
-                Arc::new(VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px)),
-                Affine::translate(o.x as f64, o.y as f64),
-                1.0,
-                Blend::Normal,
-            ));
-        }
+    for o in crate::picture_overlays(seq, t, w, h, opts) {
+        layers.push(o.plan_layer());
     }
     if layers.exhausted {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));

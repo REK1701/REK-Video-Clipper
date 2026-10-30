@@ -16,6 +16,7 @@ pub mod color_match;
 pub mod colorman;
 pub mod effects;
 pub mod flow;
+pub mod framing;
 pub mod gpufx;
 pub mod graphic_clip;
 pub mod graphics;
@@ -43,6 +44,7 @@ use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackIt
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
+pub use framing::{PictureOverlay, picture_overlays};
 pub use image::Image;
 
 /// Resolves project items to media sources (the engine owns the media pool).
@@ -72,6 +74,9 @@ pub struct RenderOptions {
     /// Draw the sequence's visible caption tracks over the picture (Program monitor, burn-in on
     /// export). Never applies to nested sequences.
     pub captions: bool,
+    /// Draw the sequence's Framing track (aspect-ratio bars, the timeline timecode) under the captions: the Program
+    /// monitor, and the export unless it switches them off. Never applies to nested sequences.
+    pub framing: bool,
     /// Return the image in the sequence's working space (HDR exports, scopes) instead of
     /// converting it for an SDR monitor. Only matters for HDR / wide-gamut sequences.
     pub working_output: bool,
@@ -79,7 +84,7 @@ pub struct RenderOptions {
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { scale: 1.0, effects: true, depth: 0, captions: false, working_output: false }
+        Self { scale: 1.0, effects: true, depth: 0, captions: false, framing: false, working_output: false }
     }
 }
 
@@ -322,10 +327,8 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         colorman::to_display(canvas.get(), &seq.settings.color);
     }
     // (a nested sequence's captions are part of its picture: see `base_layer`)
-    if opts.captions {
-        for o in caption_overlays(seq, t, w, h) {
-            o.composite_onto(&mut canvas.get().px, w, h);
-        }
+    for o in picture_overlays(seq, t, w, h, opts) {
+        o.composite_onto(&mut canvas.get().px, w, h);
     }
     canvas
 }
@@ -673,7 +676,7 @@ pub(crate) fn base_layer(
             media_image(project, seq, item, t, &src, &frame, n, want)
         }
         ItemKind::Sequence(nested) => {
-            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
+            let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, framing: false, working_output: true };
             match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
                 Some(angle) => match nested.angle_video_track_index(angle) {
@@ -808,3 +811,6 @@ mod region_tests;
 #[cfg(test)]
 #[path = "par_tests.rs"]
 mod par_tests;
+
+#[cfg(test)]
+mod framing_tests;

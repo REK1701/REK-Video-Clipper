@@ -70,6 +70,24 @@ pub fn paint_mask(img: &mut Image, m: &Mask, x0: i32, y0: i32, color: [f32; 4], 
 /// Draw `text` centred on `pos` (layer pixels) at `px` pixels in white over a black box of
 /// `box_alpha` (the Timecode and Clip Name effects).
 pub fn burn_text(img: &mut Image, text: &str, family: &str, pos: Vec2, px: f32, box_alpha: f32) {
+    burn_text_colored(img, text, family, pos, px, [1.0; 4], box_alpha);
+}
+
+/// The width and height `text` takes at `px` pixels in `family`, as [`burn_text_colored`] draws it (without its box's
+/// padding); `None` for empty text or a size that cannot be drawn.
+pub fn measure_text(text: &str, family: &str, px: f32) -> Option<(f32, f32)> {
+    if text.is_empty() || !px.is_finite() || px <= 0.0 {
+        return None;
+    }
+    let st = TextStyle { family: family.into(), style: "Regular".into(), size: px, ..Default::default() };
+    let l = layout(text, &st, &ParagraphStyle { align: Align::Center, ..Default::default() });
+    let vm = filmcraft_text::fonts::face(filmcraft_text::resolve(family, "Regular").face).metrics(px);
+    let (w, h) = (l.bounds[2] - l.bounds[0], vm.cap_height + vm.descent * 0.6);
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+/// [`burn_text`] in a colour (sRGB, straight, 0..1 with alpha) over a black box of `box_alpha` (0 = no box).
+pub fn burn_text_colored(img: &mut Image, text: &str, family: &str, pos: Vec2, px: f32, color: [f32; 4], box_alpha: f32) {
     if text.is_empty() || !pos.x.is_finite() || !pos.y.is_finite() || !px.is_finite() || px <= 0.0 {
         return;
     }
@@ -85,7 +103,9 @@ pub fn burn_text(img: &mut Image, text: &str, family: &str, pos: Vec2, px: f32, 
         let (x0, y0) = (bb.0.floor() as i32, bb.1.floor() as i32);
         if let Some((w, h)) = bounded_raster_size(bb.2 - x0 as f32, bb.3 - y0 as f32) {
             let m = filmcraft_text::raster::fill(&boxp, w, h, -x0 as f32, -y0 as f32);
-            paint_mask(img, &m, x0, y0, [0.0, 0.0, 0.0, 1.0], box_alpha);
+            if box_alpha > 0.0 {
+                paint_mask(img, &m, x0, y0, [0.0, 0.0, 0.0, 1.0], box_alpha);
+            }
         }
     }
     let bounds = l.bounds;
@@ -93,7 +113,7 @@ pub fn burn_text(img: &mut Image, text: &str, family: &str, pos: Vec2, px: f32, 
         return;
     }
     let (m, x0, y0) = render::rasterize(&l, &render::at(bx, by.round()));
-    paint_mask(img, &m, x0, y0, [1.0, 1.0, 1.0, 1.0], 1.0);
+    paint_mask(img, &m, x0, y0, premul_linear(color), 1.0);
 }
 
 #[cfg(test)]
