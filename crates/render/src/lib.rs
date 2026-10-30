@@ -686,9 +686,9 @@ pub(crate) fn base_layer(
                         Image::new(nw, nh)
                     }
                 },
-                // A nested sequence shows its captions wherever it is nested, as part of its
+                // A nested sequence shows its captions and its own framing wherever it is nested, as part of its
                 // picture (Premiere does the same), whether or not the outer sequence shows its own.
-                None => render_seq(project, nested, ft, RenderOptions { captions: true, ..sub }, sources),
+                None => render_seq(project, nested, ft, RenderOptions { captions: true, framing: true, ..sub }, sources),
             }
         }
         ItemKind::AdjustmentLayer { .. } => return None,

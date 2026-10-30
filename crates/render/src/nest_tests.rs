@@ -360,3 +360,40 @@ fn a_nest_that_is_not_plain_is_still_drawn_right() {
         assert!(w < 0.01, "{what}: plan and reference differ by {w}");
     }
 }
+
+const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+
+/// A nested sequence's own bars and timecode show through in whatever it is nested in, with no copying: the outer
+/// sequence's framing is its own and comes on top.
+#[test]
+fn a_nested_sequences_framing_shows_through() {
+    let mut r = Rig::new();
+    let green = r.matte(GREEN, 320, 180);
+    let inner = r.seq("inner", 320, 180, FrameRate::FPS_24);
+    r.put(inner, green, 48);
+    let outer = r.seq("outer", 320, 180, FrameRate::FPS_24);
+    r.put(outer, inner, 48);
+    r.p.sequence_mut(inner).unwrap().framing.bar = filmcraft_project::FramingBar { ratio: 2.35, enabled: true, color: [255, 0, 0, 255] };
+    let t = Tick(1000);
+    let framed = RenderOptions { framing: true, ..Default::default() };
+    let shown = |r: &Rig, opts: RenderOptions| render_sequence(&r.p, outer, t, opts, &r.map);
+    let planned = |r: &Rig, opts: RenderOptions| plan::execute_cpu(&plan::plan_frame(&r.p, outer, t, opts, &r.map));
+
+    for img in [shown(&r, framed), planned(&r, framed)] {
+        assert!(close(img.get(160, 2), RED) && close(img.get(160, 177), RED), "the inner bars are on the outer picture");
+        assert!(close(img.get(160, 90), GREEN), "the inner picture is between them");
+    }
+    // the outer sequence's own settings were never touched
+    assert_eq!(r.p.sequence(outer).unwrap().framing, filmcraft_project::Framing::default());
+    // an export with framing switched off leaves out the outer sequence's bars only: the nested ones are its picture
+    assert!(close(shown(&r, RenderOptions::default()).get(160, 2), RED));
+    // the outer sequence's own bars are in addition to the inner ones
+    r.p.sequence_mut(outer).unwrap().framing.bar = filmcraft_project::FramingBar { ratio: 1.0, enabled: true, color: [0, 0, 255, 255] };
+    for img in [shown(&r, framed), planned(&r, framed)] {
+        assert!(close(img.get(2, 90), [0.0, 0.0, 1.0, 1.0]), "outer pillar bars");
+        assert!(close(img.get(160, 2), RED), "inner letterbox bars are still there");
+    }
+    // the inner sequence's eye hides its framing in the nest too
+    r.p.sequence_mut(inner).unwrap().framing.visible = false;
+    assert!(close(shown(&r, framed).get(160, 2), GREEN));
+}

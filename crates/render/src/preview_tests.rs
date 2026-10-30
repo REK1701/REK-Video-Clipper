@@ -300,3 +300,19 @@ fn a_nests_audio_previews_follow_the_sound_of_its_sequence() {
     assert_eq!(audio_hashes(&p, outer), audio, "a video effect inside the nest");
     assert_eq!(audio_hashes(&p, top), deep);
 }
+
+#[test]
+fn a_nested_sequences_framing_is_part_of_its_picture_preview() {
+    // the preview bakes the nest's bars and timecode, so changing them makes the nest's preview stale; the outer
+    // sequence's own framing is drawn live over previews and never is
+    let (mut p, matte, _, inner) = setup();
+    place(&mut p, inner, 0, matte, 0, 48);
+    let settings = p.sequence(inner).unwrap().settings.clone();
+    let outer = p.new_sequence("outer", settings, 1, 1, None);
+    place(&mut p, outer, 0, inner, 0, 48);
+    let before = by_frame(&video_segments(&p, outer), 10);
+    p.sequence_mut(outer).unwrap().framing.bar.enabled = true;
+    assert_eq!(by_frame(&video_segments(&p, outer), 10), before, "the outer sequence's own bars are live");
+    p.sequence_mut(inner).unwrap().framing.bar.enabled = true;
+    assert_ne!(by_frame(&video_segments(&p, outer), 10), before, "the nest's bars are in its picture");
+}

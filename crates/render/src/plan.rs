@@ -513,13 +513,9 @@ fn push_item(
             return;
         }
         let (w, h) = output_size(nested, opts.scale);
-        for o in crate::caption_overlays(nested, ft, w, h) {
-            out.push(PlanLayer::new(
-                Arc::new(VideoFrame::rgba_f32(o.w as u32, o.h as u32, o.px)),
-                Affine::translate(o.x as f64, o.y as f64),
-                1.0,
-                Blend::Normal,
-            ));
+        // the nested sequence's own bars and timecode, then its captions
+        for o in crate::picture_overlays(nested, ft, w, h, crate::RenderOptions { captions: true, framing: true, ..opts }) {
+            out.push(o.plan_layer());
         }
         return;
     }

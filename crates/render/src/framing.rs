@@ -83,10 +83,11 @@ fn fill_frame(w: usize, h: usize, color: [f32; 4]) -> Arc<VideoFrame> {
 }
 
 /// What to draw over the picture at `t` on a `w`×`h` frame: the framing (when `opts.framing`), then the captions (when
-/// `opts.captions`). Only the sequence that is shown or exported gets them, never a nested one (`opts.depth`).
+/// `opts.captions`). A nested sequence is drawn with both set, so its own bars and timecode are part of its picture (the
+/// outer sequence's come on top) whether or not the render leaves the outer sequence's framing out.
 pub fn picture_overlays(seq: &Sequence, t: Tick, w: usize, h: usize, opts: RenderOptions) -> Vec<PictureOverlay> {
     let mut v = Vec::new();
-    if opts.framing && opts.depth == 0 {
+    if opts.framing {
         v.extend(framing_overlays(seq, t, w, h));
     }
     if opts.captions {

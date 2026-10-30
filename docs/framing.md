@@ -18,7 +18,13 @@ picture on a video track: the bars are worked out from the output size, so they 
   anchored side) or Above (just above the bar).
 - **Export:** the Framing section has "Include framing bars and timecode" (on by default).
 
-Draw order over the picture: bars, timecode, captions. Nested sequences are not framed.
+Draw order over the picture: bars, timecode, captions.
+
+**Nested sequences.** A sequence nested in another shows its own framing as part of its picture: its bars and timecode
+(counting the inner sequence's time) are drawn inside the nest clip, move and scale with it, and the outer sequence's own
+framing, if switched on, goes over the top as well. Nothing is copied between the two. The inner sequence's eye hides its
+framing in every nest. The export option "Include framing bars and timecode" governs the exported sequence's own framing only;
+a nest's framing is its picture, like a nest's captions.
 
 ## Commands
 `framing.setBar {enabled?, ratio | preset?, color?}`, `framing.setVisible {visible?}` (no parameter toggles),
