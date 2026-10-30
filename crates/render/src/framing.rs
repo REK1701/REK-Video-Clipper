@@ -40,9 +40,9 @@ impl PictureOverlay {
                 let k = 1.0 - color[3];
                 for row in y0..y1 {
                     let Some(line) = canvas.get_mut((row * cw + x0) * 4..(row * cw + x1) * 4) else { continue };
-                    for p in line.chunks_exact_mut(4) {
-                        for c in 0..4 {
-                            p[c] = color[c] + p[c] * k;
+                    for p in line.as_chunks_mut::<4>().0 {
+                        for (v, c) in p.iter_mut().zip(color) {
+                            *v = c + *v * k;
                         }
                     }
                 }
