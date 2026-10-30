@@ -32,7 +32,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     let separate_source_drag = which == Which::Source && stacked_controls && rect.width() < 310.0;
     let source_drag_h = if separate_source_drag { 26.0 } else { 0.0 };
     let controls_h = 28.0 + 24.0 + 15.0 + 36.0 + if stacked_controls { 26.0 } else { 0.0 } + source_drag_h;
-    let video_area = Rect::from_min_max(rect.min + vec2(14.0, 14.0), pos2(rect.max.x - 14.0, rect.max.y - controls_h));
+    // the Source monitor names the clip it has open in a strip above the picture
+    let name_h = if which == Which::Source { NAME_H } else { 0.0 };
+    let video_area = Rect::from_min_max(rect.min + vec2(14.0, 14.0 + name_h), pos2(rect.max.x - 14.0, rect.max.y - controls_h));
     // the Source monitor's time ruler starts at `origin` (a subclip restricted to its range)
     let mut origin = Tick::ZERO;
     let (target, frame_size, rate, time, duration, drop_frame, mark_in, mark_out, name) = match which {
@@ -115,6 +117,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     };
     if let Some(g) = grid_area {
         crate::panels::multicam::grid(app, ui, g);
+    }
+    if which == Which::Source {
+        source_name(app, ui, Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2((rect.width() - 28.0).max(0.0), NAME_H)), &name);
     }
     ui.painter().rect_filled(video_area, 0.0, t.panel_bg);
     let has_video = frame_size.0 > 0;
@@ -1211,6 +1216,19 @@ fn source_nav(app: &mut FilmcraftApp, cmd: &str) {
         _ => rate.tick_of(rate.frame_at(cur).saturating_add(1)),
     };
     let _ = app.session.execute("source.setPlayhead", json!({"time": t.0}));
+}
+
+/// Height of the strip above the Source monitor's picture that names the open clip.
+const NAME_H: f32 = 20.0;
+
+/// The name of the clip open in the Source monitor, cut with an ellipsis when it does not fit.
+fn source_name(app: &mut FilmcraftApp, ui: &mut egui::Ui, strip: Rect, name: &str) {
+    let t = app.tokens;
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), Tokens::ui(12.0), t.text);
+    job.wrap = egui::text::TextWrapping { max_width: strip.width(), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(strip.min.x, strip.center().y - galley.size().y / 2.0), galley, t.text);
+    app.auto.add("source.name", strip, name);
 }
 
 #[cfg(test)]
