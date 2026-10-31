@@ -30,6 +30,8 @@ impl Driver {
         s.execute("file.openDemoProject", json!({})).unwrap();
         let (tx, rx) = channel();
         let mut app = FilmcraftApp::new(s).with_control(rx);
+        // these tests drive the objects of a title on the Program monitor, which is off by default
+        app.ui.program_object_editing = true;
         configure(&mut app);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);

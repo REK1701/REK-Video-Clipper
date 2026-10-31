@@ -200,3 +200,41 @@ fn effect_controls_does_not_list_a_titles_text_and_shape_settings() {
     }
     assert!(ids.iter().all(|i| !i.contains("graphic_")), "a title's text and shape layers are not in Effect Controls: {ids:?}");
 }
+
+/// On the Program monitor a title is one layer like any other: there are no boxes to grab for the text and shapes inside it, and
+/// dragging the picture moves the title by its Motion, leaving its objects exactly where the Title Designer laid them out.
+#[test]
+fn dragging_a_title_on_the_program_monitor_moves_the_layer_not_its_objects() {
+    let mut d = Driver::demo();
+    // the title starts at the playhead and lasts 6 seconds
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    let clip = d.exec("graphics.newText", json!({"text": "One layer", "seconds": 6}))["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    d.frames(8);
+    assert!(d.elements("program.layer.").is_empty(), "no object boxes for the title's text on the Program monitor");
+    let objects = |d: &mut Driver| {
+        let s = &d.harness.state().session;
+        let it = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+        let layer = it.effects.iter().find(|e| e.effect == "graphic_text").unwrap().clone();
+        let motion = it.effects.iter().find(|e| e.effect == "motion").unwrap().clone();
+        (layer, motion)
+    };
+    // (half size, so the box has room around it and its middle is not the anchor point)
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    d.frames(4);
+    let (layer_before, motion_before) = objects(&mut d);
+    let pic = d.call("ui.elements", json!({"prefix": "program.picture"}));
+    let r = pic.as_array().unwrap().iter().find(|e| e["id"] == json!("program.picture")).expect("the Program picture")["rect"].clone();
+    let (cx, cy) = (r[0].as_f64().unwrap() + r[2].as_f64().unwrap() / 2.0, r[1].as_f64().unwrap() + r[3].as_f64().unwrap() / 2.0);
+    // as for any clip, a double-click on its picture brings up the box with its Motion handles; dragging inside it moves the clip
+    d.call("ui.click", json!({"x": cx, "y": cy, "count": 2}));
+    d.frames(4);
+    let b = d.call("ui.elements", json!({"prefix": "program.transform.box"}))[0]["rect"].clone();
+    let (bx, by) = (b[0].as_f64().unwrap() + b[2].as_f64().unwrap() * 0.3, b[1].as_f64().unwrap() + b[3].as_f64().unwrap() * 0.3);
+    d.call("ui.drag", json!({"from": {"x": bx, "y": by}, "to": {"x": bx + 40.0, "y": by + 20.0}, "steps": 6}));
+    d.frames(6);
+    let (layer_after, motion_after) = objects(&mut d);
+    assert_eq!(layer_after, layer_before, "the objects inside the title did not move");
+    assert_ne!(motion_after, motion_before, "the title moved as a layer, by its Motion");
+}

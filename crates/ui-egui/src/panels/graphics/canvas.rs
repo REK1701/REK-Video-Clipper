@@ -19,6 +19,11 @@ pub(crate) fn frame_to_screen(pic: Rect, frame: (u32, u32)) -> Affine {
 }
 
 pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<LayerView> {
+    // On the Program monitor a title is one layer like any other: its objects are not there to grab, only the Title Designer
+    // edits them ([`FilmcraftApp::gfx_authored`]).
+    if !objects_editable(app) {
+        return Vec::new();
+    }
     let Some(seq) = app.session.active_sequence() else { return Vec::new() };
     let t = app.session.playhead();
     let screen = frame_to_screen(pic, frame);
@@ -49,6 +54,10 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
 /// Screen → graphic-canvas mapping for new layers: the selected graphic clip under the playhead
 /// (its Motion applies), else the sequence frame.
 pub(super) fn canvas_target(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> (Option<ClipId>, Affine) {
+    // (a new text or shape made on the Program monitor is a title of its own, not an object added inside the selected one)
+    if !objects_editable(app) {
+        return (None, frame_to_screen(pic, frame));
+    }
     let screen = frame_to_screen(pic, frame);
     let t = app.session.playhead();
     if let Some((c, it)) = selected_graphic(app)
@@ -105,4 +114,10 @@ pub(crate) fn authored_clip(it: &TrackItem, frame: (u32, u32), size: (u32, u32))
         }
     }
     c
+}
+
+/// Whether the objects inside a title can be picked and edited where the overlay is drawn: always in the Title Designer, on the
+/// Program monitor only with `ui.program_object_editing` (off: the title is moved and scaled as a whole, by its Motion).
+pub(crate) fn objects_editable(app: &FilmcraftApp) -> bool {
+    app.gfx_authored || app.ui.program_object_editing
 }

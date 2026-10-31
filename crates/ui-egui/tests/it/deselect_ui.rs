@@ -21,7 +21,9 @@ impl Driver {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let mut app = FilmcraftApp::new(session).with_control(rx);
+        // these tests drive the objects of a title on the Program monitor, which is off by default
+        app.ui.program_object_editing = true;
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
         let mut d = Driver { harness, tx };
         d.frames(4);

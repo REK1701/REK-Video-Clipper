@@ -69,7 +69,9 @@ impl Driver {
         s.execute("file.newSequence", json!({"name": "Native", "width": 1280, "height": 720, "fps": 24})).unwrap();
         s.execute("source.open", json!({"item": source})).unwrap();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s).with_control(rx);
+        let mut app = FilmcraftApp::new(s).with_control(rx);
+        // these tests drive the objects of a title on the Program monitor, which is off by default
+        app.ui.program_object_editing = true;
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
             filmcraft_ui_egui::install_ime_reset_callbacks(&cc.egui_ctx);
             app
