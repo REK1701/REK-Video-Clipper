@@ -563,7 +563,7 @@ pub(crate) fn cpu_texture(
 }
 
 /// [`cpu_texture`], keeping the frame's alpha when `alpha` is set (the Transparency Grid).
-fn cpu_texture_as(
+pub(crate) fn cpu_texture_as(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
     name: &str,

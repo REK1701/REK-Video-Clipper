@@ -495,6 +495,11 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
             crate::panels::titler::open(app);
             return Ok(Value::Null);
         }
+        "rek.titler.openItem" => {
+            let item = params.get("item").and_then(Value::as_u64).map(filmcraft_project::ItemId).ok_or("need `item`")?;
+            crate::panels::titler::open_for_item(app, item);
+            return Ok(Value::Null);
+        }
         "rek.youtube.dialog" => {
             crate::panels::rek::open_youtube(app);
             return Ok(Value::Null);

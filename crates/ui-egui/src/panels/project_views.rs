@@ -218,7 +218,10 @@ pub fn item_interactions(
     }
     if resp.double_clicked() {
         let matte = matches!(kind, ItemKind::Media(m) if matches!(m.media, filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { .. })));
-        if matte {
+        if matches!(kind, ItemKind::Graphic { .. }) {
+            // a title: the Title Designer, on a clip of it
+            actions.push(("rek.titler.openItem".into(), json!({"item": id.0})));
+        } else if matte {
             // like Premiere: double-clicking a Color Matte opens its color picker
             actions.push(("project.select".into(), json!({"items": [id.0]})));
             actions.push(("project.matteColor".into(), json!({})));

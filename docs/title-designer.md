@@ -31,3 +31,10 @@ Click picks an object, Shift-click adds, a double-click edits its text. Deleting
 `graphics.duplicateLayer`, `graphics.distribute {axis, by: start|center|end|space}`, `graphics.align {align: …|lowerThird, to}`,
 `graphics.arrangeLayer`, `graphics.deleteLayer`, `graphics.selectLayer`. Automation ids: `titler.align.*`, `titler.center.*`,
 `titler.distribute.*`, `titler.menu.*`, `titler.text`, `titler.picture`, and `program.layer.<clip>.<layer>` for the objects.
+
+## Opening it, and the eye
+- Graphics and Titles ▸ Legacy Title Designer…, a double-click on a title on the Timeline, or a double-click on a title in the
+  Project panel. A title in the Project panel is edited through a clip of it: the one under the playhead (else the first), and one
+  is placed at the playhead when the sequence has none.
+- The **eye** in the corner of the designer's picture hides the Timeline's picture behind the title (and the bars, timecode,
+  scene labels and captions): the title alone on the transparency grid. Shut the eye again to see it over the film.

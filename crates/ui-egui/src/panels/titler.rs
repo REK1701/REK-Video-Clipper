@@ -33,7 +33,9 @@ pub struct TitlerUi {
     /// The title the object list was last pointed at: a title opened with nothing picked in it gets its front text picked once.
     picked_for: Option<u64>,
     /// The project as the designer draws it (the open title as authored), kept for the revision and title it was made for.
-    authored: Option<(u64, u64, std::sync::Arc<filmcraft_project::Project>)>,
+    authored: Option<(u64, u64, bool, std::sync::Arc<filmcraft_project::Project>)>,
+    /// The eye on the picture: the Timeline's picture behind the title is hidden (the title alone, on the transparency grid).
+    pub backdrop_hidden: bool,
     /// The designer is a window inside the main one (no OS window for it): the main window's shortcuts see its keys, so they
     /// are given to the designer first.
     pub(crate) embedded: bool,
@@ -77,6 +79,38 @@ pub fn open_for_clip(app: &mut FilmcraftApp, clip: ClipId) {
     app.ui.mode = crate::state::Mode::Edit;
     app.rek.titler.picked_for = None;
     app.rek.titler.open = true;
+}
+
+/// Open the designer on the title `item` of the Project panel (a double-click on it there). Titles in the Project panel are
+/// edited through a clip of them on the Timeline, so the one under the playhead (else the first) is used, and one is placed
+/// at the playhead when the sequence has none.
+pub fn open_for_item(app: &mut FilmcraftApp, item: filmcraft_project::ItemId) {
+    let ph = app.session.playhead();
+    let found = app.session.active_sequence().and_then(|q| {
+        let mut all = q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|c| c.item == item);
+        let first = all.clone().next().map(|c| c.id);
+        all.find(|c| c.range().contains(ph)).map(|c| c.id).or(first)
+    });
+    let clip = match found {
+        Some(c) => c,
+        None => {
+            if app.session.active_sequence().is_none() {
+                app.ui.status = "Open a sequence first: a title is edited on the Timeline.".into();
+                return;
+            }
+            match app.session.execute("timeline.place", json!({"item": item.0, "time": ph.0})) {
+                Ok(r) => match r["clips"].as_array().and_then(|a| a.first()).and_then(Value::as_u64) {
+                    Some(c) => ClipId(c),
+                    None => return,
+                },
+                Err(e) => {
+                    app.ui.status = e.to_string();
+                    return;
+                }
+            }
+        }
+    };
+    open_for_clip(app, clip);
 }
 
 // ---------------------------------------------------------------- templates and styles
@@ -388,7 +422,11 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         None => None,
     }
     .or(app.program_pic.map(|(t, _)| t));
+    // the eye: show or hide the Timeline's picture behind the title (hidden: the title alone on the transparency grid)
     if let Some(tex) = picture {
+        if app.rek.titler.backdrop_hidden && sel.is_some() {
+            crate::panels::monitor_view::transparency_grid(ui.painter(), pic, canvas);
+        }
         ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     } else {
         ui.painter().rect_filled(pic, 0.0, t.panel_bg);
@@ -404,6 +442,17 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     app.gfx_authored = true;
     crate::panels::graphics::monitor_overlay(app, ui, pic, frame);
     app.gfx_authored = false;
+    {
+        let hidden = app.rek.titler.backdrop_hidden;
+        let eye = Rect::from_min_size(pos2(pic.max.x - 36.0, pic.min.y + 6.0), vec2(30.0, 26.0));
+        let resp = ui.interact(eye, egui::Id::unique("titler-backdrop"), Sense::click());
+        ui.painter().rect_filled(eye, 13.0, if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
+        crate::icons::paint(ui.painter(), eye.shrink(5.0), if hidden { crate::icons::Icon::EyeOff } else { crate::icons::Icon::Eye }, t.btn_text);
+        app.auto.add("titler.backdrop", eye, if hidden { "Show the Timeline picture behind the title" } else { "Hide the Timeline picture behind the title" });
+        if resp.on_hover_text(if hidden { "Show the Timeline picture behind the title" } else { "Hide the Timeline picture behind the title" }).clicked() {
+            app.rek.titler.backdrop_hidden = !hidden;
+        }
+    }
     // A title on a track that is switched off (or turned off as a clip) is drawn here to be edited, but is not in the film:
     // say so, with the way to bring it back.
     if let Some((clip, it)) = &sel {
@@ -543,10 +592,11 @@ fn pill_at(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: 
 /// strength, with untouched Motion and Opacity and without the effects added to it). Moving or fading the title on the Timeline
 /// changes where it sits in the film, never how it is laid out in here. `None` until the first frame is drawn.
 fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, width: f32) -> Option<egui::TextureId> {
+    let hidden = app.rek.titler.backdrop_hidden;
     let seq_id = app.session.state.active_sequence?;
     let rev = app.session.revision;
     let project = match &app.rek.titler.authored {
-        Some((r, c, p)) if *r == rev && *c == clip.0 => p.clone(),
+        Some((r, c, h, p)) if *r == rev && *c == clip.0 && *h == hidden => p.clone(),
         _ => {
             let mut p = (*app.session.project).clone();
             let size = match p.item(p.sequence(seq_id)?.find_item(clip)?.1.item).map(|i| &i.kind) {
@@ -558,8 +608,16 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
             let (track, it) = q.find_item(clip).map(|(t, it)| (t, it.clone()))?;
             *q.find_item_mut(clip)?.1 = crate::panels::graphics::authored_clip(&it, frame, size);
             q.track_mut(track)?.enabled = true;
+            if hidden {
+                // the title alone: no other picture, no bars, timecode, scene labels or captions
+                for tr in &mut q.video_tracks {
+                    tr.enabled = tr.id == track;
+                }
+                q.caption_tracks.clear();
+                q.framing = Default::default();
+            }
             let p = std::sync::Arc::new(p);
-            app.rek.titler.authored = Some((rev, clip.0, p.clone()));
+            app.rek.titler.authored = Some((rev, clip.0, hidden, p.clone()));
             p
         }
     };
@@ -572,11 +630,11 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
         target: crate::frames::Target::SequenceLive(seq_id),
         frame,
         size: (scale * 1000.0) as u32,
-        revision: rev ^ 0x4000_0000_0000_0000 ^ (clip.0 << 20),
+        revision: rev ^ 0x4000_0000_0000_0000 ^ (clip.0 << 20) ^ (u64::from(hidden) << 61),
         draft: false,
     };
     app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
-    crate::panels::monitor::cpu_texture(app, ctx, "titler-picture", key, &[], crate::state::DisplayMode::Composite).0
+    crate::panels::monitor::cpu_texture_as(app, ctx, "titler-picture", key, &[], crate::state::DisplayMode::Composite, hidden).0
 }
 
 /// Keys on the picture, as in Premiere's Legacy Titler: Delete (or Backspace) removes the picked object, Ctrl+D duplicates it,

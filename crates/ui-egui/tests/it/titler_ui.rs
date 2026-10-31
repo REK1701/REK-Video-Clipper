@@ -336,3 +336,52 @@ fn the_name_and_save_button_are_in_the_top_section() {
     assert!(name < picture && save < picture, "name {name} and save {save} are above the picture {picture}");
     assert!(styles > picture, "the title styles are still along the bottom");
 }
+
+/// The eye on the designer's picture hides the Timeline's picture behind the title.
+#[test]
+fn the_eye_hides_the_timeline_picture_behind_the_title() {
+    let mut d = Driver::demo();
+    two_objects(&mut d);
+    assert!(d.label_of("titler.backdrop").is_some(), "the eye is on the picture");
+    assert!(!d.harness.state().rek.titler.backdrop_hidden, "the Timeline's picture is behind the title to begin with");
+    d.call("ui.click", json!({"id": "titler.backdrop"}));
+    d.frames(8);
+    assert!(d.harness.state().rek.titler.backdrop_hidden, "the eye is shut");
+    // the title is still there to edit, on its own
+    assert!(d.label_of("program.layer.900012.0").is_some() || !d.elements("program.layer.").is_empty());
+    d.call("ui.click", json!({"id": "titler.backdrop"}));
+    d.frames(4);
+    assert!(!d.harness.state().rek.titler.backdrop_hidden);
+}
+
+/// A double-click on a title in the Project panel opens the designer on it: on its clip on the Timeline, or on one placed at
+/// the playhead when there is none.
+#[test]
+fn double_clicking_a_title_in_the_bin_opens_the_designer_on_it() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "In the bin", "seconds": 3}))["clip"].as_u64().unwrap();
+    let item = d.exec("graphics.upgradeToSourceGraphic", json!({"clip": clip}))["item"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(6);
+    assert!(d.label_of("titler.save").is_none(), "the designer starts closed");
+    assert!(d.label_of(&format!("project.item.{item}")).is_some(), "the title is in the Project panel");
+    d.call("ui.click", json!({"id": format!("project.item.{item}"), "count": 2}));
+    d.frames(8);
+    assert!(d.label_of("titler.save").is_some(), "the designer opened: {:?}", d.elements("titler."));
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("In the bin"));
+    assert_eq!(d.call("ui.inspect", json!({}))["selection"], json!([clip]), "on the title's clip");
+
+    // with no clip of it in the sequence, one is placed at the playhead
+    d.harness.state_mut().rek.titler.open = false;
+    d.exec("timeline.delete", json!({"clip": clip}));
+    d.frames(6);
+    let clips_of = |d: &mut Driver| {
+        let q = d.harness.state().session.active_sequence().unwrap().clone();
+        q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|c| c.item.0 == item).count()
+    };
+    assert_eq!(clips_of(&mut d), 0);
+    d.call("ui.click", json!({"id": format!("project.item.{item}"), "count": 2}));
+    d.frames(8);
+    assert_eq!(clips_of(&mut d), 1, "a clip of the title was placed to edit it");
+    assert!(d.label_of("titler.save").is_some());
+}
