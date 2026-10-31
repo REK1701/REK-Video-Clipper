@@ -135,7 +135,8 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     app.auto.add("text.captions.track", picker, "Caption track");
     egui::Popup::menu(&presp).show(|ui| {
         for (i, tr) in seq.caption_tracks.iter().enumerate() {
-            if ui.selectable_label(i == track_idx, format!("C{} · {} ({})", i + 1, tr.name, crate::i18n::t(tr.format.label()))).clicked() {
+            let kind = if tr.is_scene_labels() { tl!("Scene labels") } else { crate::i18n::t(tr.format.label()) };
+            if ui.selectable_label(i == track_idx, format!("C{} · {} ({})", i + 1, tr.name, kind)).clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("text-cap-track"), i));
             }
         }
@@ -144,6 +145,11 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if ui.button(tlf!("New {format} track", format = crate::i18n::t(f.label()))).clicked() {
                 actions.push(("captions.newTrack".into(), json!({"format": f.label()})));
             }
+        }
+        let r = ui.button(tl!("New scene label track"));
+        app.auto.add("text.captions.newSceneTrack", r.rect, "New scene label track");
+        if r.clicked() {
+            actions.push(("captions.newSceneTrack".into(), json!({})));
         }
     });
     x = picker.max.x + 8.0;

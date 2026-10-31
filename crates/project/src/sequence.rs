@@ -204,7 +204,12 @@ impl SplitMarks {
 impl Sequence {
     pub fn duration(&self) -> Tick {
         let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
-        media.max(self.caption_tracks.iter().map(CaptionTrack::end).max().unwrap_or(Tick::ZERO))
+        // (scene labels never make the sequence longer)
+        media.max(self.caption_tracks.iter().filter(|t| !t.is_scene_labels()).map(CaptionTrack::end).max().unwrap_or(Tick::ZERO))
+    }
+    /// The track a caption command uses when none is named: the first one that holds captions, else the first.
+    pub fn default_caption_track(&self) -> Option<&CaptionTrack> {
+        self.caption_tracks.iter().find(|t| !t.is_scene_labels()).or(self.caption_tracks.first())
     }
     pub fn caption_track(&self, id: TrackId) -> Option<&CaptionTrack> {
         self.caption_tracks.iter().find(|t| t.id == id)

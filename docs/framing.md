@@ -1,4 +1,4 @@
-# Framing: aspect-ratio bars and the timeline timecode
+# Framing: aspect-ratio bars, the timeline timecode and scene labels
 
 The Framing track is one row on every sequence's Timeline, between the ruler and the tracks. It draws aspect-ratio bars
 (a 2.35:1 letterbox on a 16:9 picture, a 1:1 pillarbox, any ratio) and the timeline timecode over the finished picture,
@@ -18,13 +18,32 @@ picture on a video track: the bars are worked out from the output size, so they 
   anchored side) or Above (just above the bar).
 - **Export:** the Framing section has "Include framing bars and timecode" (on by default).
 
-Draw order over the picture: bars, timecode, captions.
+Draw order over the picture: bars, timecode, scene labels, captions.
 
 **Nested sequences.** A sequence nested in another shows its own framing as part of its picture: its bars and timecode
 (counting the inner sequence's time) are drawn inside the nest clip, move and scale with it, and the outer sequence's own
 framing, if switched on, goes over the top as well. Nothing is copied between the two. The inner sequence's eye hides its
 framing in every nest. The export option "Include framing bars and timecode" governs the exported sequence's own framing only;
 a nest's framing is its picture, like a nest's captions.
+
+## Scene labels
+A scene label track names stretches of the sequence ("Scene 3 - Kitchen"). It is a caption track with the Scene labels
+role, so it is edited like captions (the Text panel's Captions tab, the Timeline's caption lanes, move, trim, split,
+copy) and styled like them (font, size, colour, box, outline, up/down, Bars Free / In / Above).
+- **Add one:** Sequence ▸ Captions ▸ Add Scene Label Track, or the track picker in the Captions tab ▸ New scene label
+  track. A sequence can have several; each shows in an amber lane.
+- **Place names:** at the playhead with the Captions tab's + button, then trim the block's ends on the Timeline. Names can
+  differ along the sequence, with gaps between them.
+- **Where they are drawn:** over the picture and the bars, after the bars and the timecode and before the captions.
+  The default style puts them in the middle of the top bar (above the picture when there is no bar) with an outline and no
+  box. Change Bars to "Above" to sit on the picture's top edge, or "Free" to place them anywhere on the frame.
+- **With the framing:** they follow the track's eye on its own lane and the export
+  option "Include framing bars and timecode" (captions stay under "Burn in captions"). A nested sequence's labels show
+  through in the sequence it is nested in, like its bars and timecode.
+- **Not captions:** they are left out of caption files and of Export Captions, and they never make the sequence longer.
+
+Commands: `captions.newSceneTrack {name?}`, then `captions.add {track, text, seconds, durationSeconds}` and the rest of the
+`captions.*` set with `track` naming the scene track; the track's `role` is `sceneLabels`.
 
 ## Commands
 `framing.setBar {enabled?, ratio | preset?, color?}`, `framing.setVisible {visible?}` (no parameter toggles),

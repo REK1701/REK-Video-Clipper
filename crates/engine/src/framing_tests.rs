@@ -167,3 +167,72 @@ fn captions_can_be_set_to_sit_in_or_above_the_bars() {
     assert!(y_of(&s).0 < free_y, "a bigger margin moves bottom captions up");
     assert!(s.execute("captions.setStyle", json!({"framing": "sideways"})).is_err());
 }
+
+fn scene_overlay_rows(s: &Session, seconds: f64) -> Option<(i32, i32)> {
+    let seq = s.state.active_sequence.unwrap();
+    let q = s.project.sequence(seq).unwrap();
+    let (w, h) = (q.settings.width as usize, q.settings.height as usize);
+    let t = filmcraft_time::Tick::from_seconds_f64(seconds);
+    filmcraft_render::scene_label_overlays(q, t, w, h).first().map(|o| (o.y, o.h as i32))
+}
+
+#[test]
+fn scene_labels_are_named_spans_drawn_in_the_top_bar_and_kept_out_of_captions() {
+    let mut s = demo();
+    let length = s.active_sequence().unwrap().duration();
+    s.execute("captions.newTrack", json!({})).unwrap();
+    s.execute("captions.add", json!({"text": "A caption", "seconds": 0, "durationSeconds": 2})).unwrap();
+    let scenes = s.execute("captions.newSceneTrack", json!({})).unwrap()["track"].as_u64().unwrap();
+    // the scene track is the new top one, and a command that names no track still means the captions
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].id.0, scenes);
+    assert_eq!(s.active_sequence().unwrap().default_caption_track().unwrap().role, filmcraft_project::CaptionRole::Captions);
+    for (text, at, dur) in [("Scene 1 - Kitchen", 0.0, 3.0), ("Scene 2 - Garden", 5.0, 3.0)] {
+        s.execute("captions.add", json!({"track": scenes, "text": text, "seconds": at, "durationSeconds": dur})).unwrap();
+    }
+    assert!(s.active_sequence().unwrap().caption_tracks[1].captions.iter().all(|c| c.text == "A caption"), "the captions did not land on the scene track");
+
+    // different names at different times, nothing between them
+    assert!(scene_overlay_rows(&s, 1.0).is_some());
+    assert!(scene_overlay_rows(&s, 4.0).is_none());
+    assert!(scene_overlay_rows(&s, 6.0).is_some());
+
+    // in the top bar once the bars are on, and the labels never lengthen the sequence
+    s.execute("framing.setBar", json!({"enabled": true, "ratio": 2.35})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let (w, h) = s.project.sequence(seq).map(|q| (q.settings.width as usize, q.settings.height as usize)).unwrap();
+    let bar = (s.project.sequence(seq).unwrap().framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32;
+    let (y, oh) = scene_overlay_rows(&s, 1.0).unwrap();
+    assert!(y >= 0 && y + oh <= bar, "inside the top bar: y {y} h {oh} bar {bar}");
+    s.execute("captions.add", json!({"track": scenes, "text": "Way after the end", "seconds": 500, "durationSeconds": 3})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().duration(), length);
+
+    // the picture overlays draw them with the framing, not with the captions
+    let q = s.project.sequence(seq).unwrap();
+    let drawn = |framing, captions| {
+        filmcraft_render::picture_overlays(
+            q,
+            filmcraft_time::Tick::from_seconds_f64(1.0),
+            w,
+            h,
+            filmcraft_render::RenderOptions { framing, captions, ..Default::default() },
+        )
+        .len()
+    };
+    assert!(drawn(true, false) > drawn(false, false), "scene labels come with the framing");
+    assert!(drawn(true, true) > drawn(true, false), "the captions come with the captions");
+    assert_eq!(drawn(false, false), 0);
+
+    // not a caption file: the sidecar and Export Captions use the real captions
+    let dir = std::env::temp_dir().join(format!("fc-scenes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("c.srt");
+    s.execute("captions.export", json!({"path": path.to_string_lossy()})).unwrap();
+    let srt = std::fs::read_to_string(&path).unwrap();
+    assert!(srt.contains("A caption") && !srt.contains("Scene 1"), "{srt}");
+    let _ = std::fs::remove_dir_all(dir);
+
+    // the role is kept in the project file
+    let reopened = filmcraft_project::Project::from_json(&s.project.to_json()).unwrap();
+    assert_eq!(&reopened, &*s.project);
+    assert!(reopened.sequence(seq).unwrap().caption_tracks[0].is_scene_labels());
+}

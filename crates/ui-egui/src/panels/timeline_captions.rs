@@ -23,6 +23,9 @@ pub const ROW_H: f32 = 28.0;
 /// Caption block colours (fill, selected fill).
 const FILL: Color32 = Color32::from_rgb(0x6b, 0x4f, 0x8f);
 const FILL_SEL: Color32 = Color32::from_rgb(0x8c, 0x6c, 0xb4);
+/// Scene label tracks and their blocks, apart from the captions.
+const SCENE_FILL: Color32 = Color32::from_rgb(0x9a, 0x6a, 0x1f);
+const SCENE_FILL_SEL: Color32 = Color32::from_rgb(0xc4, 0x8a, 0x2c);
 
 /// Row rects (full width incl. header) for each caption track, top first.
 pub fn rows(area: Rect, n: usize) -> Vec<Rect> {
@@ -89,7 +92,17 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
         painter.rect_filled(hrect, 0.0, t.tl_header_bg);
         painter.line_segment([pos2(hrect.min.x, hrect.max.y - 0.5), pos2(hrect.max.x, hrect.max.y - 0.5)], Stroke::new(1.0, t.separator));
         let badge = Rect::from_min_size(pos2(hrect.min.x + 13.0, row.min.y + 3.0), vec2(24.0, ROW_H - 6.0));
-        painter.rect_filled(badge, 3.0, if tr.enabled { FILL } else { t.field_bg });
+        painter.rect_filled(
+            badge,
+            3.0,
+            if !tr.enabled {
+                t.field_bg
+            } else if tr.is_scene_labels() {
+                SCENE_FILL
+            } else {
+                FILL
+            },
+        );
         painter.text(badge.center(), Align2::CENTER_CENTER, &label, Tokens::semibold(10.5), Color32::WHITE);
         app.auto.add(&format!("timeline.captionTrack.{label}"), badge, &tr.name);
         // right-click the header: delete this track or every empty caption track (registered
@@ -137,7 +150,7 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
         if eresp.clicked() {
             actions.push(("captions.setTrack".into(), json!({"track": tr.id.0, "enabled": !tr.enabled})));
         }
-        let name = format!("{} · {}", tr.name, crate::i18n::t(tr.format.label()));
+        let name = format!("{} · {}", tr.name, if tr.is_scene_labels() { tl!("Scene labels") } else { crate::i18n::t(tr.format.label()) });
         painter.with_clip_rect(Rect::from_min_max(pos2(hrect.min.x + 86.0, row.min.y), pos2(hrect.max.x - 4.0, row.max.y))).text(
             pos2(hrect.min.x + 90.0, row.center().y),
             Align2::LEFT_CENTER,
@@ -147,16 +160,17 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
         );
         // caption blocks
         let p = painter.with_clip_rect(lane);
+        let (block_fill, block_fill_sel) = if tr.is_scene_labels() { (SCENE_FILL, SCENE_FILL_SEL) } else { (FILL, FILL_SEL) };
         let (v0, v1) = (layout.tick_at(content.min.x - 2.0), layout.tick_at(content.max.x + 2.0));
         let copying = drag.is_some_and(|d| d.1 == 0) && ui.input(|i| i.modifiers.alt);
         for c in tr.captions.iter().filter(|c| c.end() >= v0 && c.start <= v1) {
             let r = block_rect(c, row, layout, drag, &sel);
             // Option-drag copies: the original stays where it is under the copy being placed
             if copying && drag.is_some_and(|d| moves_with(c.id, d, &sel)) {
-                p.rect_filled(block_rect(c, row, layout, None, &sel), 3.0, FILL);
+                p.rect_filled(block_rect(c, row, layout, None, &sel), 3.0, block_fill);
             }
             let selected = sel.contains(&c.id);
-            p.rect_filled(r, 3.0, if selected { FILL_SEL } else { FILL });
+            p.rect_filled(r, 3.0, if selected { block_fill_sel } else { block_fill });
             if selected {
                 p.rect_stroke(r, 3.0, Stroke::new(1.0, t.clip_selected_border), StrokeKind::Inside);
             }

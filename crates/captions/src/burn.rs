@@ -280,9 +280,10 @@ pub fn track_overlay_framed(track: &CaptionTrack, t: Tick, w: usize, h: usize, f
     Some(o)
 }
 
-/// Overlays of every visible caption track of a sequence at `t`, bottom track first.
-pub fn sequence_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<Overlay> {
-    seq.caption_tracks.iter().rev().filter_map(|tr| track_overlay_framed(tr, t, w, h, &seq.framing)).collect()
+/// Overlays of every visible caption track of a sequence at `t`, bottom track first: the scene labels, or the captions.
+/// The two kinds are drawn apart: scene labels with the Framing bars and timecode, captions on top of those.
+pub fn sequence_overlays(seq: &Sequence, t: Tick, w: usize, h: usize, scene_labels: bool) -> Vec<Overlay> {
+    seq.caption_tracks.iter().rev().filter(|tr| tr.is_scene_labels() == scene_labels).filter_map(|tr| track_overlay_framed(tr, t, w, h, &seq.framing)).collect()
 }
 
 #[cfg(test)]

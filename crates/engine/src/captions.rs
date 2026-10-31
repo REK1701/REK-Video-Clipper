@@ -50,7 +50,7 @@ pub fn track_param(s: &Session, p: &Value) -> Option<TrackId> {
             let idx: usize = name.trim_start_matches(['C', 'c']).parse().ok()?;
             seq.caption_tracks.get(idx.checked_sub(1)?).map(|t| t.id)
         }
-        _ => seq.caption_tracks.first().map(|t| t.id),
+        _ => seq.default_caption_track().map(|t| t.id),
     }
 }
 
@@ -239,6 +239,7 @@ fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
         "label": format!("C{}", index + 1),
         "name": t.name,
         "format": t.format.label(),
+        "role": t.role,
         "language": t.language,
         "enabled": t.enabled,
         "locked": t.locked,
@@ -302,6 +303,16 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"track": id.0}))
             },
         ),
+        spec("captions.newSceneTrack", "Add Scene Label Track", &["Sequence", "Captions"], None, r#"{"name":str?}"#, has_seq, |s, p| {
+            let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| "Scene Labels".to_string());
+            let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+            let id = s.edit("Add Scene Label Track", |pr, _| {
+                let id = TrackId(pr.alloc_id());
+                pr.sequence_mut(seq).ok_or(EngineError::NoSequence)?.caption_tracks.insert(0, CaptionTrack::scene_labels(id, name));
+                Ok(id)
+            })?;
+            Ok(json!({"track": id.0}))
+        }),
         spec("captions.deleteTrack", "Delete Caption Track", &[], None, r#"{"track":id|"C1"}"#, has_caption_track, |s, p| {
             let tid = track_param(s, p).ok_or_else(|| bad("captions.deleteTrack", "no such caption track"))?;
             s.edit_sequence("Delete Caption Track", |q, _, st| {

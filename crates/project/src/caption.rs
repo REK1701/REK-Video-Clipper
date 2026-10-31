@@ -84,6 +84,18 @@ pub enum CaptionFraming {
     AboveBars,
 }
 
+/// What a caption track is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptionRole {
+    /// Subtitles and captions: exported as caption files, shown with the captions.
+    #[default]
+    Captions,
+    /// Scene names placed through the sequence. Drawn with the Framing bars and timecode, over the picture, and left
+    /// out of caption files; they do not make the sequence longer.
+    SceneLabels,
+}
+
 /// Track-level caption style (Premiere's caption track style / Essential Graphics text settings).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -169,6 +181,9 @@ pub struct CaptionTrack {
     pub id: TrackId,
     pub name: String,
     pub format: CaptionFormat,
+    /// Captions (the default) or a track of scene labels.
+    #[serde(default, skip_serializing_if = "is_captions")]
+    pub role: CaptionRole,
     /// BCP-47 language tag (`en`, `fr-CA`…).
     #[serde(default)]
     pub language: String,
@@ -187,6 +202,10 @@ pub struct CaptionTrack {
     pub vtt_blocks: Vec<String>,
 }
 
+fn is_captions(r: &CaptionRole) -> bool {
+    *r == CaptionRole::Captions
+}
+
 fn yes() -> bool {
     true
 }
@@ -197,6 +216,7 @@ impl CaptionTrack {
             id,
             name,
             format,
+            role: CaptionRole::Captions,
             language: "en".into(),
             style: CaptionStyle::default(),
             enabled: true,
@@ -205,6 +225,24 @@ impl CaptionTrack {
             captions: Vec::new(),
             vtt_blocks: Vec::new(),
         }
+    }
+    /// A track of scene labels: names in the top bar (or the top of the frame without bars), no box, centred.
+    pub fn scene_labels(id: TrackId, name: String) -> Self {
+        let mut t = Self::new(id, name, CaptionFormat::Subtitle);
+        t.role = CaptionRole::SceneLabels;
+        t.style = CaptionStyle {
+            size: 40.0,
+            background: false,
+            anchor: CaptionAnchor::Top,
+            framing: CaptionFraming::InsideBars,
+            margin: 0.04,
+            outline: 2.0,
+            ..CaptionStyle::default()
+        };
+        t
+    }
+    pub fn is_scene_labels(&self) -> bool {
+        self.role == CaptionRole::SceneLabels
     }
     pub fn end(&self) -> Tick {
         self.captions.iter().map(Caption::end).max().unwrap_or(Tick::ZERO)

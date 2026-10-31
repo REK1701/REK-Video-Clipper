@@ -400,12 +400,20 @@ pub(crate) fn adjustment_region(seq: &Sequence, item: &TrackItem, project: &Proj
     Some(Image::filled(fw, fh, [1.0; 4]).transformed(w, h, &m))
 }
 
-/// Rendered captions of the visible caption tracks at `t` for a `w`×`h` output.
+/// Rendered captions of the visible caption tracks (not the scene label tracks) at `t` for a `w`×`h` output.
 pub fn caption_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<filmcraft_captions::burn::Overlay> {
     if seq.caption_tracks.is_empty() {
         return Vec::new();
     }
-    filmcraft_captions::burn::sequence_overlays(seq, t, w, h)
+    filmcraft_captions::burn::sequence_overlays(seq, t, w, h, false)
+}
+
+/// Rendered scene labels (the scene label tracks) at `t` for a `w`×`h` output.
+pub fn scene_label_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<filmcraft_captions::burn::Overlay> {
+    if seq.caption_tracks.iter().all(|tr| !tr.is_scene_labels()) {
+        return Vec::new();
+    }
+    filmcraft_captions::burn::sequence_overlays(seq, t, w, h, true)
 }
 
 fn with_opacity(mut img: Image, op: f32) -> Image {

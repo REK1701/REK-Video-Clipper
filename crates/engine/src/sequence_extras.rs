@@ -520,7 +520,7 @@ fn active_caption_track(s: &Session, p: &Value) -> Option<TrackId> {
         return Some(t);
     }
     let tg = s.targeting().targeted;
-    q.caption_tracks.iter().find(|t| tg.contains(&t.id)).or(q.caption_tracks.first()).map(|t| t.id)
+    q.caption_tracks.iter().find(|t| tg.contains(&t.id)).or(q.default_caption_track()).map(|t| t.id)
 }
 
 fn show_active_only(s: &mut Session, p: &Value) -> Result<Value> {
