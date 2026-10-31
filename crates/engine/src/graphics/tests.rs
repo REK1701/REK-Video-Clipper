@@ -714,3 +714,47 @@ fn align_to_frame_moves_selected_video_clips_by_position_only() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!((pos(&s).0.y - 200.0).abs() < 1e-6, "one undo step per alignment");
 }
+
+#[test]
+fn distribute_by_edges_and_the_lower_third_and_duplicate() {
+    let mut s = demo();
+    let r = s.execute("graphics.newRectangle", json!({"position": [100, 500], "size": [100, 40]})).unwrap();
+    let clip = r["clip"].as_u64().unwrap();
+    s.execute("graphics.newRectangle", json!({"clip": clip, "position": [300, 300], "size": [20, 40]})).unwrap();
+    s.execute("graphics.newRectangle", json!({"clip": clip, "position": [1000, 700], "size": [300, 40]})).unwrap();
+    s.execute("graphics.selectLayer", json!({"clip": clip, "layers": [0, 1, 2]})).unwrap();
+    // the left edges end up equally spaced (the layers are sized differently, so centres and edges differ)
+    s.execute("graphics.distribute", json!({"axis": "horizontal", "by": "start"})).unwrap();
+    let b: Vec<[f64; 4]> = (0..3).map(|i| quad_box(&mut s, clip, i)).collect();
+    let (d1, d2) = (b[1][0] - b[0][0], b[2][0] - b[1][0]);
+    assert!((d1 - d2).abs() < 1e-6, "equal left-edge steps {d1} {d2}");
+    s.execute("graphics.distribute", json!({"axis": "vertical", "by": "end"})).unwrap();
+    let b: Vec<[f64; 4]> = (0..3).map(|i| quad_box(&mut s, clip, i)).collect();
+    let mut bottoms: Vec<f64> = b.iter().map(|x| x[3]).collect();
+    bottoms.sort_by(f64::total_cmp);
+    assert!(((bottoms[1] - bottoms[0]) - (bottoms[2] - bottoms[1])).abs() < 1e-6, "equal bottom-edge steps {bottoms:?}");
+    assert!(s.execute("graphics.distribute", json!({"axis": "sideways"})).is_err());
+    assert!(s.execute("graphics.distribute", json!({"by": "middle"})).is_err());
+
+    // Position ▸ Lower Third: the bottom edge on the bottom of the title-safe margin
+    let h = f64::from(s.active_sequence().unwrap().settings.height);
+    s.execute("graphics.align", json!({"clip": clip, "layers": [1], "align": "lowerThird", "to": "frame"})).unwrap();
+    let bottom = quad_box(&mut s, clip, 1)[3];
+    assert!((bottom - h * 0.9).abs() < 1e-6, "bottom {bottom} of {h}");
+
+    // duplicate: a copy just above the original, offset, picked, one undo step
+    let before = layers(&s, ClipId(clip)).len();
+    let undo = s.history.undo.len();
+    let r = s.execute("graphics.duplicateLayer", json!({"clip": clip, "layer": 1})).unwrap();
+    assert_eq!(r["layer"], 2);
+    assert_eq!(layers(&s, ClipId(clip)).len(), before + 1);
+    assert_eq!(s.history.undo.len(), undo + 1);
+    assert_eq!(s.state.graphic_layers, vec![2]);
+    let (orig, copy) = (quad_box(&mut s, clip, 1), quad_box(&mut s, clip, 2));
+    assert!((copy[0] - orig[0] - 24.0).abs() < 1e-6 && (copy[1] - orig[1] - 24.0).abs() < 1e-6, "{orig:?} {copy:?}");
+    let q = s.active_sequence().unwrap();
+    let uids: std::collections::BTreeSet<u64> = q.find_item(ClipId(clip)).unwrap().1.effects.iter().filter_map(|e| e.layer.as_ref().map(|l| l.uid)).collect();
+    assert_eq!(uids.len(), before + 1, "every layer keeps its own id");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(layers(&s, ClipId(clip)).len(), before);
+}

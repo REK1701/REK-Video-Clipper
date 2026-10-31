@@ -238,3 +238,85 @@ fn dragging_a_title_on_the_program_monitor_moves_the_layer_not_its_objects() {
     assert_eq!(layer_after, layer_before, "the objects inside the title did not move");
     assert_ne!(motion_after, motion_before, "the title moved as a layer, by its Motion");
 }
+
+/// Two text objects in one title: returns the clip and the layers' screen rectangles are looked up by automation id.
+fn two_objects(d: &mut Driver) -> u64 {
+    let clip = d.exec("graphics.newText", json!({"text": "Left one", "seconds": 4, "position": [400, 300]}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newText", json!({"clip": clip, "text": "Right one", "position": [1300, 700]}));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(8);
+    clip
+}
+
+fn left_edges(d: &mut Driver, clip: u64) -> Vec<f64> {
+    let l = d.exec("graphics.list", json!({"clip": clip}));
+    l["layers"].as_array().unwrap().iter().map(|x| x["quad"].as_array().unwrap().iter().map(|p| p[0].as_f64().unwrap()).fold(f64::MAX, f64::min)).collect()
+}
+
+#[test]
+fn the_left_of_the_designer_aligns_and_centers_the_picked_objects() {
+    let mut d = Driver::demo();
+    let clip = two_objects(&mut d);
+    for id in ["titler.align.left", "titler.center.horizontal", "titler.distribute.left", "titler.align.bottom"] {
+        assert!(d.label_of(id).is_some(), "{id} is on the left of the designer");
+    }
+    // one object picked: Align and Center are there, Distribute waits for three
+    let before = left_edges(&mut d, clip);
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0, 1]}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "titler.align.left"}));
+    d.frames(3);
+    let after = left_edges(&mut d, clip);
+    assert_ne!(before, after);
+    assert!((after[0] - after[1]).abs() < 0.01, "both objects start at the same left edge: {after:?}");
+    // Center puts them in the middle of the picture
+    d.call("ui.click", json!({"id": "titler.center.horizontal"}));
+    d.frames(3);
+    let canvas_w = f64::from(d.harness.state().session.active_sequence().unwrap().settings.width);
+    let l = d.exec("graphics.list", json!({"clip": clip}));
+    let q = l["layers"][0]["quad"].as_array().unwrap().clone();
+    let (x0, x1) = (q.iter().map(|p| p[0].as_f64().unwrap()).fold(f64::MAX, f64::min), q.iter().map(|p| p[0].as_f64().unwrap()).fold(f64::MIN, f64::max));
+    assert!(((x0 + x1) / 2.0 - canvas_w / 2.0).abs() < 0.5, "centred: {x0}..{x1} of {canvas_w}");
+}
+
+#[test]
+fn a_right_click_on_an_object_duplicates_deletes_and_arranges_it() {
+    let mut d = Driver::demo();
+    let clip = two_objects(&mut d);
+    let count = |d: &mut Driver| d.exec("graphics.list", json!({"clip": clip}))["layers"].as_array().unwrap().len();
+    assert_eq!(count(&mut d), 2);
+    d.call("ui.click", json!({"id": format!("program.layer.{clip}.0"), "button": "right"}));
+    d.frames(4);
+    d.call("ui.click", json!({"id": "titler.menu.duplicate"}));
+    d.frames(4);
+    assert_eq!(count(&mut d), 3, "Duplicate");
+    d.call("ui.click", json!({"id": format!("program.layer.{clip}.0"), "button": "right"}));
+    d.frames(4);
+    d.call("ui.click", json!({"id": "titler.menu.delete"}));
+    d.frames(4);
+    assert_eq!(count(&mut d), 2, "Delete");
+    // Arrange ▸ Bring to Front puts the picked object on top (the last layer)
+    d.call("ui.click", json!({"id": format!("program.layer.{clip}.0"), "button": "right"}));
+    d.frames(4);
+    d.call("ui.click", json!({"id": "titler.menu.arrange"}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "titler.menu.arrange.front"}));
+    d.frames(4);
+    assert_eq!(d.harness.state().session.state.graphic_layers, vec![1], "the picked object went to the front");
+}
+
+#[test]
+fn delete_and_ctrl_d_work_on_the_picked_object() {
+    let mut d = Driver::demo();
+    let clip = two_objects(&mut d);
+    let count = |d: &mut Driver| d.exec("graphics.list", json!({"clip": clip}))["layers"].as_array().unwrap().len();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(3);
+    d.call("ui.key", json!({"key": "Ctrl+D"}));
+    d.frames(3);
+    assert_eq!(count(&mut d), 3, "Ctrl+D duplicates");
+    d.call("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert_eq!(count(&mut d), 2, "Delete removes the picked object");
+}

@@ -102,7 +102,7 @@ impl Driver {
     fn start_point_text(&mut self) -> u64 {
         self.ok("ui.set", json!({"tool": "Type"}));
         self.frames(3);
-        let pic = self.rect("program.picture");
+        let pic = self.rect("titler.picture");
         self.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.2}));
         self.frames(3);
         self.exec("graphics.list", json!({}))["clip"].as_u64().unwrap()
@@ -345,7 +345,7 @@ fn text_committed_by_an_input_method_is_typed_on_the_monitor() {
     let mut d = Driver::new();
     d.ok("ui.set", json!({"tool": "Type"}));
     d.frames(3);
-    let pic = d.rect("program.picture");
+    let pic = d.rect("titler.picture");
     d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.2}));
     d.ok("ui.type", json!({"text": "A"}));
     // the events Microsoft Pinyin sends for "ni hao" picked as 你好
@@ -499,7 +499,7 @@ fn ime_owner_is_stable_across_edits_and_resets_on_refocus() {
     d.frames(2);
     assert!(d.ime().is_none(), "an unfocused, closed editor publishes no descriptor");
 
-    let pic = d.rect("program.picture");
+    let pic = d.rect("titler.picture");
     d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.2}));
     d.frames(3);
     let reopened = d.ime().expect("the reopened editor publishes again");
@@ -1597,7 +1597,7 @@ fn a_click_in_the_edited_text_moves_the_caret() {
     let mut d = Driver::new();
     d.ok("ui.set", json!({"tool": "Type"}));
     d.frames(3);
-    let pic = d.rect("program.picture");
+    let pic = d.rect("titler.picture");
     d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.2}));
     d.ok("ui.type", json!({"text": "Title"}));
     d.frames(2);

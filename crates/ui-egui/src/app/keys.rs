@@ -6,6 +6,10 @@ impl FilmcraftApp {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // A paste image payload belongs to the paste event in this pass only.
         self.pasted_image = None;
+        // a Title Designer window inside this one takes Delete, Ctrl+D and the stacking keys first
+        if self.rek.titler.embedded {
+            panels::titler::designer_keys(self, ctx);
+        }
         let workspaces = (dock::names(&self.workspaces), self.ui.workspace.clone());
         if self.bindings_rev != self.session.shortcuts.revision || workspaces != self.menu_workspaces {
             self.menu_workspaces = workspaces;
@@ -169,6 +173,10 @@ impl FilmcraftApp {
         }
         // Only the paste action of this pass may consume the event's image.
         self.pasted_image = None;
+        // a Title Designer window inside this one takes Delete, Ctrl+D and the stacking keys first
+        if self.rek.titler.embedded {
+            panels::titler::designer_keys(self, ctx);
+        }
     }
 }
 

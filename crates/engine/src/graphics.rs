@@ -514,6 +514,8 @@ fn align_delta(how: &str, r: [f64; 4], b: [f64; 4]) -> Result<(f64, f64)> {
         "top" => (0.0, r[1] - b[1]),
         "bottom" => (0.0, r[3] - b[3]),
         "vcenter" | "middle" => (0.0, (r[1] + r[3]) / 2.0 - (b[1] + b[3]) / 2.0),
+        // Premiere's Position ▸ Lower Third: the bottom edge on the bottom of the title-safe margin (a tenth up from the frame's edge)
+        "lowerThird" => (0.0, r[1] + (r[3] - r[1]) * 0.9 - b[3]),
         o => return Err(bad("graphics.align", format!("unknown alignment `{o}`"))),
     })
 }
@@ -617,6 +619,13 @@ fn align_layers(s: &mut Session, p: &Value, how: &str, mode: AlignTo) -> Result<
 
 /// Graphics ▸ Distribute: equal centre spacing, or (`space`) equal gaps between the layers.
 fn distribute_layers(s: &mut Session, p: &Value, vertical: bool, space: bool) -> Result<Value> {
+    distribute_by(s, p, vertical, if space { "space" } else { "center" })
+}
+
+/// Distribute the selected layers along an axis: `by` `start` / `center` / `end` spaces their left (top) edges, centres or
+/// right (bottom) edges equally between the first and last one; `space` leaves equal gaps between them.
+fn distribute_by(s: &mut Session, p: &Value, vertical: bool, by: &str) -> Result<Value> {
+    let space = by == "space";
     let clip = target_clip(s, p).ok_or_else(|| bad("graphics.distribute", "no graphic clip"))?;
     let layers = layers_p(s, clip, p)?;
     let (mut boxes, _) = layer_boxes(s, clip, &layers)?;
@@ -624,7 +633,11 @@ fn distribute_layers(s: &mut Session, p: &Value, vertical: bool, space: bool) ->
         return Err(bad("graphics.distribute", "select three or more layers"));
     }
     let (lo, hi) = if vertical { (1, 3) } else { (0, 2) };
-    let c = |b: &[f64; 4]| (b[lo] + b[hi]) / 2.0;
+    let c = |b: &[f64; 4]| match by {
+        "start" => b[lo],
+        "end" => b[hi],
+        _ => (b[lo] + b[hi]) / 2.0,
+    };
     boxes.sort_by(|a, b| c(&a.2).total_cmp(&c(&b.2)));
     let n = boxes.len() - 1;
     let deltas: Vec<f64> = if space {
@@ -676,6 +689,37 @@ fn arrange_layer(s: &mut Session, p: &Value, to: Value) -> Result<Value> {
         st.selection = vec![clip];
         st.graphic_layers = vec![dest];
         Ok(dest)
+    })?;
+    Ok(json!({"clip": clip.0, "layer": dest}))
+}
+
+/// Duplicate a graphic layer: the copy sits just above the original, a little down and to the right so it can be seen, and
+/// is the layer picked afterwards.
+fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let clip = target_clip(s, p).ok_or_else(|| bad("graphics.duplicateLayer", "no graphic clip"))?;
+    let (l, _) = layer_effect_index(s, clip, p)?;
+    let offset = vec2_p(p, "offset").unwrap_or(Vec2::new(24.0, 24.0));
+    let dest = s.edit_sequence("Duplicate Graphic Layer", |q, _, st| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let idx = layer_indices(&it.effects);
+        let at = *idx.get(l).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let mut copy = it.effects[at].clone();
+        // (a fresh uid is given below; a layer with its own animation keeps it)
+        if let Some(x) = copy.layer.as_mut() {
+            x.uid = 0;
+        }
+        if let Some(pos) = copy.params.get_mut("position")
+            && let ParamValue::Vec2(v) = &mut pos.value
+            && v.x.is_finite()
+            && v.y.is_finite()
+        {
+            *v = Vec2::new(v.x + offset.x, v.y + offset.y);
+        }
+        it.effects.insert(at + 1, copy);
+        ensure_layer_uids(&mut it.effects);
+        st.selection = vec![clip];
+        st.graphic_layers = vec![l + 1];
+        Ok(l + 1)
     })?;
     Ok(json!({"clip": clip.0, "layer": dest}))
 }
@@ -894,6 +938,15 @@ fn menu_commands() -> Vec<CommandSpec> {
         spec("graphics.distributeSpaceHorizontally", "Distribute Space Horizontally", D, None, ALIGN_PARAMS, has_three_layers, |s, p| {
             distribute_layers(s, p, false, true)
         }),
+        spec(
+            "graphics.duplicateLayer",
+            "Duplicate Graphic Layer",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n?,"offset":[x,y]=[24,24]}"#,
+            has_graphic,
+            duplicate_layer,
+        ),
         arrange_cmd!("graphics.bringToFront", "Bring to Front", "Cmd+Shift+]", "front"),
         arrange_cmd!("graphics.bringForward", "Bring Forward", "Cmd+]", "forward"),
         arrange_cmd!("graphics.sendBackward", "Send Backward", "Cmd+[", "backward"),
@@ -1142,12 +1195,21 @@ pub fn commands() -> Vec<CommandSpec> {
             "Distribute Layers",
             &[],
             None,
-            r#"{"clip":id?,"layers":[n] (3 or more)?,"axis":"horizontal|vertical","space":bool=false (equal gaps instead of equal centre spacing)}"#,
+            r#"{"clip":id?,"layers":[n] (3 or more)?,"axis":"horizontal|vertical","by":"center|start|end|space"="center" (equal centre, left/top edge, right/bottom edge spacing, or equal gaps),"space":bool=false (same as by space)}"#,
             has_graphic,
             |s, p| {
-                let vertical = str_p(p, "axis") == Some("vertical");
-                let space = p.get("space").and_then(Value::as_bool).unwrap_or(false);
-                distribute_layers(s, p, vertical, space)
+                let vertical = match str_p(p, "axis") {
+                    Some("vertical") => true,
+                    Some("horizontal") | None => false,
+                    Some(o) => return Err(bad("graphics.distribute", format!("unknown axis `{o}`"))),
+                };
+                let by = match (str_p(p, "by"), p.get("space").and_then(Value::as_bool)) {
+                    (Some(by @ ("start" | "center" | "end" | "space")), _) => by,
+                    (Some(o), _) => return Err(bad("graphics.distribute", format!("unknown `by` `{o}`"))),
+                    (None, Some(true)) => "space",
+                    (None, _) => "center",
+                };
+                distribute_by(s, p, vertical, by)
             },
         ),
         query("graphics.list", "List Graphic Layers", r#"{"clip":id?}"#, |s, p| {

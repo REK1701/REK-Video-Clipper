@@ -8,14 +8,16 @@
 //! graphic clip that the rest of the editor understands. Automation ids: `titler.*`.
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use filmcraft_project::ClipId;
 use filmcraft_project::graphic::{self, layer_indices};
-use filmcraft_project::{ClipId, EffectInstance, ParamValue};
-use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::panels::graphics::{color32, pv, selected_graphic};
+use crate::panels::graphics::{color32, selected_graphic};
 use crate::panels::rek::{Kind, pill};
+mod align;
+mod props;
+
 use crate::state::Tool;
 use crate::theme::Tokens;
 
@@ -32,6 +34,9 @@ pub struct TitlerUi {
     picked_for: Option<u64>,
     /// The project as the designer draws it (the open title as authored), kept for the revision and title it was made for.
     authored: Option<(u64, u64, std::sync::Arc<filmcraft_project::Project>)>,
+    /// The designer is a window inside the main one (no OS window for it): the main window's shortcuts see its keys, so they
+    /// are given to the designer first.
+    pub(crate) embedded: bool,
 }
 
 pub fn open(app: &mut FilmcraftApp) {
@@ -210,14 +215,15 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// The designer is a free-floating window of its own, which can go to another screen. Where the
 /// platform cannot make one, egui shows it as an ordinary window inside the main one.
 fn floating(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let builder = egui::ViewportBuilder::default().with_title("Legacy Title Designer").with_inner_size([1180.0, 740.0]).with_min_inner_size([900.0, 560.0]);
+    let builder = egui::ViewportBuilder::default().with_title("Legacy Title Designer").with_inner_size([1200.0, 860.0]).with_min_inner_size([940.0, 700.0]);
     ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("rek-titler-window"), builder, |ctx, class| {
+        app.rek.titler.embedded = class == egui::ViewportClass::EmbeddedWindow;
         if class == egui::ViewportClass::EmbeddedWindow {
             let mut open = true;
             egui::Window::new("Legacy Title Designer")
                 .id(egui::Id::unique("rek-titler"))
                 .open(&mut open)
-                .default_size([1180.0, 740.0])
+                .default_size([1200.0, 860.0])
                 .resizable(true)
                 .collapsible(false)
                 .show(ctx, |ui| {
@@ -347,7 +353,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         if resp.clicked() {
             app.ui.tool = tool;
         }
-        ty += 34.0;
+        ty += 30.0;
     }
     ty += 8.0;
     let safe_label = if app.rek.titler.safe_off { "Safe: off" } else { "Safe: on" };
@@ -355,18 +361,21 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if pill_at(ui, app, r, "titler.safe", safe_label, false) {
         app.rek.titler.safe_off = !app.rek.titler.safe_off;
     }
-    ty += 34.0;
+    ty += 30.0;
     if let Some((clip, _)) = &sel {
         let r = Rect::from_min_size(pos2(tools.min.x, ty), vec2(tools.width(), 28.0));
         if pill_at(ui, app, r, "titler.addText", "+ Text", false) {
             actions.push(("graphics.newText".into(), json!({"clip": clip.0, "text": "New text", "size": frame_size(app).1 / 12.0})));
         }
-        ty += 34.0;
+        ty += 30.0;
         let r = Rect::from_min_size(pos2(tools.min.x, ty), vec2(tools.width(), 28.0));
         if pill_at(ui, app, r, "titler.addBox", "+ Box", false) {
             actions.push(("graphics.newShape".into(), json!({"clip": clip.0, "shape": "rectangle"})));
         }
+        ty += 30.0;
     }
+    // Align, Center and Distribute, under the tools (as in Premiere's Legacy Titler)
+    align::show(app, ui, pos2(tools.min.x, ty + 8.0), tools.width(), sel.as_ref().map(|(c, _)| *c), &mut actions);
 
     // ---- canvas
     let frame = app.session.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
@@ -388,6 +397,8 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             ui.painter().rect_stroke(Rect::from_center_size(pic.center(), pic.size() * f), 0.0, Stroke::new(1.0, c), StrokeKind::Middle);
         }
     }
+    // (the designer's picture, for tests and automation: `program.picture` is the Program monitor's)
+    app.auto.add("titler.picture", pic, "Title picture");
     app.gfx_authored = true;
     crate::panels::graphics::monitor_overlay(app, ui, pic, frame);
     app.gfx_authored = false;
@@ -427,11 +438,18 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     pui.painter().rect_filled(props, 12.0, t.panel_bg);
     pui.painter().rect_stroke(props, 12.0, Stroke::new(1.0, t.panel_line), StrokeKind::Inside);
     match &sel {
-        Some((clip, it)) => properties(app, &mut pui, props.shrink(8.0), *clip, it, &mut actions),
+        Some((clip, it)) => {
+            props::show(app, &mut pui, props.shrink(8.0), *clip, it, &mut actions);
+            if let Some((r, text)) = props::take_text_field() {
+                app.auto.add("titler.text", r, &text);
+            }
+        }
         None => {
             pui.painter().text(props.center(), Align2::CENTER_CENTER, "Select a title on the timeline", Tokens::ui(12.0), t.text_dim);
         }
     }
+
+    designer_keys(app, ui.ctx());
 
     // ---- styles
     ui.painter().text(
@@ -519,268 +537,6 @@ fn pill_at(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: 
     resp.clicked()
 }
 
-// ---------------------------------------------------------------- Title Properties
-
-struct Cx<'a> {
-    clip: ClipId,
-    layer: usize,
-    e: &'a EffectInstance,
-    mt: Tick,
-    t: Tokens,
-    actions: &'a mut Vec<(String, Value)>,
-}
-
-impl Cx<'_> {
-    fn f(&self, id: &str) -> f64 {
-        match pv(self.e, id, self.mt) {
-            ParamValue::Float(v) => v,
-            _ => 0.0,
-        }
-    }
-    fn b(&self, id: &str) -> bool {
-        matches!(pv(self.e, id, self.mt), ParamValue::Bool(true))
-    }
-    fn c(&self, id: &str) -> [f32; 4] {
-        match pv(self.e, id, self.mt) {
-            ParamValue::Color(c) => c,
-            _ => [1.0; 4],
-        }
-    }
-    fn n(&self, id: &str) -> u32 {
-        match pv(self.e, id, self.mt) {
-            ParamValue::Choice(c) => c,
-            _ => 0,
-        }
-    }
-    fn s(&self, id: &str) -> String {
-        match pv(self.e, id, self.mt) {
-            ParamValue::Text(s) => s,
-            _ => String::new(),
-        }
-    }
-    fn set(&mut self, id: &str, v: Value, merge: bool) {
-        self.actions.push(("graphics.set".into(), json!({"clip": self.clip.0, "layer": self.layer, "props": {id: v}, "merge": merge})));
-    }
-    fn num(&mut self, ui: &mut egui::Ui, label: &str, id: &str, speed: f64, range: std::ops::RangeInclusive<f64>) {
-        let mut v = self.f(id);
-        ui.horizontal(|ui| {
-            ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new(label).color(self.t.text_dim).size(12.0)));
-            if ui.add(egui::DragValue::new(&mut v).speed(speed).range(range)).changed() {
-                self.set(id, json!(v), true);
-            }
-        });
-    }
-    fn check(&mut self, ui: &mut egui::Ui, label: &str, id: &str) {
-        let mut v = self.b(id);
-        if ui.checkbox(&mut v, label).changed() {
-            self.set(id, json!(v), false);
-        }
-    }
-    fn color(&mut self, ui: &mut egui::Ui, label: &str, id: &str) {
-        let c = self.c(id);
-        let mut px = [(c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8, (c[3] * 255.0).round() as u8];
-        ui.horizontal(|ui| {
-            ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new(label).color(self.t.text_dim).size(12.0)));
-            if ui.color_edit_button_srgba_unmultiplied(&mut px).changed() {
-                self.set(id, json!([px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0]), true);
-            }
-        });
-    }
-    fn choice(&mut self, ui: &mut egui::Ui, label: &str, id: &str, opts: &[&str]) {
-        let cur = self.n(id) as usize;
-        ui.horizontal(|ui| {
-            ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new(label).color(self.t.text_dim).size(12.0)));
-            craft_ui::ComboBox::from_id_salt(("titler-choice", id)).selected_text(opts.get(cur).copied().unwrap_or("")).show_ui(ui, |ui| {
-                for (i, o) in opts.iter().enumerate() {
-                    if ui.selectable_label(i == cur, *o).clicked() {
-                        self.set(id, json!(i), false);
-                    }
-                }
-            });
-        });
-    }
-}
-
-fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipId, it: &filmcraft_project::TrackItem, actions: &mut Vec<(String, Value)>) {
-    let t = app.tokens;
-    let ph = app.session.playhead();
-    let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
-    let idx = layer_indices(&it.effects);
-    let sel = app.session.state.graphic_layers.first().copied().filter(|l| *l < idx.len());
-    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("titler-props-in"));
-    bui.set_clip_rect(rect);
-    egui::ScrollArea::vertical().id_salt("titler-props-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
-        ui.set_width(rect.width() - 14.0);
-        ui.label(egui::RichText::new("Title properties").strong().color(t.text));
-        ui.add_space(4.0);
-        // the objects of the title, front first
-        for (li, &ei) in idx.iter().enumerate().rev() {
-            let e = &it.effects[ei];
-            let on = sel == Some(li);
-            let name = graphic::layer_display_name(e, li);
-            let kind = if e.effect == graphic::TEXT_LAYER { "T" } else { "[]" };
-            let label = format!("{kind}  {}", name.chars().take(28).collect::<String>());
-            let r = ui.add_sized(
-                [ui.available_width(), 24.0],
-                egui::Button::new(egui::RichText::new(label).color(t.btn_text)).fill(if on { t.go_fill } else { t.btn_fill }).corner_radius(12.0),
-            );
-            app.auto.add(&format!("titler.object.{li}"), r.rect, &name);
-            if r.clicked() {
-                actions.push(("graphics.selectLayer".into(), json!({"clip": clip.0, "layers": [li]})));
-            }
-        }
-        if let Some(l) = sel {
-            let last = idx.len().saturating_sub(1);
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new("Layer order (the list is front first) and centering").color(t.text_dim).size(11.5));
-            // stacking order, then centring in the picture
-            ui.horizontal_wrapped(|ui| {
-                let mut small = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, on: bool| {
-                    let b = ui
-                        .add_enabled(on, egui::Button::new(egui::RichText::new(label).color(t.btn_text).size(12.0)).fill(t.btn_fill).corner_radius(12.0))
-                        .on_hover_text(tip);
-                    app.auto.add(&format!("titler.{id}"), b.rect, tip);
-                    b.clicked()
-                };
-                for (id, label, tip, to, on) in [
-                    ("front", "To front", "Move the layer to the front", "front", l < last),
-                    ("forward", "Forward", "Move the layer one step forward", "forward", l < last),
-                    ("backward", "Backward", "Move the layer one step back", "backward", l > 0),
-                    ("back", "To back", "Move the layer to the back", "back", l > 0),
-                ] {
-                    if small(ui, id, label, tip, on) {
-                        actions.push(("graphics.arrangeLayer".into(), json!({"clip": clip.0, "layer": l, "to": to})));
-                    }
-                }
-                for (id, label, tip, how) in [
-                    ("centerH", "Center left-right", "Center the object side to side in the picture", "hcenter"),
-                    ("centerV", "Center up-down", "Center the object up and down in the picture", "vcenter"),
-                ] {
-                    if small(ui, id, label, tip, true) {
-                        actions.push(("graphics.align".into(), json!({"clip": clip.0, "layers": [l], "align": how, "to": "frame"})));
-                    }
-                }
-            });
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("Delete object").color(t.btn_text)).fill(t.danger).corner_radius(12.0)).clicked() {
-                    actions.push(("graphics.deleteLayer".into(), json!({"clip": clip.0, "layer": l})));
-                }
-            });
-        }
-        ui.add_space(6.0);
-        let Some(l) = sel else {
-            ui.label(egui::RichText::new("Click an object in the picture to edit it.").color(t.text_faint));
-            return;
-        };
-        let e = &it.effects[idx[l]];
-        let is_text = e.effect == graphic::TEXT_LAYER;
-        let mut cx = Cx { clip, layer: l, e, mt, t, actions };
-        egui::CollapsingHeader::new("Transform").default_open(true).show(ui, |ui| {
-            let pos = match pv(e, "position", mt) {
-                ParamValue::Vec2(v) => (v.x, v.y),
-                _ => (0.0, 0.0),
-            };
-            let (mut x, mut y) = pos;
-            ui.horizontal(|ui| {
-                ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new("X / Y position").color(t.text_dim).size(12.0)));
-                let a = ui.add(egui::DragValue::new(&mut x).speed(1.0)).changed();
-                let b = ui.add(egui::DragValue::new(&mut y).speed(1.0)).changed();
-                if a || b {
-                    cx.set("position", json!([x, y]), true);
-                }
-            });
-            cx.num(ui, "Scale", "scale", 0.5, 0.0..=1000.0);
-            cx.num(ui, "Rotation", "rotation", 0.5, -3600.0..=3600.0);
-            cx.num(ui, "Opacity", "opacity", 0.5, 0.0..=100.0);
-        });
-        if is_text {
-            egui::CollapsingHeader::new("Text").default_open(true).show(ui, |ui| {
-                let mut text = cx.s("text");
-                ui.label(egui::RichText::new("Text (type here or double-click it in the picture)").color(t.text_dim).size(11.5));
-                let field = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(ui.available_width()));
-                app.auto.add("titler.text", field.rect, &text);
-                if field.changed() {
-                    cx.actions.push(("graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": text, "merge": true})));
-                }
-                let mut family = cx.s("font");
-                let families = filmcraft_text::families();
-                let styles_of = |fam: &str| families.iter().find(|(f, _)| f == fam).map(|(_, s)| s.clone()).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new("Font").color(t.text_dim).size(12.0)));
-                    craft_ui::ComboBox::from_id_salt("titler-font").width(150.0).selected_text(family.clone()).show_ui(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            for (f, _) in &families {
-                                if ui.selectable_label(*f == family, f).clicked() {
-                                    family = f.clone();
-                                    cx.set("font", json!(f), false);
-                                }
-                            }
-                        });
-                    });
-                });
-                let cur_style = cx.s("font_style");
-                ui.horizontal(|ui| {
-                    ui.add_sized([104.0, 20.0], egui::Label::new(egui::RichText::new("Style").color(t.text_dim).size(12.0)));
-                    craft_ui::ComboBox::from_id_salt("titler-fontstyle").width(150.0).selected_text(cur_style.clone()).show_ui(ui, |ui| {
-                        for s in styles_of(&family) {
-                            if ui.selectable_label(s == cur_style, &s).clicked() {
-                                cx.set("font_style", json!(s), false);
-                            }
-                        }
-                    });
-                });
-                cx.num(ui, "Size", "size", 0.5, 1.0..=2000.0);
-                cx.num(ui, "Leading", "leading", 0.5, -500.0..=2000.0);
-                cx.num(ui, "Tracking", "tracking", 1.0, -1000.0..=10_000.0);
-                cx.choice(ui, "Alignment", "align", graphic::ALIGN_OPTS);
-                cx.choice(ui, "Capitals", "caps", graphic::CAPS_OPTS);
-            });
-        }
-        egui::CollapsingHeader::new("Fill").default_open(true).show(ui, |ui| {
-            cx.check(ui, "Fill", "fill");
-            cx.choice(ui, "Fill type", "fill_kind", graphic::FILL_KIND_OPTS);
-            if cx.n("fill_kind") == 1 {
-                cx.color(ui, "Gradient start", "gradient_start");
-                cx.color(ui, "Gradient end", "gradient_end");
-                cx.num(ui, "Angle", "gradient_angle", 0.5, -360.0..=360.0);
-            } else {
-                cx.color(ui, "Color", "fill_color");
-            }
-        });
-        egui::CollapsingHeader::new("Strokes").default_open(false).show(ui, |ui| {
-            for (k, name) in [("", "Outer stroke"), ("2", "Second stroke")] {
-                cx.check(ui, name, &format!("stroke{k}"));
-                if cx.b(&format!("stroke{k}")) {
-                    cx.choice(ui, "Type", &format!("stroke{k}_type"), graphic::STROKE_OPTS);
-                    cx.num(ui, "Size", &format!("stroke{k}_width"), 0.25, 0.0..=1000.0);
-                    cx.color(ui, "Color", &format!("stroke{k}_color"));
-                }
-            }
-        });
-        egui::CollapsingHeader::new("Shadow").default_open(false).show(ui, |ui| {
-            cx.check(ui, "Shadow", "shadow");
-            if cx.b("shadow") {
-                cx.color(ui, "Color", "shadow_color");
-                cx.num(ui, "Opacity", "shadow_opacity", 0.5, 0.0..=100.0);
-                cx.num(ui, "Angle", "shadow_angle", 0.5, -360.0..=360.0);
-                cx.num(ui, "Distance", "shadow_distance", 0.25, 0.0..=1000.0);
-                cx.num(ui, "Spread", "shadow_size", 0.25, 0.0..=1000.0);
-                cx.num(ui, "Blur", "shadow_blur", 0.5, 0.0..=200.0);
-            }
-        });
-        egui::CollapsingHeader::new("Background").default_open(false).show(ui, |ui| {
-            cx.check(ui, "Background", "background");
-            if cx.b("background") {
-                cx.color(ui, "Color", "background_color");
-                cx.num(ui, "Opacity", "background_opacity", 0.5, 0.0..=100.0);
-                cx.num(ui, "Padding", "background_size", 0.25, 0.0..=1000.0);
-                cx.num(ui, "Corner radius", "background_radius", 0.25, 0.0..=1000.0);
-            }
-        });
-    });
-}
-
 /// The picture the designer edits on: the sequence at the playhead with the open title as authored (its clip on, at full
 /// strength, with untouched Motion and Opacity and without the effects added to it). Moving or fading the title on the Timeline
 /// changes where it sits in the film, never how it is laid out in here. `None` until the first frame is drawn.
@@ -819,4 +575,45 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
     };
     app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     crate::panels::monitor::cpu_texture(app, ctx, "titler-picture", key, &[], crate::state::DisplayMode::Composite).0
+}
+
+/// Keys on the picture, as in Premiere's Legacy Titler: Delete (or Backspace) removes the picked object, Ctrl+D duplicates it,
+/// Ctrl+] and Ctrl+[ (with Shift: to the front or back) move it in the stack. Not while a field or the picture's text is
+/// being typed into. `ctx` is the designer's own window (or the main one when the designer is a window inside it).
+pub(crate) fn designer_keys(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if !app.rek.titler.open || app.ui.gfx_edit.is_some() || ctx.memory(|m| m.focused().is_some()) {
+        return;
+    }
+    let Some((clip, it)) = selected_graphic(app) else { return };
+    let n = layer_indices(&it.effects).len();
+    let Some(layer) = app.session.state.graphic_layers.first().copied().filter(|l| *l < n) else { return };
+    let cmd = egui::Modifiers::COMMAND;
+    let cmd_shift = egui::Modifiers { command: true, shift: true, ..Default::default() };
+    let (delete, duplicate, front, forward, backward, back) = ctx.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace),
+            i.consume_key(cmd, egui::Key::D),
+            i.consume_key(cmd_shift, egui::Key::CloseBracket),
+            i.consume_key(cmd, egui::Key::CloseBracket),
+            i.consume_key(cmd, egui::Key::OpenBracket),
+            i.consume_key(cmd_shift, egui::Key::OpenBracket),
+        )
+    });
+    let mut run: Vec<(&str, Value)> = Vec::new();
+    if delete {
+        run.push(("graphics.deleteLayer", json!({"clip": clip.0, "layer": layer})));
+    }
+    if duplicate {
+        run.push(("graphics.duplicateLayer", json!({"clip": clip.0, "layer": layer})));
+    }
+    for (go, to) in [(front, "front"), (forward, "forward"), (backward, "backward"), (back, "back")] {
+        if go {
+            run.push(("graphics.arrangeLayer", json!({"clip": clip.0, "layer": layer, "to": to})));
+        }
+    }
+    for (cmd, p) in run {
+        if let Err(e) = app.session.execute(cmd, p) {
+            app.ui.status = e.to_string();
+        }
+    }
 }

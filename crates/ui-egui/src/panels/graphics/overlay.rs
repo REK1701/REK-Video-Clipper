@@ -486,6 +486,10 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     } else if tool != Tool::Pen && !app.ui.pen_points.is_empty() {
         app.ui.pen_points.clear();
     }
+    // the Title Designer's right-click menu (Premiere's Legacy Titler has one on the picture, too)
+    if app.gfx_authored {
+        designer_menu(app, &resp, &views);
+    }
     // ---- run accepted actions before drawing the caret
     for (cmd, p) in actions {
         let (cmd, then_edit) = match cmd.strip_suffix("#edit") {
@@ -593,4 +597,99 @@ pub(crate) fn select_all_edited_text(app: &mut FilmcraftApp) -> bool {
         app.invalidate_ime_composition();
     }
     true
+}
+
+/// The Title Designer's right-click menu on the picture, after Premiere's Legacy Titler: Duplicate, Delete, Select, Arrange and
+/// Position for the object under the pointer (a right-click picks it first). Delete and Ctrl+D do the same from the keyboard.
+fn designer_menu(app: &mut FilmcraftApp, resp: &egui::Response, views: &[LayerView]) {
+    if resp.secondary_clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+        && let Some(v) = views.iter().find(|v| v.hit(p))
+        && let Err(e) = app.session.execute("graphics.selectLayer", json!({"clip": v.clip.0, "layers": [v.layer]}))
+    {
+        app.ui.status = e.to_string();
+    }
+    let Some((clip, it)) = selected_graphic(app) else { return };
+    let count = filmcraft_project::graphic::layer_indices(&it.effects).len();
+    let Some(layer) = app.session.state.graphic_layers.first().copied().filter(|l| *l < count) else { return };
+    let mut actions: Vec<(&'static str, Value)> = Vec::new();
+    let base = |extra: Value| {
+        let mut p = serde_json::Map::new();
+        p.insert("clip".into(), json!(clip.0));
+        p.insert("layer".into(), json!(layer));
+        if let Value::Object(m) = extra {
+            p.extend(m);
+        }
+        Value::Object(p)
+    };
+    let mut seen: Vec<(String, egui::Rect, String)> = Vec::new();
+    let mut subs: Vec<(String, egui::Rect, String)> = Vec::new();
+    resp.context_menu(|ui| {
+        let mut item = |ui: &mut egui::Ui, id: &str, text: &str, shortcut: &str, enabled: bool| {
+            let mut b = egui::Button::new(text);
+            if !shortcut.is_empty() {
+                b = b.shortcut_text(shortcut);
+            }
+            let r = ui.add_enabled(enabled, b);
+            seen.push((format!("titler.menu.{id}"), r.rect, text.to_string()));
+            let go = r.clicked();
+            if go {
+                ui.close();
+            }
+            go
+        };
+        if item(ui, "duplicate", "Duplicate", "Ctrl+D", true) {
+            actions.push(("graphics.duplicateLayer", base(json!({}))));
+        }
+        if item(ui, "delete", "Delete", "Del", true) {
+            actions.push(("graphics.deleteLayer", base(json!({}))));
+        }
+        ui.separator();
+        let sub = ui.menu_button("Select", |ui| {
+            for (id, text, to, enabled) in [
+                ("select.first", "First Object Above", count.saturating_sub(1), layer + 1 < count),
+                ("select.nextAbove", "Next Object Above", layer + 1, layer + 1 < count),
+                ("select.nextBelow", "Next Object Below", layer.saturating_sub(1), layer > 0),
+                ("select.last", "Last Object Below", 0, layer > 0),
+            ] {
+                if item(ui, id, text, "", enabled) {
+                    actions.push(("graphics.selectLayer", json!({"clip": clip.0, "layers": [to]})));
+                }
+            }
+        });
+        subs.push(("titler.menu.select".to_string(), sub.response.rect, "Select".to_string()));
+        let sub2 = ui.menu_button("Arrange", |ui| {
+            for (id, text, shortcut, to, enabled) in [
+                ("arrange.front", "Bring to Front", "Ctrl+Shift+]", "front", layer + 1 < count),
+                ("arrange.forward", "Bring Forward", "Ctrl+]", "forward", layer + 1 < count),
+                ("arrange.backward", "Send Backward", "Ctrl+[", "backward", layer > 0),
+                ("arrange.back", "Send to Back", "Ctrl+Shift+[", "back", layer > 0),
+            ] {
+                if item(ui, id, text, shortcut, enabled) {
+                    actions.push(("graphics.arrangeLayer", base(json!({"to": to}))));
+                }
+            }
+        });
+        subs.push(("titler.menu.arrange".to_string(), sub2.response.rect, "Arrange".to_string()));
+        let sub3 = ui.menu_button("Position", |ui| {
+            for (id, text, how) in [
+                ("position.hcenter", "Horizontal Center", "hcenter"),
+                ("position.vcenter", "Vertical Center", "vcenter"),
+                ("position.lowerThird", "Lower Third", "lowerThird"),
+            ] {
+                if item(ui, id, text, "", true) {
+                    actions.push(("graphics.align", json!({"clip": clip.0, "layers": [layer], "align": how, "to": "frame"})));
+                }
+            }
+        });
+        subs.push(("titler.menu.position".to_string(), sub3.response.rect, "Position".to_string()));
+    });
+    for (id, rect, text) in seen.into_iter().chain(subs) {
+        app.auto.add(&id, rect, &text);
+    }
+    for (cmd, p) in actions {
+        if let Err(e) = app.session.execute(cmd, p) {
+            app.ui.status = e.to_string();
+        }
+    }
 }
