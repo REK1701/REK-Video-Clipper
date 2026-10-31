@@ -6,7 +6,8 @@ monitor a title is one layer like any other: it moves, scales, fades and takes e
 objects are laid out inside it. The designer shows the title as laid out, not as moved on the Timeline.
 
 ## Layout (after Premiere's Legacy Titler)
-- **Top:** Title type (Still, Roll, Crawl left, Crawl right) and New from template.
+- **Top:** Title type (Still, Roll, Crawl left, Crawl right) and New from template, and below them the title's name with Save to project
+  (Rename once it is in the Project panel).
 - **Left:** the tools (Select, Text, Vertical, Rectangle, Ellipse, Pen), Safe margins, + Text, + Box, then Premiere's three groups:
   **Align** (left, top, horizontal centers, vertical centers, right, bottom), **Center** (horizontally, vertically in the picture)
   and **Distribute** (left, top, horizontal centers, vertical centers, right, bottom edges, and equal horizontal and vertical gaps).
@@ -16,7 +17,7 @@ objects are laid out inside it. The designer shows the title as laid out, not as
   Properties (Text, Font Family, Font Style, Font Size, Leading, Kerning, Tracking, Baseline Shift, Slant, Capitals, Underline,
   Alignment; for a shape: Shape, Corner Radius, Sides), Fill, Strokes (Inner and Outer, Add and Delete), Shadow, Background.
   Premiere's Aspect, Distort, Sheen, Texture, Small Caps Size and Repeat have no counterpart yet. Shadow Size is the blur.
-- **Bottom:** Title styles and the name the title is saved under.
+- **Bottom:** Title styles.
 
 ## Objects on the picture
 Click picks an object, Shift-click adds, a double-click edits its text. Deleting, duplicating and stacking are done on the picture:

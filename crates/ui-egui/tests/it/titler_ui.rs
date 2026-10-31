@@ -320,3 +320,19 @@ fn delete_and_ctrl_d_work_on_the_picked_object() {
     d.frames(3);
     assert_eq!(count(&mut d), 2, "Delete removes the picked object");
 }
+
+/// The title's name and Save to project sit in the top section of the designer, above the picture.
+#[test]
+fn the_name_and_save_button_are_in_the_top_section() {
+    let mut d = Driver::demo();
+    let clip = two_objects(&mut d);
+    let _ = clip;
+    let y = |d: &mut Driver, id: &str| {
+        let el = d.call("ui.elements", json!({"prefix": id}));
+        el.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).unwrap_or_else(|| panic!("no {id}"))["rect"][1].as_f64().unwrap()
+    };
+    let (name, save, picture, styles) =
+        (y(&mut d, "titler.name"), y(&mut d, "titler.save"), y(&mut d, "titler.picture"), y(&mut d, "titler.style.Plain white"));
+    assert!(name < picture && save < picture, "name {name} and save {save} are above the picture {picture}");
+    assert!(styles > picture, "the title styles are still along the bottom");
+}

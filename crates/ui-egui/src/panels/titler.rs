@@ -250,9 +250,11 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // below sit on top of this and still get their own clicks and drags
     ui.allocate_rect(full, Sense::click_and_drag());
     let top = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
-    let tools = Rect::from_min_max(pos2(full.min.x, top.max.y + 6.0), pos2(full.min.x + 64.0, full.max.y - 108.0));
-    let props = Rect::from_min_max(pos2(full.max.x - 320.0, top.max.y + 6.0), pos2(full.max.x, full.max.y - 108.0));
-    let canvas = Rect::from_min_max(pos2(tools.max.x + 8.0, top.max.y + 6.0), pos2(props.min.x - 8.0, full.max.y - 108.0));
+    // a second row of the top section: the title's name and Save to project
+    let head_bottom = top.max.y + 34.0;
+    let tools = Rect::from_min_max(pos2(full.min.x, head_bottom + 6.0), pos2(full.min.x + 64.0, full.max.y - 108.0));
+    let props = Rect::from_min_max(pos2(full.max.x - 320.0, head_bottom + 6.0), pos2(full.max.x, full.max.y - 108.0));
+    let canvas = Rect::from_min_max(pos2(tools.max.x + 8.0, head_bottom + 6.0), pos2(props.min.x - 8.0, full.max.y - 108.0));
     let styles = Rect::from_min_max(pos2(full.min.x, canvas.max.y + 8.0), full.max);
     let sel = selected_graphic(app);
     let mut actions: Vec<(String, Value)> = Vec::new();
@@ -480,7 +482,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
 
     // ---- save to the project panel
-    let save_area = Rect::from_min_size(pos2(full.max.x - 420.0, styles.min.y + 24.0), vec2(420.0, 68.0));
+    let save_area = Rect::from_min_size(pos2(full.min.x, top.max.y + 4.0), vec2(full.width(), 30.0));
     if let Some((clip, it)) = &sel {
         if app.rek.titler.name_for != Some(clip.0) {
             app.rek.titler.name_for = Some(clip.0);
@@ -488,13 +490,13 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
         let saved = app.session.project.source_graphics.contains_key(&it.item);
         ui.painter().text(
-            pos2(save_area.min.x, save_area.min.y + 4.0),
+            pos2(save_area.min.x + 2.0, save_area.center().y),
             Align2::LEFT_CENTER,
             if saved { "Saved in the project panel" } else { "Title name" },
             Tokens::semibold(12.0),
             t.text_dim,
         );
-        let name_r = Rect::from_min_size(pos2(save_area.min.x, save_area.min.y + 16.0), vec2(250.0, 24.0));
+        let name_r = Rect::from_min_size(pos2(save_area.min.x + 176.0, save_area.min.y + 3.0), vec2(260.0, 24.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(name_r));
         let resp = c.add_sized(name_r.size(), egui::TextEdit::singleline(&mut app.rek.titler.name));
         app.auto.add("titler.name", name_r, "Title name");
