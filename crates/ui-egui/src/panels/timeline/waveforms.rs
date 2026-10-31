@@ -159,34 +159,17 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
         }
         pend.push(pkey);
     }
-    let (peaks, keys, pending) = (app.tl.peaks.clone(), app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
+    let (peaks, peaks_ch, keys, pending) = (app.tl.peaks.clone(), app.tl.peaks_ch.clone(), app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
     let project = app.session.project.clone();
     let provider = app.session.media.provider(project.clone(), app.session.services.clone());
     let run = move || {
         // a panic in the mix must not take the app down with it, nor leave the item pending for good
-        let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let seq = project.sequence(item)?;
-            let sr = seq.settings.sample_rate.max(1);
-            let total = seq.duration().to_units_floor(sr as i64).max(0) as usize;
-            // one peak per 256 samples at 48 kHz, whatever the sequence's own rate
-            let bucket = ((256u64 * sr as u64) / 48_000).max(1) as usize;
-            let chunk = (bucket * 750).max(1);
-            let mut out = Vec::with_capacity(total / bucket + 1);
-            let mut s = 0usize;
-            while s < total {
-                let n = chunk.min(total - s);
-                let buf = filmcraft_render::audio::mix_sequence(&project, seq, s as i64, n, &provider);
-                let ch = buf.channels.first()?;
-                for c in ch.chunks(bucket) {
-                    let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
-                    out.push((lo, hi));
-                }
-                s += n;
-            }
-            Some(out)
-        }));
-        if let Ok(Some(out)) = mixed {
-            peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));
+        let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sequence_peaks(&project, item, &provider)));
+        if let Ok(Some(per_channel)) = mixed {
+            // the lanes first, then the combined peaks the key vouches for
+            let combined = combine_channels(&per_channel);
+            peaks_ch.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(per_channel));
+            peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(combined));
             keys.lock().unwrap_or_else(|e| e.into_inner()).insert(item, key);
         }
         pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
@@ -196,6 +179,42 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
     #[cfg(target_arch = "wasm32")]
     run();
     have
+}
+
+/// The mix of sequence `item` as min/max peaks, one list per channel of the mix (a stereo sequence has a left and a right,
+/// as a stereo file does), one peak per 256 samples at 48 kHz whatever the sequence's own rate.
+pub(super) fn sequence_peaks(
+    project: &filmcraft_project::Project,
+    item: ItemId,
+    provider: &dyn filmcraft_render::SourceProvider,
+) -> Option<Vec<Vec<(f32, f32)>>> {
+    let seq = project.sequence(item)?;
+    let sr = seq.settings.sample_rate.max(1);
+    let total = seq.duration().to_units_floor(sr as i64).max(0) as usize;
+    let bucket = ((256u64 * sr as u64) / 48_000).max(1) as usize;
+    let chunk = (bucket * 750).max(1);
+    let mut lanes: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut s = 0usize;
+    while s < total {
+        let n = chunk.min(total - s);
+        let buf = filmcraft_render::audio::mix_sequence(project, seq, s as i64, n, provider);
+        if lanes.is_empty() {
+            lanes = (0..buf.channels.len().clamp(1, 32)).map(|_| Vec::with_capacity(total / bucket + 1)).collect();
+        }
+        for (ci, lane) in lanes.iter_mut().enumerate() {
+            let ch = buf.channels.get(ci).map(Vec::as_slice).unwrap_or(&[]);
+            for c in ch.chunks(bucket) {
+                let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+                lane.push((lo, hi));
+            }
+        }
+        s += n;
+    }
+    // a sequence with nothing to mix still has one (silent) lane, so the clip has something to draw
+    if lanes.is_empty() {
+        lanes.push(Vec::new());
+    }
+    Some(lanes)
 }
 
 /// Min/max peaks (one per 256 samples at 48 kHz) of every channel of audio stream `stream` of
@@ -241,11 +260,13 @@ pub(super) fn track_channels(seq: &Sequence, track: TrackId) -> filmcraft_projec
 }
 
 /// Per-channel waveform peaks of audio stream `stream` of `item` (see [`request_peaks`]); a nested
-/// sequence has the one lane of its mix.
+/// sequence has the lanes of its mix.
 pub(crate) fn request_channel_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize) -> Option<Arc<Vec<Vec<(f32, f32)>>>> {
     let combined = request_peaks(app, item, stream)?;
     if app.session.project.sequence(item).is_some() {
-        return Some(Arc::new(vec![(*combined).clone()]));
+        // a nest has the lanes of its mix: left and right for a stereo sequence
+        let found = app.tl.peaks_ch.lock().unwrap_or_else(|e| e.into_inner()).get(&(item, 0)).cloned();
+        return found.or_else(|| Some(Arc::new(vec![(*combined).clone()])));
     }
     let found = app.tl.peaks_ch.lock().unwrap_or_else(|e| e.into_inner()).get(&(item, stream)).cloned();
     found.or_else(|| Some(Arc::new(vec![(*combined).clone()])))

@@ -1432,6 +1432,8 @@ mod split_edit_ripple_trim_tests;
 #[cfg(test)]
 mod stored_paths_tests;
 #[cfg(test)]
+mod sync_nest_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod timeline_move_tests;

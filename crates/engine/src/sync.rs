@@ -119,7 +119,11 @@ pub fn timeline_clip(p: &Project, ti: &TrackItem) -> SyncClip {
         range,
         in_point: range.start,
         out_point: range.end(),
-        timecode: media.map(|(_, m, _)| start_timecode(m)).unwrap_or(Tick::ZERO),
+        // a nested sequence counts from its own start timecode
+        timecode: match media {
+            Some((_, m, _)) => start_timecode(m),
+            None => p.sequence(ti.item).map_or(Tick::ZERO, |q| q.settings.frame_rate.tick_of(q.start_timecode)),
+        },
         markers,
     }
 }
@@ -137,8 +141,55 @@ fn chunk_frames(stream: Option<&filmcraft_media::AudioStreamInfo>) -> usize {
     wanted.min(fits).max(ANALYSIS_RATE as usize / 100)
 }
 
-/// Mono audio of a clip's media range at [`ANALYSIS_RATE`] (None: no audio).
+/// Mono audio of a nested sequence's mix over the range a clip of it uses, at [`ANALYSIS_RATE`] (None: nothing in the sequence
+/// makes sound). The sequence is mixed as it plays (its tracks, mute and solo, clip gains and effects), in short chunks at its
+/// own sample rate, and each chunk is brought to the analysis rate.
+fn sequence_audio(s: &Session, seq: &filmcraft_project::Sequence, c: &SyncClip) -> Option<Vec<f32>> {
+    if !seq.audio_tracks.iter().any(|t| t.items.iter().any(|i| i.enabled)) {
+        return None;
+    }
+    let own = seq.settings.sample_rate.clamp(1_000, 768_000);
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let start = c.range.start.to_units_floor(own as i64);
+    let len = c.range.duration.min(MAX_ANALYSIS).to_units_floor(own as i64).max(0) as usize;
+    let chunk = ANALYSIS_CHUNK_SECONDS as usize * own as usize;
+    let mut mono: Vec<f32> = Vec::with_capacity((len as u128 * ANALYSIS_RATE as u128 / own as u128) as usize);
+    let mut done = 0usize;
+    while done < len {
+        let n = chunk.min(len - done);
+        let buf = filmcraft_render::audio::mix_sequence(&s.project, seq, start.checked_add(done as i64)?, n, &provider);
+        let chans: Vec<&[f32]> = buf.channels.iter().map(|c| c.as_slice()).collect();
+        let part = mixdown(&chans);
+        mono.extend(resample(&part, own, ANALYSIS_RATE));
+        done += n;
+    }
+    Some(mono)
+}
+
+/// `x` (at `from` samples per second) at `to` samples per second, by linear interpolation: all the analysis needs.
+fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || x.is_empty() {
+        return x.to_vec();
+    }
+    let out_len = (x.len() as u128 * to as u128 / from as u128) as usize;
+    let step = from as f64 / to as f64;
+    (0..out_len)
+        .map(|i| {
+            let pos = i as f64 * step;
+            let i0 = pos as usize;
+            let fr = (pos - i0 as f64) as f32;
+            let a = x.get(i0).copied().unwrap_or(0.0);
+            let b = x.get(i0 + 1).copied().unwrap_or(a);
+            a + (b - a) * fr
+        })
+        .collect()
+}
+
+/// Mono audio of a clip's media range at [`ANALYSIS_RATE`] (None: no audio). A nested sequence is analysed by its mix.
 pub fn clip_audio(s: &Session, c: &SyncClip) -> Option<Vec<f32>> {
+    if let Some(seq) = s.project.sequence(c.item) {
+        return sequence_audio(s, seq, c);
+    }
     let src = s.source(c.item)?;
     if !src.info().has_audio() {
         return None;

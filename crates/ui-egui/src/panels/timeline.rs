@@ -115,7 +115,7 @@ pub struct TlState {
     snap_x: Option<f32>,
     pub peaks: Arc<Mutex<HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     /// The same peaks per channel (one list of (min, max) per source channel), for the lanes.
-    peaks_ch: Arc<Mutex<HashMap<PeakKey, Arc<Vec<Vec<(f32, f32)>>>>>>,
+    pub peaks_ch: Arc<Mutex<HashMap<PeakKey, Arc<Vec<Vec<(f32, f32)>>>>>>,
     peaks_pending: Arc<Mutex<Vec<PeakKey>>>,
     /// Nested sequences have waveforms too, of their mix. Unlike media a sequence changes: this is
     /// the content key (see [`sequence_audio_key`]) the cached peaks of each sequence were made

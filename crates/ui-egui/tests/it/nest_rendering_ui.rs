@@ -109,3 +109,43 @@ fn the_sound_clip_of_a_nest_gets_a_waveform_of_its_sequence() {
     let quiet = d.peaks_when(nested, |p| loudest(p) < 0.001);
     assert_eq!(quiet.len(), peaks.len());
 }
+
+impl Driver {
+    /// The per-channel peaks of `item`, once `ready` accepts the lanes (made in the background).
+    fn lanes_when(&mut self, item: u64, ready: impl Fn(&[Vec<(f32, f32)>]) -> bool) -> Vec<Vec<(f32, f32)>> {
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_secs() < 120 {
+            self.frames(1);
+            let got = self.app().tl.peaks_ch.lock().unwrap().get(&(ItemId(item), 0)).cloned();
+            if let Some(l) = got.filter(|l| ready(l)) {
+                return l.to_vec();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no lanes for item {item} that pass the check");
+    }
+}
+
+/// A nest shows what is in it, channel by channel, as a stereo file does: a lane for the left of its mix and one for the
+/// right. (It used to show the left alone, whatever the right held.)
+#[test]
+fn the_waveform_of_a_nest_has_a_lane_for_each_channel_of_its_mix() {
+    let mut d = Driver::new();
+    let outer = d.app().session.state.active_sequence.unwrap().0;
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[1].clone();
+    d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+    let nested = d.exec("clip.nest", json!({"name": "Inner"}))["sequence"].as_u64().unwrap();
+    let lanes = d.lanes_when(nested, |l| l.len() == 2 && l.iter().all(|x| !x.is_empty()));
+    assert_eq!(lanes[0].len(), lanes[1].len(), "the same length of picture for each");
+    assert!(loudest(&lanes[0]) > 0.01 && loudest(&lanes[1]) > 0.01, "the demo clip plays on both sides");
+    // pan its sound hard right inside the nest: the left lane goes quiet and the right keeps the sound
+    d.exec("sequence.open", json!({"item": nested}));
+    let sound = d.app().session.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    d.exec("effects.setParam", json!({"clip": sound, "effect": "panner", "param": "balance", "value": 100.0}));
+    d.exec("sequence.open", json!({"item": outer}));
+    let panned = d.lanes_when(nested, |l| l.len() == 2 && loudest(&l[0]) < 0.001);
+    assert!(loudest(&panned[1]) > 0.01, "the right lane keeps the sound: {}", loudest(&panned[1]));
+    // and what the single-lane places show (the loudest of both) is the right side too
+    let combined = d.peaks_when(nested, |p| loudest(p) > 0.01);
+    assert_eq!(combined.len(), panned[1].len());
+}
