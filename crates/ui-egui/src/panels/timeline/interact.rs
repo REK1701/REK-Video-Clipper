@@ -986,9 +986,11 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         });
     });
 
-    // ---- drops: project items and effects
+    // ---- drops: project items and effects. A drag from a panel in its own OS window comes in through the OS cursor.
+    let drag_ptr = crate::panels::dragging(&ctx).then(|| app.drag_pointer(&ctx)).flatten();
+    let released = drag_ptr.is_some_and(|d| d.released);
     if let Some(item) = crate::panels::dragged_project_item(ui)
-        && let Some(p) = ctx.pointer_hover_pos()
+        && let Some(p) = drag_ptr.map(|d| d.pos)
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
     {
@@ -1035,9 +1037,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             (None, Some((TrackKind::Audio, _))) => Some((video_for(seq.audio_tracks.len()), json!("new"))),
             (None, None) => None,
         };
-        if ctx.input(|i| i.pointer.any_released())
-            && let Some((vt, at)) = target
-        {
+        if released && let Some((vt, at)) = target {
             // dragging one of several selected project items places them all, back to back, as one edit
             let items = match source {
                 None => crate::panels::dragged_selection(app, item),
@@ -1062,7 +1062,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
     }
     // graphics templates from Essential Graphics ▸ Browse: placed on the video track under the pointer
     if let Some(template) = crate::panels::dragged_template(ui)
-        && let Some(p) = ctx.pointer_hover_pos()
+        && let Some(p) = drag_ptr.map(|d| d.pos)
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
     {
@@ -1072,7 +1072,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             let r = Rect::from_min_max(pos2(layout.x_of(t), row.rect.min.y + 1.0), pos2(layout.x_of(t) + 60.0, row.rect.max.y - 1.0));
             ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
         }
-        if ctx.input(|i| i.pointer.any_released()) {
+        if released {
             let mut q = json!({"template": template, "time": t.0});
             if let Some(row) = row {
                 q["track"] = json!(row.index);
@@ -1084,7 +1084,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         }
     }
     if let Some(effect) = crate::panels::dragged_effect(ui)
-        && let Some(p) = ctx.pointer_hover_pos()
+        && let Some(p) = drag_ptr.map(|d| d.pos)
         && layout.content.contains(p)
         && app.timeline_drop_target(ui.ctx(), p)
         && let Hit::Clip { clip, .. } = hit(seq, layout, p)
@@ -1121,7 +1121,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                 let r = Rect::from_min_max(pos2(layout.x_of(it.start), row.rect.min.y), pos2(layout.x_of(it.end()), row.rect.max.y));
                 ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0, app.tokens.accent), StrokeKind::Inside);
             }
-            if ctx.input(|i| i.pointer.any_released()) {
+            if released {
                 let r = if let Some(name) = effect.strip_prefix("preset:") {
                     app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
                 } else if let Some(name) = effect.strip_prefix(crate::panels::LUMETRI_PRESET_PREFIX) {

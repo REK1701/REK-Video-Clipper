@@ -897,3 +897,26 @@ fn lift_and_extract_over_no_clips_keep_the_clipboard() {
         assert_eq!(pasted, Some(f(&s, 48)), "{cmd}: the earlier copy is pasted");
     }
 }
+
+/// A still image (here a colour matte: picture, no sound) dropped on a video track where the sound's track is busy: the Timeline
+/// asks for `"audioTrack": "new"`, which there is nothing to add for. The picture goes on the video track it was dropped on, and no
+/// audio track appears. (This used to be refused with "no new track to add", so stills could not be dragged in.)
+#[test]
+fn a_still_asked_to_have_a_new_sound_track_is_placed_without_one() {
+    let (mut s, bars) = fresh();
+    let matte = s.execute("file.newColorMatte", json!({"color": "#ff0000", "seconds": 5.0})).unwrap()["item"].as_u64().unwrap();
+    // the sound track is busy where the still goes
+    place(&mut s, bars, "V2", 0, 0, 100);
+    let before = s.active_sequence().unwrap().clone();
+    let (nv, na) = (before.video_tracks.len(), before.audio_tracks.len());
+    let v1 = before.video_tracks[0].id.0;
+    let r =
+        s.execute("timeline.place", json!({"item": matte, "track": v1, "audioTrack": "new", "time": 0})).expect("a still goes on the track it was dropped on");
+    assert_eq!(r["clips"].as_array().map(Vec::len), Some(1), "one clip, the picture");
+    let q = s.active_sequence().unwrap();
+    assert_eq!((q.video_tracks.len(), q.audio_tracks.len()), (nv, na), "no track was added");
+    assert_eq!(q.video_tracks[0].items.iter().filter(|i| i.item.0 == matte).count(), 1);
+    // one clip, one undo step
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.iter().filter(|i| i.item.0 == matte).count(), 0);
+}

@@ -883,7 +883,16 @@ pub(crate) fn place_on_new_tracks(s: &mut Session, p: &Value) -> Result<Value> {
     let new_v = is_new("track") && video && enabled("video");
     let new_a = is_new("audioTrack") && audio && enabled("audio");
     if !new_v && !new_a {
-        return Err(bad(cmd, "no new track to add: the item has no picture or sound for it"));
+        // `"new"` was asked only for a stream the item does not have (a still image has no sound): there is no track to add, and
+        // the clip goes where the other track says
+        let mut q = p.clone();
+        for key in ["track", "audioTrack"] {
+            if is_new(key) {
+                q[key] = Value::Null;
+            }
+        }
+        let place = crate::commands::find(cmd).ok_or_else(|| EngineError::UnknownCommand(cmd.into()))?.run;
+        return place(s, &q);
     }
     let place = crate::commands::find(cmd).ok_or_else(|| EngineError::UnknownCommand(cmd.into()))?.run;
     // one undo step for the tracks and the clip; when the placement fails the project, its undo

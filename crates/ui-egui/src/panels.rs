@@ -141,7 +141,7 @@ fn payload_id() -> egui::Id {
 }
 
 pub fn start_drag_source(ui: &egui::Ui, source: source_drag::SourceDrag) {
-    ui.ctx().data_mut(|d| d.insert_temp(payload_id(), Some(DragPayloadBox(DragPayload::Source(source)))));
+    set_payload(ui, DragPayload::Source(source));
 }
 pub fn dragged_source(ui: &egui::Ui) -> Option<source_drag::SourceDrag> {
     match payload(ui) {
@@ -150,10 +150,10 @@ pub fn dragged_source(ui: &egui::Ui) -> Option<source_drag::SourceDrag> {
     }
 }
 pub fn start_drag_item(ui: &egui::Ui, item: ItemId) {
-    ui.ctx().data_mut(|d| d.insert_temp(payload_id(), Some(DragPayloadBox(DragPayload::Item(item)))));
+    set_payload(ui, DragPayload::Item(item));
 }
 pub fn start_drag_bin(ui: &egui::Ui, bin: u64) {
-    ui.ctx().data_mut(|d| d.insert_temp(payload_id(), Some(DragPayloadBox(DragPayload::Bin(bin)))));
+    set_payload(ui, DragPayload::Bin(bin));
 }
 pub fn dragged_bin(ui: &egui::Ui) -> Option<u64> {
     match payload(ui) {
@@ -162,7 +162,7 @@ pub fn dragged_bin(ui: &egui::Ui) -> Option<u64> {
     }
 }
 pub fn start_drag_template(ui: &egui::Ui, id: &str, name: &str) {
-    ui.ctx().data_mut(|d| d.insert_temp(payload_id(), Some(DragPayloadBox(DragPayload::Template(id.to_string(), name.to_string())))));
+    set_payload(ui, DragPayload::Template(id.to_string(), name.to_string()));
 }
 pub fn dragged_template(ui: &egui::Ui) -> Option<String> {
     match payload(ui) {
@@ -171,7 +171,7 @@ pub fn dragged_template(ui: &egui::Ui) -> Option<String> {
     }
 }
 pub fn start_drag_effect(ui: &egui::Ui, id: &str) {
-    ui.ctx().data_mut(|d| d.insert_temp(payload_id(), Some(DragPayloadBox(DragPayload::Effect(id.to_string())))));
+    set_payload(ui, DragPayload::Effect(id.to_string()));
 }
 /// Prefix of a dragged effect payload that names a Lumetri preset rather than an effect id.
 pub const LUMETRI_PRESET_PREFIX: &str = "lumetri:";
@@ -182,6 +182,52 @@ pub fn start_drag_lumetri_preset(ui: &egui::Ui, name: &str) {
 }
 #[derive(Clone, Debug)]
 struct DragPayloadBox(DragPayload);
+
+/// Which window (viewport) the drag in progress began in.
+fn drag_source_id() -> egui::Id {
+    egui::Id::unique("filmcraft-drag-source")
+}
+
+/// Start the drag of `payload`, remembering the window it started in: a panel popped out into an OS window keeps the mouse
+/// until the button comes up, so the other windows see no pointer and must ask the window the drag is in (see [`drag_source`]).
+fn set_payload(ui: &egui::Ui, payload: DragPayload) {
+    let ctx = ui.ctx();
+    // (asked before the data lock is taken: the context does not like to be asked for anything while it is held)
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        d.insert_temp(payload_id(), Some(DragPayloadBox(payload)));
+        d.insert_temp(drag_source_id(), viewport);
+    });
+}
+
+/// The window the drag in progress began in (None when no drag of ours is under way).
+pub(crate) fn drag_source(ctx: &egui::Context) -> Option<egui::ViewportId> {
+    dragging(ctx).then(|| ctx.data(|d| d.get_temp::<egui::ViewportId>(drag_source_id()))).flatten()
+}
+
+/// Whether the mouse button of the drag in progress is still down, read from the window the drag began in.
+fn drag_button_down(ctx: &egui::Context) -> bool {
+    match drag_source(ctx) {
+        Some(source) if source != ctx.viewport_id() => ctx.input_for(source, |i| i.pointer.any_down()),
+        _ => ctx.input(|i| i.pointer.any_down()),
+    }
+}
+
+/// Whether the mouse button of the drag in progress came up (this frame, or since the window the drag began in last drew).
+fn drag_button_released(ctx: &egui::Context) -> bool {
+    match drag_source(ctx) {
+        Some(source) if source != ctx.viewport_id() => !ctx.input_for(source, |i| i.pointer.any_down()),
+        _ => ctx.input(|i| i.pointer.any_released()),
+    }
+}
+
+/// Where a drag of ours is, for a window that is not the one it began in, and whether it was dropped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DragPointer {
+    /// In the coordinates of the window asking.
+    pub pos: egui::Pos2,
+    pub released: bool,
+}
 
 /// Whether one of FilmCraft's own drags (an item, bin, source range, effect or template) is under way.
 pub(crate) fn dragging(ctx: &egui::Context) -> bool {
@@ -220,7 +266,10 @@ pub fn dragged_effect(ui: &egui::Ui) -> Option<String> {
     }
 }
 pub fn clear_drag(ui: &egui::Ui) {
-    ui.ctx().data_mut(|d| d.insert_temp::<Option<DragPayloadBox>>(payload_id(), None));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp::<Option<DragPayloadBox>>(payload_id(), None);
+        d.remove::<egui::ViewportId>(drag_source_id());
+    });
 }
 
 /// Temp-store key marking a cancelled drag until the button is released, so it cannot restart immediately.
@@ -242,7 +291,7 @@ pub fn drag_cancelled(ui: &egui::Ui) -> bool {
 
 /// Draw the drag ghost near the pointer and clear the payload after release. Escape cancels it.
 pub fn drag_ghost(app: &FilmcraftApp, ui: &egui::Ui) {
-    if !ui.ctx().input(|i| i.pointer.any_down()) {
+    if !ui.ctx().input(|i| i.pointer.any_down()) && !drag_button_down(ui.ctx()) {
         ui.ctx().data_mut(|d| d.remove::<bool>(cancelled_id()));
     }
     let Some(pl) = payload(ui) else { return };
@@ -251,7 +300,7 @@ pub fn drag_ghost(app: &FilmcraftApp, ui: &egui::Ui) {
         cancel_drag(ui);
         return;
     }
-    if let Some(p) = ctx.pointer_hover_pos() {
+    if let Some(p) = app.drag_pointer(ctx).map(|d| d.pos) {
         let label = match &pl {
             DragPayload::Item(i) => match dragged_selection(app, *i).len() {
                 1 => app.session.project.item(*i).map(|x| x.name.clone()).unwrap_or_default(),
@@ -279,7 +328,7 @@ pub fn drag_ghost(app: &FilmcraftApp, ui: &egui::Ui) {
         painter.rect_filled(r, 4.0, Color32::from_black_alpha(200));
         painter.text(r.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.5), Color32::WHITE);
     }
-    if ctx.input(|i| i.pointer.any_released()) {
+    if drag_button_released(ctx) {
         // cleared next frame so drop targets see the release this frame
         let f = ctx.cumulative_frame_nr();
         let k = egui::Id::unique("drag-release-frame");
@@ -293,7 +342,7 @@ pub fn drag_ghost(app: &FilmcraftApp, ui: &egui::Ui) {
             }
             Some(_) => {}
         }
-    } else if !ctx.input(|i| i.pointer.any_down()) {
+    } else if !drag_button_down(ctx) {
         clear_drag(ui);
     }
 }

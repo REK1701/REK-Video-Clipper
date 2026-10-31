@@ -66,6 +66,39 @@ impl FilmcraftApp {
         os_pointer.or(last).or_else(fallback)
     }
 
+    /// Where a drag of ours (a project item, an effect, a template…) is, in the coordinates of the window asking, and whether the
+    /// button came up. In the window the drag began in this is its own pointer. A panel popped out into an OS window keeps the mouse
+    /// until the button comes up, so any other window sees no pointer at all: it asks the OS where the cursor is, as it does for
+    /// files dragged in from Explorer ([`Self::drop_pointer`]), and the window the drag began in for the button. None while the cursor is
+    /// over the window the drag began in (it is not over anything here).
+    pub(crate) fn drag_pointer(&self, ctx: &egui::Context) -> Option<crate::panels::DragPointer> {
+        let here = ctx.viewport_id();
+        let own = || {
+            let released = ctx.input(|i| i.pointer.any_released());
+            ctx.pointer_hover_pos().map(|pos| crate::panels::DragPointer { pos, released })
+        };
+        let Some(source) = crate::panels::drag_source(ctx).filter(|s| *s != here) else { return own() };
+        // a host that cannot say where the cursor is leaves each window to its own pointer, as before
+        let Some(px) = self.hooks.cursor_screen_position.as_ref().and_then(|f| f()) else { return own() };
+        // over the window the drag began in: not over this one
+        let over_source = ctx.input_for(source, |i| {
+            i.viewport()
+                .inner_rect
+                .is_some_and(|r| egui::Rect::from_min_size(egui::Pos2::ZERO, r.size()).contains(screen_px_to_ui(px, i.pixels_per_point, r.min)))
+        });
+        if over_source {
+            return None;
+        }
+        let pos = ctx.input(|i| i.viewport().inner_rect.map(|r| screen_px_to_ui(px, i.pixels_per_point, r.min)))?;
+        let released = !ctx.input_for(source, |i| i.pointer.any_down());
+        // the window the drag began in only draws when something moves in it: keep both going while the button is held
+        if !released {
+            ctx.request_repaint();
+            ctx.request_repaint_of(source);
+        }
+        Some(crate::panels::DragPointer { pos, released })
+    }
+
     /// Whether keyboard focus is on any dock divider or floating-window resize grip, as drawn last pass.
     pub(super) fn divider_focused(&self, ctx: &egui::Context) -> bool {
         use craft_ui::docking::{DockArea, Hit};
