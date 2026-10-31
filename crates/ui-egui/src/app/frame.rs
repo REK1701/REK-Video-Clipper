@@ -212,7 +212,36 @@ impl FilmcraftApp {
     }
 }
 
+/// How long a toast stays on screen, in seconds.
+const TOAST_SECS: f64 = 2.5;
+
 impl FilmcraftApp {
+    /// The notice engine events leave at the bottom of the window ("Project saved: …"): a small pill above the status bar that goes after
+    /// a couple of seconds. Automation id: `app.toast`.
+    pub(super) fn toast_overlay(&mut self, ctx: &egui::Context) {
+        let Some((msg, since)) = self.toast.clone() else { return };
+        let age = self.now() - since;
+        if !(0.0..TOAST_SECS).contains(&age) {
+            self.toast = None;
+            return;
+        }
+        let t = self.tokens;
+        let area = egui::Area::new(egui::Id::unique("app-toast"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -(STATUS_BAR_H + 16.0)))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(t.panel_bg)
+                    .stroke(egui::Stroke::new(1.0, t.separator))
+                    .corner_radius(14.0)
+                    .inner_margin(egui::Margin::symmetric(18, 9))
+                    .show(ui, |ui| ui.label(egui::RichText::new(msg.as_str()).color(t.text).size(13.5)));
+            });
+        self.auto.add("app.toast", area.response.rect, &msg);
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
     /// The "FilmCraft hit an error" window after a caught UI panic. Automation ids:
     /// `error.dismiss`, `error.save`.
     pub(super) fn error_window(&mut self, ctx: &egui::Context) {

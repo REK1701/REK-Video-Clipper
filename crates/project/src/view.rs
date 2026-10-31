@@ -51,6 +51,25 @@ pub struct ProjectView {
     /// written before it existed have none, and every playhead starts at zero as it did then.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub playheads: BTreeMap<ItemId, Tick>,
+    /// What the Source monitor held. Files written before it existed have none, and open with the monitor empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SavedSource>,
+    /// The panel that had focus (by its name in the frontend), so the project reopens with it selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_panel: Option<String>,
+}
+
+/// The Source monitor as it was saved: the clip in it, where its playhead was, the Timeline clip it
+/// was opened from (if it was), and the recent clips its list holds, most recent first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedSource {
+    pub item: ItemId,
+    #[serde(default)]
+    pub playhead: Tick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_clip: Option<(ItemId, ClipId)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<ItemId>,
 }
 
 impl ProjectView {

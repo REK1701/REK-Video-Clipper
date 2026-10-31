@@ -327,6 +327,10 @@ pub struct EditorState {
     /// clip's whole media with the clip's In / Out as its marks, and changing them edits that clip.
     #[serde(default)]
     pub source_clip: Option<SourceClip>,
+    /// The panel the frontend has focused, by its name there: kept in the project file so it reopens with that panel
+    /// selected. The frontend writes it as focus moves.
+    #[serde(default)]
+    pub focused_panel: Option<String>,
     /// Selected timeline items.
     pub selection: Vec<ClipId>,
     /// Selected project panel items.
@@ -439,6 +443,8 @@ pub enum Event {
     OpenSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
+    /// A project was opened that had this panel focused (by the frontend's name for it): bring it forward.
+    FocusPanel(String),
 }
 
 pub struct Session {
@@ -871,6 +877,13 @@ impl Session {
             active_sequence: self.state.active_sequence.filter(is_seq),
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
             playheads: self.state.playheads.iter().filter(|(id, _)| is_seq(id)).map(|(id, t)| (*id, *t)).collect(),
+            source: self.state.source_item.filter(|id| self.project.item(*id).is_some()).map(|item| filmcraft_project::SavedSource {
+                item,
+                playhead: self.state.source_playhead,
+                timeline_clip: self.state.source_clip.map(|c| (c.sequence, c.clip)),
+                history: self.state.source_history.iter().copied().filter(|id| self.project.item(*id).is_some()).collect(),
+            }),
+            focused_panel: self.state.focused_panel.clone(),
         }
     }
 
@@ -898,6 +911,25 @@ impl Session {
                 self.state.playheads.insert(id, seq.settings.frame_rate.snap(t));
             }
         }
+        if let Some(src) = view.source
+            && self.project.item(src.item).is_some()
+        {
+            self.state.source_item = Some(src.item);
+            self.state.source_history =
+                src.history.into_iter().filter(|id| self.project.item(*id).is_some()).take(source_monitor::SOURCE_HISTORY_MAX).collect();
+            // the Timeline clip it was opened from, only while that clip is still in that sequence and uses this media
+            self.state.source_clip = src
+                .timeline_clip
+                .map(|(sequence, clip)| SourceClip { sequence, clip })
+                .filter(|sc| self.project.sequence(sc.sequence).and_then(|q| q.find_item(sc.clip)).is_some_and(|(_, it)| it.item == src.item));
+            // the playhead lands on a frame inside the span the monitor shows
+            self.state.source_playhead = Tick::ZERO;
+            if let Some(v) = clip_ops::source_view(self, src.item) {
+                let t = src.playhead.clamp(v.start, (v.end - v.rate.frame_duration()).max(v.start));
+                self.state.source_playhead = v.rate.snap(t).max(v.start);
+            }
+        }
+        self.state.focused_panel = view.focused_panel.filter(|p| p.len() <= 64);
     }
 
     /// Every edit passes through here: one that would put a sequence inside itself (directly or

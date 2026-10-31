@@ -153,6 +153,68 @@ fn each_sequence_reopens_with_its_playhead_where_it_was_left() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What the Source monitor holds and which panel was focused go into the project file too: a project reopens with its clip in
+/// the Source monitor, at the frame it was left on, and with that panel brought forward. Saving says so.
+#[test]
+fn a_project_reopens_with_its_source_clip_and_focused_panel() {
+    let (mut s, _) = three_tabs();
+    let mut media: Vec<ItemId> = s.project.items.values().filter(|i| i.as_media().is_some()).map(|i| i.id).collect();
+    media.sort();
+    let [a, b] = [media[0], media[1]];
+    for i in [b, a] {
+        s.execute("source.open", json!({"item": i.0})).unwrap();
+    }
+    let rate = clip_ops::source_view(&s, a).unwrap().rate;
+    s.execute("source.setPlayhead", json!({"time": rate.tick_of(30).0})).unwrap();
+    let at = s.state.source_playhead;
+    assert!(at > Tick::ZERO);
+    s.state.focused_panel = Some("Source".into());
+    let dir = temp_dir("source");
+    let path = dir.join("source.fcproj").to_string_lossy().to_string();
+    s.drain_events();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    assert!(s.drain_events().iter().any(|e| matches!(e, Event::Toast { message, error: false } if message.starts_with("Project saved"))), "saving says so");
+
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!((t.state.source_item, t.state.source_playhead), (Some(a), at));
+    assert_eq!(t.state.source_history, [a, b]);
+    assert_eq!(t.state.focused_panel.as_deref(), Some("Source"));
+    let events = t.drain_events();
+    assert!(events.contains(&Event::OpenSource(a)) && events.contains(&Event::FocusPanel("Source".into())));
+    assert!(!t.is_dirty(), "a restored Source monitor is not an edit");
+
+    // with the preference off, the monitor opens empty as before
+    let mut u = Session::default();
+    u.prefs.timeline.restore_open_sequences = false;
+    u.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!((u.state.source_item, u.state.focused_panel.clone()), (None, None));
+
+    // a clip that is no longer in the project, an absurd playhead and a made-up Timeline clip are not trusted
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    doc["view"]["source"] = json!({"item": 999_999, "playhead": 5});
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut w = Session::default();
+    w.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!(w.state.source_item, None);
+    doc["view"]["source"] = json!({"item": a.0, "playhead": i64::MAX, "timeline_clip": [1, 424242], "history": [a.0, 999_999]});
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut x = Session::default();
+    x.execute("file.open", json!({"path": path})).unwrap();
+    let view = clip_ops::source_view(&x, a).unwrap();
+    assert!(x.state.source_playhead >= view.start && x.state.source_playhead < view.end);
+    assert_eq!((x.state.source_clip, x.state.source_history.clone()), (None, vec![a]));
+
+    // a file written before the Source monitor was kept opens with it empty
+    doc["view"].as_object_mut().unwrap().remove("source");
+    doc["view"].as_object_mut().unwrap().remove("focused_panel");
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut y = Session::default();
+    y.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!((y.state.source_item, y.state.focused_panel.clone()), (None, None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The view in a project file is not trusted: ids of things that are not sequences, repeats and
 /// numbers out of range are dropped or brought into range, and a view that cannot be read at all
 /// does not stop the project from opening.

@@ -278,6 +278,10 @@ impl FilmcraftApp {
         self.frames.set_context(ctx);
         self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
         self.session.poll_persistence();
+        // the focused panel goes into the project file with the rest of what is open
+        if self.session.state.focused_panel.as_deref() != Some(self.ui.focused.id().as_str()) {
+            self.session.state.focused_panel = Some(self.ui.focused.id());
+        }
         panels::trim_monitor::advance_at(self, now);
         if self.session.trim_play.active() {
             ctx.request_repaint();
@@ -309,6 +313,13 @@ impl FilmcraftApp {
                     let _ = self.apply_dock(craft_ui::docking::Action::Activate { panel: PanelKind::Source });
                 }
                 filmcraft_engine::Event::RevealInProject(item) => self.reveal_in_project(item),
+                // a project that was saved with a panel focused (the Source monitor, say) opens with it forward, if it is on show
+                filmcraft_engine::Event::FocusPanel(name) => {
+                    if let Some(panel) = PanelKind::ALL.into_iter().find(|p| p.id() == name).filter(|p| self.ui.dock.contains(p)) {
+                        let _ = self.apply_dock(craft_ui::docking::Action::Activate { panel });
+                        self.ui.focused = panel;
+                    }
+                }
                 filmcraft_engine::Event::Toast { message, .. } => self.toast = Some((message, now)),
                 filmcraft_engine::Event::ProjectChanged { .. } => {}
             }
@@ -405,6 +416,7 @@ impl FilmcraftApp {
             self.cancel_value_drag(&ctx);
         }
         self.error_window(ui.ctx());
+        self.toast_overlay(ui.ctx());
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graphics_notice::show(self, ui.ctx()))).is_err() {
             // a broken notice must not take the session down: drop it
             self.graphics_notice = None;

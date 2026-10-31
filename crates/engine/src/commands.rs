@@ -4912,6 +4912,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.note_recent_project();
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
+        s.toast(format!("Project saved: {}", s.project.name));
     }
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
@@ -4961,6 +4962,14 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     // the frontend shows the project's active sequence (with its own view, when one was restored)
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
+    }
+    // a clip that was in the Source monitor is shown there again, and the panel that was focused when the project was saved comes
+    // forward last, over the Timeline and Source the events before it show
+    if let Some(item) = s.state.source_item {
+        s.events.push(crate::Event::OpenSource(item));
+    }
+    if let Some(panel) = s.state.focused_panel.clone() {
+        s.events.push(crate::Event::FocusPanel(panel));
     }
     s.note_recent_project();
     s.loaded_schema = from;
