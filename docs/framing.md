@@ -12,8 +12,11 @@ picture on a video track: the bars are worked out from the output size, so they 
     "Other" (`2.35`, `2.35:1`, `16:9`). Picking one replaces the bars. Wider than the frame is bars above and below,
     narrower is bars at the sides. The ratio and colour picked while the bars are off are saved with the project.
   - **Colour drop-down:** eight quick colours, and a picker with opacity for any other.
-  - **TC:** the timeline timecode (it counts from the sequence's start timecode): show it, six positions (top or
-    bottom, left, centre or right), centre it in the bar when there is one, size, colour, dark box.
+  - **TC:** picks the timeline timecode (it counts from the sequence's start timecode), turning it on if it was off, as a click
+    picks a clip. Its controls are in Effect Controls (or Properties), laid out as a clip's: **Motion** (Position, Scale,
+    Rotation), **Opacity**, **Text** (font, size, fill colour, box, outline and its colour) and **Placement** (top or bottom, left,
+    centre or right; centre it in the bar when there is one). Show or hide it with the checkbox at the top. Picking a clip, a
+    caption or a transition lets go of it.
 - **Captions:** the Captions tab has Up/down (distance from the edge) and Bars: Free, In (centred in the bar on the
   anchored side) or Above (just above the bar).
 - **Export:** the Framing section has "Include framing bars and timecode" (on by default).
@@ -35,8 +38,10 @@ Every sequence has a Scene row on the Timeline, under the Framing row (badge `SC
   clip is selected): its name, In and Out timecodes, Duration, and a Delete button. Drag a label's body to move it and its ends
   to trim it, as with captions.
 - **Delete:** right-click a label ▸ Delete Scene Label, or the Delete button in the editor.
-- **Look, per label:** the Look section of the editor sets the selected label's own font, size, colour, box, outline, Position
-  (top / middle / bottom), Align (left / centre / right), Up/down and Bars (Free / In / Above). Only what is changed differs from the
+- **Look, per label:** the editor has the same sections as the timecode, for the selected label alone: **Motion** (Position, Scale,
+  Rotation), **Opacity**, **Text** (font, size, fill, box, outline) and **Placement** (Position top / middle / bottom, Align left /
+  centre / right, Up/down and Bars Free / In / Above). Position is where the middle of the label is on the frame, in pixels; Scale,
+  Rotation and Opacity work about that middle. A small arrow at the right of Motion and Opacity puts them back. Only what is changed differs from the
   scene track's style, which the Captions tab's style strip also sets for a scene track picked in its track list. The default puts
   each name in the middle of the top bar (at the top of the picture when there is no bar) with an outline and no box.
 - **Drawn:** over the picture, after the bars and the timecode and before the captions. They follow the track's eye and the
@@ -48,12 +53,14 @@ Every sequence has a Scene row on the Timeline, under the Framing row (badge `SC
 Commands: `scenes.add {text?, time?, seconds?, durationSeconds=5}` (Sequence ▸ Captions ▸ Add Scene Label at Playhead); then the
 `captions.*` set with `caption` naming the label (`captions.setText`, `captions.setTimes`, `captions.move`, `captions.trim`,
 `captions.setCaptionStyle {caption?, font?, size?, color?, background?, backgroundColor?, align?, anchor?, framing?, margin?, outline?,
-outlineColor?, reset?}`, where `null` for a setting goes back to the track's),
+outlineColor?, offset? [across, down as fractions of the frame], scale? %, rotation? degrees, opacity? %, reset?}`, where `null` for a setting goes back to the track's),
 `captions.delete`). The track's `role` is `sceneLabels` in `captions.list`.
 
 ## Commands
 `framing.setBar {enabled?, ratio | preset?, color?}`, `framing.setVisible {visible?}` (no parameter toggles),
-`framing.setTimecode {enabled?, position?, insideBars?, size?, color?, background?}`, `framing.inspect`.
+`framing.setTimecode {enabled?, position?, insideBars?, size?, color?, background?, font?, outline?, outlineColor?, offset? [across, down as
+fractions of the frame, from where `position` puts it], scale? %, rotation? degrees, opacity? %, resetMotion?}` (picking a `position` also clears
+the offset), `framing.inspect`.
 `captions.setStyle {framing: free | insideBars | aboveBars, margin}`. `file.exportMedia {burnFraming}`.
 
 ## Where it lives

@@ -278,6 +278,13 @@ impl FilmcraftApp {
         self.frames.set_context(ctx);
         self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
         self.session.poll_persistence();
+        // picking a clip, a caption or a transition lets go of the timecode picked on the Framing track
+        if self.ui.timecode_selected {
+            let st = &self.session.state;
+            if !st.selection.is_empty() || !st.caption_selection.is_empty() || !st.transition_selection.is_empty() {
+                self.ui.timecode_selected = false;
+            }
+        }
         // the focused panel goes into the project file with the rest of what is open
         if self.session.state.focused_panel.as_deref() != Some(self.ui.focused.id().as_str()) {
             self.session.state.focused_panel = Some(self.ui.focused.id());

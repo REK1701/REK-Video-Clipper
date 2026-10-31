@@ -469,7 +469,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Style (One Caption)",
             &[],
             None,
-            r##"{"caption":id?,"captions":[id]?,"font":str|null?,"size":f32|null?,"color":"#rrggbb[aa]"|null?,"background":bool|null?,"backgroundColor":str|null?,"align":"left|center|right"|null?,"anchor":"top|middle|bottom"|null?,"framing":"free|insideBars|aboveBars"|null?,"margin":0..0.45|null?,"outline":f32|null?,"outlineColor":str|null?,"reset":bool?}"##,
+            r##"{"caption":id?,"captions":[id]?,"font":str|null?,"size":f32|null?,"color":"#rrggbb[aa]"|null?,"background":bool|null?,"backgroundColor":str|null?,"align":"left|center|right"|null?,"anchor":"top|middle|bottom"|null?,"framing":"free|insideBars|aboveBars"|null?,"margin":0..0.45|null?,"outline":f32|null?,"outlineColor":str|null?,"offset":[across,down]|null?,"scale":percent|null?,"rotation":degrees|null?,"opacity":percent|null?,"reset":bool?}"##,
             has_captions,
             |s, p| {
                 let ids = caption_ids(s, p);
@@ -742,6 +742,10 @@ struct StylePatch {
     margin: Option<Option<f32>>,
     outline: Option<Option<f32>>,
     outline_color: Option<Option<[u8; 4]>>,
+    offset: Option<Option<[f32; 2]>>,
+    scale: Option<Option<f32>>,
+    rotation: Option<Option<f32>>,
+    opacity: Option<Option<f32>>,
 }
 
 /// `key` of `p`: absent is `None`, `null` is `Some(None)`, a value `parse` accepts is `Some(Some(v))`, anything else an error.
@@ -784,6 +788,14 @@ fn overrides_from(p: &Value) -> Result<StylePatch> {
         margin: patch_field(p, "margin", "a number", float(0.0, 0.45))?,
         outline: patch_field(p, "outline", "a number", float(0.0, 40.0))?,
         outline_color: patch_field(p, "outlineColor", "a colour", parse_color)?,
+        offset: patch_field(p, "offset", "[across, down] as fractions of the frame", |v| {
+            let n = |i: usize| v.get(i).and_then(Value::as_f64).filter(|x| x.is_finite());
+            let m = filmcraft_project::OverlayMotion::MAX_OFFSET as f64;
+            Some([n(0)?.clamp(-m, m) as f32, n(1)?.clamp(-m, m) as f32])
+        })?,
+        scale: patch_field(p, "scale", "a percentage", float(1.0, filmcraft_project::OverlayMotion::MAX_SCALE as f64))?,
+        rotation: patch_field(p, "rotation", "degrees", float(-36000.0, 36000.0))?,
+        opacity: patch_field(p, "opacity", "a percentage", float(0.0, 100.0))?,
     })
 }
 
@@ -808,5 +820,9 @@ impl StylePatch {
         set(&mut o.margin, &self.margin);
         set(&mut o.outline, &self.outline);
         set(&mut o.outline_color, &self.outline_color);
+        set(&mut o.offset, &self.offset);
+        set(&mut o.scale, &self.scale);
+        set(&mut o.rotation, &self.rotation);
+        set(&mut o.opacity, &self.opacity);
     }
 }

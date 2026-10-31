@@ -498,7 +498,6 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let track_idx = seq.caption_tracks.iter().position(|tr| tr.id == track_id).unwrap_or(0);
     let track_name = seq.caption_tracks.get(track_idx).map(|tr| tr.name.as_str()).unwrap_or_default();
     let scene = seq.caption_tracks.get(track_idx).is_some_and(|tr| tr.is_scene_labels());
-    let track_style = seq.caption_tracks.get(track_idx).map(|tr| tr.style.clone()).unwrap_or_default();
     let (rate, df) = (seq.settings.frame_rate, seq.settings.drop_frame);
     let tc = |x: filmcraft_time::Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
     let mut actions: Vec<(String, Value)> = Vec::new();
@@ -550,7 +549,7 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
             ui.label(egui::RichText::new(tc(c.duration)).font(Tokens::mono(11.5)).color(t.text));
         });
         if scene {
-            crate::panels::scene_look::controls(app, bui, c, &track_style, &mut actions);
+            crate::panels::overlay_controls::sections(app, bui, crate::panels::overlay_controls::Target::Scene(c.id), &mut actions);
         }
         if scene {
             bui.add_space(8.0);

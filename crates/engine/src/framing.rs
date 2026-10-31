@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use filmcraft_project::{Framing, TimecodePosition, framing as fr};
 
 use crate::captions::parse_color;
-use crate::commands::{CommandSpec, bad, bool_p, f64_p, has_seq, str_p};
+use crate::commands::{CommandSpec, bad, bool_p, has_seq, str_p};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -109,34 +109,89 @@ fn position(cmd: &str, name: &str) -> Result<TimecodePosition> {
     })
 }
 
+/// A finite number `key` of `p` brought into `lo..=hi`; an error when it is there but is not a number.
+fn number_param(cmd: &str, p: &Value, key: &str, lo: f32, hi: f32) -> Result<Option<f32>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).map(|x| Some((x as f32).clamp(lo, hi))).ok_or_else(|| bad(cmd, format!("`{key}` is not a number"))),
+    }
+}
+
 fn set_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "framing.setTimecode";
     let pos = str_p(p, "position").map(|n| position(cmd, n)).transpose()?;
     let color = color_param(cmd, p, "color")?;
+    let outline_color = color_param(cmd, p, "outlineColor")?;
     let (enabled, inside, background) = (bool_p(p, "enabled"), bool_p(p, "insideBars"), bool_p(p, "background"));
-    let size = f64_p(p, "size").map(|v| v as f32);
-    if size.is_some_and(|v| !v.is_finite()) {
-        return Err(bad(cmd, "`size` is not a number"));
-    }
-    s.edit_sequence("Framing Timecode", move |q, _, _| {
+    let font = str_p(p, "font").map(str::to_string);
+    let size = number_param(cmd, p, "size", 6.0, 300.0)?;
+    let outline = number_param(cmd, p, "outline", 0.0, 40.0)?;
+    let offset = match p.get("offset") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let n = |i: usize| v.get(i).and_then(Value::as_f64).filter(|x| x.is_finite());
+            match (n(0), n(1)) {
+                (Some(x), Some(y)) => {
+                    let m = fr::OverlayMotion::MAX_OFFSET as f64;
+                    Some([x.clamp(-m, m) as f32, y.clamp(-m, m) as f32])
+                }
+                _ => return Err(bad(cmd, "`offset` is [across, down] as fractions of the frame")),
+            }
+        }
+    };
+    let scale = number_param(cmd, p, "scale", 1.0, fr::OverlayMotion::MAX_SCALE)?;
+    let rotation = number_param(cmd, p, "rotation", -36000.0, 36000.0)?;
+    let opacity = number_param(cmd, p, "opacity", 0.0, 100.0)?;
+    let reset_motion = bool_p(p, "resetMotion").unwrap_or(false);
+    // a drag of a number is one undo step; switching, picking a font or a place is its own
+    let numbers_only =
+        enabled.is_none() && pos.is_none() && inside.is_none() && background.is_none() && font.is_none() && color.is_none() && outline_color.is_none();
+    let merge = numbers_only.then_some("framing.timecode");
+    s.edit_sequence_as("Framing Timecode", merge, move |q, _, _| {
         let t = &mut q.framing.timecode;
         if let Some(v) = enabled {
             t.enabled = v;
         }
         if let Some(v) = pos {
             t.position = v;
+            // a corner picked from the list puts it there, not there plus an earlier move
+            t.motion.offset = [0.0, 0.0];
         }
         if let Some(v) = inside {
             t.inside_bars = v;
         }
         if let Some(v) = size {
-            t.size = v.clamp(6.0, 300.0);
+            t.size = v;
         }
         if let Some(c) = color {
             t.color = c;
         }
         if let Some(v) = background {
             t.background = v;
+        }
+        if let Some(f) = font {
+            t.font = if f.trim().is_empty() { fr::TIMECODE_FONT.into() } else { f.trim().to_string() };
+        }
+        if let Some(v) = outline {
+            t.outline = v;
+        }
+        if let Some(c) = outline_color {
+            t.outline_color = c;
+        }
+        if reset_motion {
+            t.motion = Default::default();
+        }
+        if let Some(v) = offset {
+            t.motion.offset = v;
+        }
+        if let Some(v) = scale {
+            t.motion.scale = v;
+        }
+        if let Some(v) = rotation {
+            t.motion.rotation = v;
+        }
+        if let Some(v) = opacity {
+            t.motion.opacity = v;
         }
         Ok(())
     })?;
@@ -163,7 +218,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "framing.setTimecode",
             "Framing Timecode",
             &[],
-            r##"{"enabled":bool?,"position":"topLeft|topCenter|topRight|bottomLeft|bottomCenter|bottomRight"?,"insideBars":bool?,"size":px at 1080 lines?,"color":"#rrggbb[aa]"?,"background":bool?}"##,
+            r##"{"enabled":bool?,"position":"topLeft|topCenter|topRight|bottomLeft|bottomCenter|bottomRight"?,"insideBars":bool?,"size":px at 1080 lines?,"color":"#rrggbb[aa]"?,"background":bool?,"font":name?,"outline":px?,"outlineColor":"#rrggbb[aa]"?,"offset":[across,down] as fractions of the frame?,"scale":percent?,"rotation":degrees?,"opacity":percent?,"resetMotion":bool?}"##,
             set_timecode,
             true,
         ),

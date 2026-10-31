@@ -137,6 +137,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             crate::panels::transition_controls::effect_controls(app, ui, rect, id);
             return;
         }
+        // the timeline timecode picked on the Framing track
+        if app.ui.timecode_selected {
+            crate::panels::overlay_controls::timecode_panel(app, ui, rect);
+            return;
+        }
         // a scene label picked in the Timeline is edited here, where a clip's controls would be
         if crate::panels::text::scene_label_selected(app) {
             crate::panels::text::caption_properties(app, ui, rect);

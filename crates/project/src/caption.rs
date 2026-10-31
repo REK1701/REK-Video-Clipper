@@ -121,6 +121,8 @@ pub struct CaptionStyle {
     /// Text outline width in pixels at 1080 lines (0 = none).
     pub outline: f32,
     pub outline_color: [u8; 4],
+    /// Position, scale, rotation and opacity over the place the anchor and margin put it (neutral for captions).
+    pub motion: crate::OverlayMotion,
 }
 
 impl Default for CaptionStyle {
@@ -138,6 +140,7 @@ impl Default for CaptionStyle {
             line_spacing: 1.25,
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
+            motion: crate::OverlayMotion::default(),
         }
     }
 }
@@ -169,6 +172,15 @@ pub struct CaptionStyleOverride {
     pub outline: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline_color: Option<[u8; 4]>,
+    /// Move from where it is placed (a fraction of the frame), percent of its size, degrees, percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
 }
 
 impl CaptionStyleOverride {
@@ -191,6 +203,11 @@ impl CaptionStyleOverride {
         s.margin = self.margin.unwrap_or(s.margin);
         s.outline = self.outline.unwrap_or(s.outline);
         s.outline_color = self.outline_color.unwrap_or(s.outline_color);
+        s.motion.offset = self.offset.unwrap_or(s.motion.offset);
+        s.motion.scale = self.scale.unwrap_or(s.motion.scale);
+        s.motion.rotation = self.rotation.unwrap_or(s.motion.rotation);
+        s.motion.opacity = self.opacity.unwrap_or(s.motion.opacity);
+        s.motion = s.motion.checked();
         s
     }
 }

@@ -55,6 +55,66 @@ impl Overlay {
     }
 }
 
+/// `o` moved, scaled, turned and faded by `m` on a `w`×`h` frame: Motion and Opacity for a burned-in picture. The offset
+/// moves it from where it was placed; scale and rotation are about its middle. A neutral `m` returns `o` as it was. A
+/// picture that would grow past [`MAX_OVERLAY_PIXELS`] is left unscaled rather than allocated.
+pub fn apply_motion(mut o: Overlay, m: &filmcraft_project::OverlayMotion, w: usize, h: usize) -> Overlay {
+    let m = m.checked();
+    if m.is_neutral() {
+        return o;
+    }
+    let (dx, dy) = ((m.offset[0] * w as f32).round() as i32, (m.offset[1] * h as f32).round() as i32);
+    let fade = m.opacity / 100.0;
+    if (m.scale - 100.0).abs() < 1e-3 && m.rotation.rem_euclid(360.0).abs() < 1e-3 {
+        o.x = o.x.saturating_add(dx);
+        o.y = o.y.saturating_add(dy);
+        if fade < 1.0 {
+            o.px.iter_mut().for_each(|v| *v *= fade);
+        }
+        return o;
+    }
+    let s = m.scale / 100.0;
+    let (sin, cos) = m.rotation.to_radians().sin_cos();
+    let (ow, oh) = (o.w as f32, o.h as f32);
+    // the box that holds the turned, scaled picture
+    // (a hair under, so a quarter turn's float noise does not add a pixel)
+    let bw = ((ow * cos.abs() + oh * sin.abs()) * s - 1e-3).ceil().max(1.0);
+    let bh = ((ow * sin.abs() + oh * cos.abs()) * s - 1e-3).ceil().max(1.0);
+    if (bw as usize).saturating_mul(bh as usize) > MAX_OVERLAY_PIXELS || o.w == 0 || o.h == 0 {
+        o.x = o.x.saturating_add(dx);
+        o.y = o.y.saturating_add(dy);
+        return o;
+    }
+    let (nw, nh) = (bw as usize, bh as usize);
+    // the middle stays where it was (plus the offset)
+    let (cx, cy) = (o.x as f32 + ow / 2.0 + dx as f32, o.y as f32 + oh / 2.0 + dy as f32);
+    let mut px = vec![0.0f32; nw * nh * 4];
+    let (hw, hh) = (nw as f32 / 2.0, nh as f32 / 2.0);
+    for y in 0..nh {
+        for x in 0..nw {
+            // this pixel's centre, in the picture's own pixels (undo the scale, then the turn)
+            let (rx, ry) = ((x as f32 + 0.5 - hw) / s, (y as f32 + 0.5 - hh) / s);
+            let (sx, sy) = (rx * cos + ry * sin + ow / 2.0 - 0.5, -rx * sin + ry * cos + oh / 2.0 - 0.5);
+            if sx < -1.0 || sy < -1.0 || sx > ow || sy > oh {
+                continue;
+            }
+            let (x0, y0) = (sx.floor(), sy.floor());
+            let (fx, fy) = (sx - x0, sy - y0);
+            let at = |ix: f32, iy: f32, c: usize| -> f32 {
+                if ix < 0.0 || iy < 0.0 || ix >= ow || iy >= oh { 0.0 } else { o.px.get((iy as usize * o.w + ix as usize) * 4 + c).copied().unwrap_or(0.0) }
+            };
+            for c in 0..4 {
+                let v = at(x0, y0, c) * (1.0 - fx) * (1.0 - fy)
+                    + at(x0 + 1.0, y0, c) * fx * (1.0 - fy)
+                    + at(x0, y0 + 1.0, c) * (1.0 - fx) * fy
+                    + at(x0 + 1.0, y0 + 1.0, c) * fx * fy;
+                px[(y * nw + x) * 4 + c] = v * fade;
+            }
+        }
+    }
+    Overlay { x: (cx - hw).round() as i32, y: (cy - hh).round() as i32, w: nw, h: nh, px }
+}
+
 /// The caption face: the track's font family (Inter when empty or not installed) in SemiBold at `px`.
 fn caption_style(font: &str, px: f32) -> TextStyle {
     let family = if font.trim().is_empty() { filmcraft_text::fonts::DEFAULT_FAMILY } else { font.trim() };
@@ -246,11 +306,18 @@ fn dilate(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
 
 /// The overlay for a caption track at timeline time `t` (None when nothing shows).
 pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Option<Overlay> {
+    let (o, style) = placed_overlay(track, t, w, h)?;
+    Some(apply_motion(o, &style.motion, w, h))
+}
+
+/// The caption where its anchor and margin put it, with the style it was drawn in (before Motion and Opacity).
+fn placed_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Option<(Overlay, CaptionStyle)> {
     if !track.enabled {
         return None;
     }
     let c = track.caption_at(t)?;
-    render_caption(c, &c.style.apply(&track.style), w, h)
+    let style = c.style.apply(&track.style);
+    render_caption(c, &style, w, h).map(|o| (o, style))
 }
 
 /// [`track_overlay`] placed against the sequence's Framing bars when the track's style asks for it
@@ -258,15 +325,14 @@ pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Optio
 /// that is `Free`, a hidden Framing track and a frame the bars do not reach all leave the captions where the anchor
 /// and margin put them.
 pub fn track_overlay_framed(track: &CaptionTrack, t: Tick, w: usize, h: usize, framing: &Framing) -> Option<Overlay> {
-    let mut o = track_overlay(track, t, w, h)?;
     // the caption's own look over the track's decides where it sits against the bars
-    let style = track.caption_at(t).map_or_else(|| track.style.clone(), |c| c.style.apply(&track.style));
+    let (mut o, style) = placed_overlay(track, t, w, h)?;
     if style.framing == CaptionFraming::Free || w == 0 || h == 0 {
-        return Some(o);
+        return Some(apply_motion(o, &style.motion, w, h));
     }
     let bar = (framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32;
     if bar <= 0 {
-        return Some(o);
+        return Some(apply_motion(o, &style.motion, w, h));
     }
     let (frame_h, oh) = (h as i32, o.h as i32);
     // a small gap between the captions and the bar's edge
@@ -279,7 +345,7 @@ pub fn track_overlay_framed(track: &CaptionTrack, t: Tick, w: usize, h: usize, f
         _ => o.y,
     };
     o.y = y.clamp(0, (frame_h - oh).max(0));
-    Some(o)
+    Some(apply_motion(o, &style.motion, w, h))
 }
 
 /// Overlays of every visible caption track of a sequence at `t`, bottom track first: the scene labels, or the captions.
@@ -304,6 +370,55 @@ mod tests {
             settings: String::new(),
             style: Default::default(),
         }
+    }
+
+    /// A 40x20 opaque white bar at (100, 50) on a 400x300 frame.
+    fn bar() -> Overlay {
+        Overlay { x: 100, y: 50, w: 40, h: 20, px: vec![1.0; 40 * 20 * 4] }
+    }
+
+    #[test]
+    fn motion_moves_scales_turns_and_fades_a_picture_about_its_middle() {
+        use filmcraft_project::OverlayMotion as M;
+        let mid = |o: &Overlay| (o.x as f32 + o.w as f32 / 2.0, o.y as f32 + o.h as f32 / 2.0);
+        // nothing set: the picture as it was
+        assert_eq!(apply_motion(bar(), &M::default(), 400, 300), bar());
+        // moved by a share of the frame
+        let moved = apply_motion(bar(), &M { offset: [0.25, -0.1], ..M::default() }, 400, 300);
+        assert_eq!((moved.x, moved.y, moved.w, moved.h), (200, 20, 40, 20));
+        // twice the size, the same middle
+        let big = apply_motion(bar(), &M { scale: 200.0, ..M::default() }, 400, 300);
+        assert_eq!((big.w, big.h), (80, 40));
+        assert_eq!(mid(&big), mid(&bar()));
+        // a quarter turn swaps width and height about the middle, and what was there stays solid
+        let turned = apply_motion(bar(), &M { rotation: 90.0, ..M::default() }, 400, 300);
+        assert_eq!((turned.w, turned.h), (20, 40));
+        assert_eq!(mid(&turned), mid(&bar()));
+        let solid = turned.px.chunks(4).filter(|p| p[3] > 0.99).count();
+        assert!(solid >= 20 * 40 - 40, "{solid} of {} solid", 20 * 40);
+        // faded: every channel of the premultiplied picture
+        let faded = apply_motion(bar(), &M { opacity: 25.0, ..M::default() }, 400, 300);
+        assert!(faded.px.iter().all(|v| (*v - 0.25).abs() < 1e-6));
+    }
+
+    #[test]
+    fn hostile_motion_cannot_make_a_huge_or_empty_picture() {
+        use filmcraft_project::OverlayMotion as M;
+        for m in [
+            M { scale: f32::INFINITY, ..M::default() },
+            M { scale: f32::NAN, rotation: f32::NAN, ..M::default() },
+            M { scale: 1.0e30, rotation: 33.0, ..M::default() },
+            M { offset: [f32::NAN, f32::INFINITY], ..M::default() },
+            M { opacity: -4.0, ..M::default() },
+        ] {
+            let o = apply_motion(bar(), &m, 400, 300);
+            assert!(o.w * o.h <= MAX_OVERLAY_PIXELS && o.px.len() == o.w * o.h * 4, "{m:?}: {}x{}", o.w, o.h);
+            assert!(o.px.iter().all(|v| v.is_finite()), "{m:?}");
+        }
+        // an empty picture stays empty
+        let none = Overlay { x: 0, y: 0, w: 0, h: 0, px: Vec::new() };
+        let o = apply_motion(none, &M { rotation: 30.0, scale: 150.0, ..M::default() }, 100, 100);
+        assert_eq!(o.px.len(), o.w * o.h * 4);
     }
 
     #[test]

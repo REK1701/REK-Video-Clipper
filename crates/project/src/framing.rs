@@ -102,6 +102,49 @@ impl TimecodePosition {
     }
 }
 
+/// What Motion and Opacity do to a clip, for a picture burned onto the frame (the timecode, a scene label): it is moved
+/// off the place it is set at, scaled and turned about its middle, and faded. All neutral at the default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OverlayMotion {
+    /// Move from where it is placed, as a fraction of the frame: `[across / width, down / height]`.
+    pub offset: [f32; 2],
+    /// Percent of its size.
+    pub scale: f32,
+    /// Degrees, clockwise.
+    pub rotation: f32,
+    /// Percent.
+    pub opacity: f32,
+}
+
+impl Default for OverlayMotion {
+    fn default() -> Self {
+        Self { offset: [0.0, 0.0], scale: 100.0, rotation: 0.0, opacity: 100.0 }
+    }
+}
+
+impl OverlayMotion {
+    pub const MAX_SCALE: f32 = 1000.0;
+    pub const MAX_OFFSET: f32 = 2.0;
+
+    /// The same with every number brought into a range that is safe to draw (project files are not trusted).
+    pub fn checked(self) -> Self {
+        let n = Self::default();
+        let f = |v: f32, d: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        Self {
+            offset: [f(self.offset[0], 0.0, -Self::MAX_OFFSET, Self::MAX_OFFSET), f(self.offset[1], 0.0, -Self::MAX_OFFSET, Self::MAX_OFFSET)],
+            scale: f(self.scale, n.scale, 1.0, Self::MAX_SCALE),
+            rotation: f(self.rotation, 0.0, -36000.0, 36000.0),
+            opacity: f(self.opacity, n.opacity, 0.0, 100.0),
+        }
+    }
+
+    /// Nothing is moved, scaled, turned or faded.
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The timecode of the whole timeline, burned onto the picture.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -116,11 +159,32 @@ pub struct FramingTimecode {
     pub color: [u8; 4],
     /// A dark box behind the text.
     pub background: bool,
+    /// Font family.
+    pub font: String,
+    /// Outline width in pixels at 1080 lines (0 = none).
+    pub outline: f32,
+    pub outline_color: [u8; 4],
+    /// Position, scale, rotation and opacity, over the place `position` puts it.
+    pub motion: OverlayMotion,
 }
+
+/// The font the timecode is drawn in unless another is picked.
+pub const TIMECODE_FONT: &str = "JetBrains Mono";
 
 impl Default for FramingTimecode {
     fn default() -> Self {
-        Self { enabled: false, position: TimecodePosition::default(), inside_bars: true, size: 28.0, color: [255, 255, 255, 255], background: false }
+        Self {
+            enabled: false,
+            position: TimecodePosition::default(),
+            inside_bars: true,
+            size: 28.0,
+            color: [255, 255, 255, 255],
+            background: false,
+            font: TIMECODE_FONT.into(),
+            outline: 0.0,
+            outline_color: [0, 0, 0, 255],
+            motion: OverlayMotion::default(),
+        }
     }
 }
 

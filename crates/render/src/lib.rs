@@ -416,6 +416,14 @@ pub fn scene_label_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<
     filmcraft_captions::burn::sequence_overlays(seq, t, w, h, true)
 }
 
+/// Where the middle of the scene label `caption` is on a `w`×`h` frame, as `[x, y]` pixels (moving, scaling and turning it keep
+/// its middle); `None` when it does not show (its track is off, or the text is empty).
+pub fn scene_label_centre(seq: &Sequence, caption: filmcraft_project::ClipId, w: usize, h: usize) -> Option<[f32; 2]> {
+    let (track, c) = seq.find_caption(caption)?;
+    let o = filmcraft_captions::burn::track_overlay_framed(seq.caption_track(track)?, c.start, w, h, &seq.framing)?;
+    Some([o.x as f32 + o.w as f32 / 2.0, o.y as f32 + o.h as f32 / 2.0])
+}
+
 fn with_opacity(mut img: Image, op: f32) -> Image {
     img.scale_alpha(op);
     img

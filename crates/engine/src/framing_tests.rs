@@ -312,3 +312,142 @@ fn a_scene_label_can_have_its_own_font_colour_and_place() {
     let reopened = filmcraft_project::Project::from_json(&s.project.to_json()).unwrap();
     assert_eq!(&reopened, &*s.project);
 }
+
+/// The timecode on the demo sequence's frame, as drawn.
+fn timecode_picture(s: &Session) -> filmcraft_captions::burn::Overlay {
+    let q = s.active_sequence().unwrap();
+    filmcraft_render::framing::timecode_overlay(q, filmcraft_time::Tick::ZERO, q.settings.width as usize, q.settings.height as usize).unwrap()
+}
+
+fn peak_alpha(o: &filmcraft_captions::burn::Overlay) -> f32 {
+    o.px.chunks(4).map(|p| p[3]).fold(0.0f32, f32::max)
+}
+
+/// The timecode has what a clip has: Position, Scale, Rotation and Opacity (Motion and Opacity), and a font to pick.
+#[test]
+fn the_timecode_is_moved_scaled_turned_and_faded_like_a_clip() {
+    let mut s = demo();
+    s.execute("framing.setTimecode", json!({"enabled": true})).unwrap();
+    let plain = timecode_picture(&s);
+    let (frame_w, frame_h) = {
+        let q = s.active_sequence().unwrap();
+        (q.settings.width as f32, q.settings.height as f32)
+    };
+
+    // position: moved by a share of the frame, from where the corner put it
+    s.execute("framing.setTimecode", json!({"offset": [0.1, -0.2]})).unwrap();
+    let moved = timecode_picture(&s);
+    assert_eq!((moved.x - plain.x, moved.y - plain.y), ((0.1 * frame_w).round() as i32, (-0.2 * frame_h).round() as i32));
+    assert_eq!((moved.w, moved.h), (plain.w, plain.h), "moving does not resample it");
+    // picking a corner puts it there, not there plus the move
+    s.execute("framing.setTimecode", json!({"position": "bottomCenter"})).unwrap();
+    assert_eq!(timecode_picture(&s).x, plain.x);
+    assert_eq!(info(&mut s)["timecode"]["motion"]["offset"], json!([0.0, 0.0]));
+
+    // scale grows it about its middle
+    s.execute("framing.setTimecode", json!({"scale": 200})).unwrap();
+    let big = timecode_picture(&s);
+    assert!((big.w as f32 / plain.w as f32 - 2.0).abs() < 0.05 && (big.h as f32 / plain.h as f32 - 2.0).abs() < 0.05);
+    let (mid_a, mid_b) = (plain.x as f32 + plain.w as f32 / 2.0, big.x as f32 + big.w as f32 / 2.0);
+    assert!((mid_a - mid_b).abs() <= 1.0, "scaled about its middle: {mid_a} {mid_b}");
+
+    // rotation turns it: a quarter turn swaps its width and height
+    s.execute("framing.setTimecode", json!({"scale": 100, "rotation": 90})).unwrap();
+    let turned = timecode_picture(&s);
+    assert!(
+        (turned.w as i32 - plain.h as i32).abs() <= 2 && (turned.h as i32 - plain.w as i32).abs() <= 2,
+        "{}x{} from {}x{}",
+        turned.w,
+        turned.h,
+        plain.w,
+        plain.h
+    );
+    assert!(peak_alpha(&turned) > 0.9, "the text is still there");
+
+    // opacity fades it
+    s.execute("framing.setTimecode", json!({"rotation": 0, "opacity": 50})).unwrap();
+    let faded = timecode_picture(&s);
+    assert!((peak_alpha(&faded) - peak_alpha(&plain) * 0.5).abs() < 0.02, "{} of {}", peak_alpha(&faded), peak_alpha(&plain));
+
+    // the font and the outline are picked as for captions
+    s.execute("framing.setTimecode", json!({"opacity": 100, "font": "Inter", "outline": 3, "outlineColor": "#ff0000"})).unwrap();
+    let t = info(&mut s)["timecode"].clone();
+    assert_eq!((t["font"].clone(), t["outline"].clone(), t["outlineColor"].clone()), (json!("Inter"), json!(3.0), json!([255, 0, 0, 255])));
+    let outlined = timecode_picture(&s);
+    assert!(outlined.px.chunks(4).any(|p| p[0] > p[1] * 2.0 && p[3] > 0.5), "a red ring round the text");
+
+    // one drag is one undo step; going back to the defaults is one reset
+    let steps = s.history.undo.len();
+    for v in [110, 120, 130] {
+        s.execute("framing.setTimecode", json!({"scale": v})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), steps + 1);
+    s.execute("framing.setTimecode", json!({"resetMotion": true})).unwrap();
+    assert_eq!(info(&mut s)["timecode"]["motion"], json!({"offset": [0.0, 0.0], "scale": 100.0, "rotation": 0.0, "opacity": 100.0}));
+    // a hostile number is refused or kept inside what can be drawn
+    assert!(s.execute("framing.setTimecode", json!({"scale": "big"})).is_err());
+    s.execute("framing.setTimecode", json!({"scale": 1.0e12, "offset": [1.0e12, -1.0e12]})).unwrap();
+    let m = info(&mut s)["timecode"]["motion"].clone();
+    assert_eq!((m["scale"].clone(), m["offset"].clone()), (json!(1000.0), json!([2.0, -2.0])));
+}
+
+/// A scene label gets the same: its Motion and Opacity are its own, over the track's.
+#[test]
+fn a_scene_label_is_moved_scaled_turned_and_faded_on_its_own() {
+    let mut s = demo();
+    s.execute("playhead.set", json!({"seconds": 1.0})).unwrap();
+    s.execute("scenes.add", json!({})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 8.0})).unwrap();
+    s.execute("scenes.add", json!({})).unwrap();
+    let ids: Vec<u64> = {
+        let q = s.active_sequence().unwrap();
+        q.caption_tracks.iter().filter(|t| t.is_scene_labels()).flat_map(|t| t.captions.iter().map(|c| c.id.0)).collect()
+    };
+    assert_eq!(ids.len(), 2);
+    let first = ids[0];
+    let at = |s: &Session, secs: f64| {
+        let q = s.active_sequence().unwrap();
+        let t = q.settings.frame_rate.snap(filmcraft_time::Tick::from_seconds_f64(secs));
+        filmcraft_render::scene_label_overlays(q, t, q.settings.width as usize, q.settings.height as usize).into_iter().next().unwrap()
+    };
+    let (a0, b0) = (at(&s, 2.0), at(&s, 9.0));
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "offset": [0.0, -0.25], "scale": 150, "opacity": 40})).unwrap();
+    let a1 = at(&s, 2.0);
+    assert!(a1.y < a0.y, "moved up");
+    assert!(a1.w > a0.w, "larger");
+    assert!(peak_alpha(&a1) < peak_alpha(&a0) * 0.5, "faded");
+    // the other label is untouched
+    let b1 = at(&s, 9.0);
+    assert_eq!((b1.x, b1.y, b1.w, b1.h), (b0.x, b0.y, b0.w, b0.h));
+    // back to the track's: the same picture it began as
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "offset": null, "scale": null, "opacity": null})).unwrap();
+    assert_eq!(at(&s, 2.0), a0);
+    // a turn
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "rotation": 45})).unwrap();
+    let turned = at(&s, 2.0);
+    assert!(turned.h > a0.h * 2, "a 45 degree turn of a wide label is taller");
+    assert!(s.execute("captions.setCaptionStyle", json!({"caption": first, "scale": "x"})).is_err());
+}
+
+/// What is saved: the motion of the timecode round-trips through the project file; a file without it opens neutral.
+#[test]
+fn the_motion_of_the_timecode_is_saved_with_the_project() {
+    let mut s = demo();
+    s.execute("framing.setTimecode", json!({"enabled": true, "offset": [0.05, 0.0], "rotation": 10, "font": "Inter"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("filmcraft-motion-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.fcproj").to_string_lossy().to_string();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": path})).unwrap();
+    let m = info(&mut t)["timecode"].clone();
+    assert!((m["motion"]["offset"][0].as_f64().unwrap() - 0.05).abs() < 1e-6 && m["motion"]["offset"][1] == json!(0.0));
+    assert_eq!((m["motion"]["rotation"].clone(), m["font"].clone()), (json!(10.0), json!("Inter")));
+    // a project written before the motion existed has none of it, and opens as it was
+    let old: filmcraft_project::FramingTimecode = serde_json::from_value(json!({"enabled": true, "size": 30.0})).unwrap();
+    assert!(old.motion.is_neutral() && old.font == filmcraft_project::TIMECODE_FONT && old.outline == 0.0);
+    // numbers from a file are not trusted
+    let wild = filmcraft_project::OverlayMotion { offset: [f32::NAN, 1.0e30], scale: f32::INFINITY, rotation: f32::NAN, opacity: -5.0 }.checked();
+    assert_eq!(wild, filmcraft_project::OverlayMotion { offset: [0.0, 2.0], scale: 100.0, rotation: 0.0, opacity: 0.0 });
+    let _ = std::fs::remove_dir_all(&dir);
+}

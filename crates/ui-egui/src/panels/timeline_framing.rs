@@ -2,8 +2,8 @@
 //! It holds the aspect-ratio bars that are drawn over the picture (and baked into exports) and the timeline timecode.
 //!
 //! One bar set at a time: a switch turns the bars on and off, a drop-down picks the aspect ratio (a preset, or any
-//! ratio typed in), a second drop-down holds the colour (quick colours and a picker with opacity). `TC` opens the
-//! timecode settings. The eye in the header shows or hides the whole track. Every change is one `framing.*` command;
+//! ratio typed in), a second drop-down holds the colour (quick colours and a picker with opacity). `TC` picks the
+//! timecode, whose controls are in Effect Controls. The eye in the header shows or hides the whole track. Every change is one `framing.*` command;
 //! every element registers an automation id (`timeline.framing.*`).
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
@@ -200,60 +200,17 @@ fn timecode_button(
     }
     painter.text(rect.center(), Align2::CENTER_CENTER, "TC", Tokens::semibold(10.5), if tc.enabled { Color32::WHITE } else { t.text_dim });
     app.auto.add("timeline.framing.timecode", rect, "Framing Timecode");
-    egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(230.0);
-        let mut on = tc.enabled;
-        let r = ui.checkbox(&mut on, tl!("Show the timeline timecode"));
-        app.auto.add("timeline.framing.timecode.enabled", r.rect, "Show Timeline Timecode");
-        if r.changed() {
-            actions.push(("framing.setTimecode".into(), json!({"enabled": on})));
+    // lit while it is the thing picked: its controls are in Effect Controls
+    if app.ui.timecode_selected {
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    }
+    // a click picks the timecode, as a click picks a clip (and turns it on when it is off)
+    if resp.on_hover_text(tl!("Pick the timecode: its controls are in Effect Controls")).clicked() {
+        let _ = app.session.execute("edit.deselectAll", json!({}));
+        app.session.state.transition_selection.clear();
+        app.ui.timecode_selected = true;
+        if !tc.enabled {
+            actions.push(("framing.setTimecode".into(), json!({"enabled": true})));
         }
-        ui.separator();
-        ui.label(tl!("Position"));
-        egui::Grid::new("framing-tc-pos").show(ui, |ui| {
-            for (row, tops) in [(true, ["topLeft", "topCenter", "topRight"]), (false, ["bottomLeft", "bottomCenter", "bottomRight"])] {
-                for name in tops {
-                    let here = tc.position.name() == name;
-                    let label = if row { name.trim_start_matches("top") } else { name.trim_start_matches("bottom") };
-                    let r = ui.selectable_label(here, format!("{} {}", if row { "▀" } else { "▄" }, label));
-                    app.auto.add(&format!("timeline.framing.timecode.{name}"), r.rect, name);
-                    if r.clicked() {
-                        actions.push(("framing.setTimecode".into(), json!({"position": name})));
-                    }
-                }
-                ui.end_row();
-            }
-        });
-        let mut inside = tc.inside_bars;
-        let r = ui.checkbox(&mut inside, tl!("Centre it in the bar when there is one"));
-        app.auto.add("timeline.framing.timecode.insideBars", r.rect, "Timecode Inside Bars");
-        if r.changed() {
-            actions.push(("framing.setTimecode".into(), json!({"insideBars": inside})));
-        }
-        let mut bg = tc.background;
-        let r = ui.checkbox(&mut bg, tl!("Dark box behind it"));
-        app.auto.add("timeline.framing.timecode.background", r.rect, "Timecode Background");
-        if r.changed() {
-            actions.push(("framing.setTimecode".into(), json!({"background": bg})));
-        }
-        let mut size = tc.size;
-        ui.horizontal(|ui| {
-            ui.label(tl!("Size"));
-            let r = ui.add(egui::DragValue::new(&mut size).range(6.0..=300.0).speed(0.5));
-            app.auto.add("timeline.framing.timecode.size", r.rect, "Timecode Size");
-            if r.changed() {
-                actions.push(("framing.setTimecode".into(), json!({"size": size})));
-            }
-        });
-        let mut c = color32(tc.color);
-        ui.horizontal(|ui| {
-            ui.label(tl!("Colour"));
-            let r = egui::color_picker::color_edit_button_srgba(ui, &mut c, egui::color_picker::Alpha::OnlyBlend);
-            app.auto.add("timeline.framing.timecode.color", r.rect, "Timecode Colour");
-            if r.changed() {
-                let [r8, g8, b8, a8] = c.to_srgba_unmultiplied();
-                actions.push(("framing.setTimecode".into(), json!({"color": [r8, g8, b8, a8]})));
-            }
-        });
-    });
+    }
 }

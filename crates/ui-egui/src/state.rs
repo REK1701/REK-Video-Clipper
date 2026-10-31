@@ -444,6 +444,9 @@ pub struct UiState {
     pub closed_floating: Vec<(PanelKind, [f32; 4])>,
     /// Focused panel (blue outline, receives shortcuts).
     pub focused: PanelKind,
+    /// The timeline timecode is the thing picked on the Framing track: Effect Controls shows its controls.
+    #[serde(default)]
+    pub timecode_selected: bool,
     pub timeline: TimelineView,
     pub program: MonitorView,
     pub source: MonitorView,
@@ -1009,6 +1012,7 @@ impl Default for UiState {
             closed_floating: vec![],
             dock: crate::dock::workspace("Editing"),
             focused: PanelKind::Timeline,
+            timecode_selected: false,
             timeline: TimelineView::default(),
             program: MonitorView::default(),
             source: MonitorView::default(),

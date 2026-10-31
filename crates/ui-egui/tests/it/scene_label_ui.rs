@@ -92,6 +92,11 @@ fn the_scene_row_is_always_there_and_a_right_click_adds_and_deletes_labels() {
 
     // its look is edited there too: a place of its own, then back to the track's
     assert!(d.has("properties.scene.font") && d.has("properties.scene.color") && d.has("properties.scene.size"));
+    // the sections can be folded, as a clip's are: the Placement is then in view
+    for section in ["motion", "opacity", "text"] {
+        d.call("ui.click", json!({"id": format!("properties.scene.section.{section}")}));
+        d.frames(2);
+    }
     d.call("ui.click", json!({"id": "properties.scene.anchor.bottom"}));
     d.frames(3);
     d.call("ui.click", json!({"id": "properties.scene.align.left"}));
@@ -124,4 +129,96 @@ fn the_scene_row_is_always_there_and_a_right_click_adds_and_deletes_labels() {
     d.exec("edit.undo", json!({}));
     d.frames(3);
     assert_eq!(d.labels(), ["Scene 1", "Scene 2"], "deleting is one undo step");
+}
+
+/// The same Effect Controls as a clip's, for the timecode: a click on `TC` picks it (no drop-down), and Motion, Opacity, Text and
+/// Placement are there, with Position, Scale, Rotation and Opacity as numbers.
+#[test]
+fn the_timecode_is_picked_on_the_framing_row_and_has_a_clips_controls() {
+    let mut d = Driver::demo();
+    assert!(!d.has("properties.timecode.scale"), "nothing of it is shown until it is picked");
+    d.call("ui.click", json!({"id": "timeline.framing.timecode"}));
+    d.frames(4);
+    assert_eq!(d.exec("framing.inspect", json!({}))["timecode"]["enabled"], json!(true), "picking it turns it on");
+    assert!(!d.has("timeline.framing.timecode.enabled"), "it is not a drop-down any more");
+    for id in [
+        "properties.timecode.section.motion",
+        "properties.timecode.position",
+        "properties.timecode.scale",
+        "properties.timecode.rotation",
+        "properties.timecode.section.opacity",
+        "properties.timecode.opacity",
+        "properties.timecode.section.text",
+        "properties.timecode.font",
+        "properties.timecode.size",
+        "properties.timecode.color",
+        "properties.timecode.background",
+        "properties.timecode.outline",
+        "properties.timecode.section.placement",
+        "properties.timecode.position.topLeft",
+    ] {
+        assert!(d.has(id), "{id} is in Effect Controls");
+    }
+    // a corner is picked from the row of choices there
+    d.call("ui.click", json!({"id": "properties.timecode.position.topLeft"}));
+    d.frames(3);
+    assert_eq!(d.exec("framing.inspect", json!({}))["timecode"]["position"], json!("topLeft"));
+    // a number is typed into like any other
+    let r = d.call("ui.elements", json!({"prefix": "properties.timecode.scale"}))[0]["rect"].clone();
+    let (x, y) = (r[0].as_f64().unwrap() + 20.0, r[1].as_f64().unwrap() + r[3].as_f64().unwrap() / 2.0);
+    d.call("ui.click", json!({"x": x, "y": y}));
+    d.frames(3);
+    d.call("ui.key", json!({"key": "Ctrl+A"}));
+    d.call("ui.type", json!({"text": "150"}));
+    d.call("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    assert_eq!(d.exec("framing.inspect", json!({}))["timecode"]["motion"]["scale"], json!(150.0));
+    // the reset arrow of Motion puts it back
+    d.call("ui.click", json!({"id": "properties.timecode.reset.motion"}));
+    d.frames(3);
+    assert_eq!(d.exec("framing.inspect", json!({}))["timecode"]["motion"]["scale"], json!(100.0));
+    // picking a clip lets go of it
+    d.exec("edit.selectAll", json!({}));
+    d.frames(4);
+    assert!(!d.has("properties.timecode.scale"), "a clip's own controls are shown instead");
+}
+
+/// A scene label has them too, where its text is edited.
+#[test]
+fn a_scene_label_has_motion_opacity_and_text_controls() {
+    let mut d = Driver::demo();
+    d.exec("playhead.set", json!({"seconds": 2.0}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "timeline.sceneLane", "button": "right"}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "timeline.sceneLane.menu.add"}));
+    d.frames(4);
+    for id in [
+        "properties.caption.text",
+        "properties.scene.section.motion",
+        "properties.scene.position",
+        "properties.scene.scale",
+        "properties.scene.rotation",
+        "properties.scene.opacity",
+        "properties.scene.font",
+        "properties.scene.size",
+        "properties.scene.outline",
+        "properties.scene.anchor.top",
+    ] {
+        assert!(d.has(id), "{id} is in Effect Controls");
+    }
+    // Opacity typed in goes to this label alone
+    let r = d.call("ui.elements", json!({"prefix": "properties.scene.opacity"}))[0]["rect"].clone();
+    let (x, y) = (r[0].as_f64().unwrap() + 20.0, r[1].as_f64().unwrap() + r[3].as_f64().unwrap() / 2.0);
+    d.call("ui.click", json!({"x": x, "y": y}));
+    d.frames(3);
+    d.call("ui.key", json!({"key": "Ctrl+A"}));
+    d.call("ui.type", json!({"text": "40"}));
+    d.call("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let look = d.exec("captions.list", json!({}));
+    let style = look["tracks"].as_array().unwrap().iter().find(|t| t["role"] == json!("sceneLabels")).unwrap()["captions"][0]["style"].clone();
+    assert_eq!(style["opacity"], json!(40.0), "{style}");
+    d.call("ui.click", json!({"id": "properties.scene.reset"}));
+    d.frames(3);
 }
