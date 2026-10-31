@@ -28,6 +28,8 @@ pub struct TitlerUi {
     /// The name typed for saving the title to the project, and the clip it belongs to.
     name: String,
     name_for: Option<u64>,
+    /// The title the object list was last pointed at: a title opened with nothing picked in it gets its front text picked once.
+    picked_for: Option<u64>,
 }
 
 pub fn open(app: &mut FilmcraftApp) {
@@ -49,6 +51,24 @@ pub fn open(app: &mut FilmcraftApp) {
         app.ui.status = e;
         return;
     }
+    app.rek.titler.picked_for = None;
+    app.rek.titler.open = true;
+}
+
+/// Open the designer on the title `clip` (a double-click on it in the Timeline): the clip is picked, the playhead goes into
+/// it when it is elsewhere so the picture shows it, and its front text is the object being edited.
+pub fn open_for_clip(app: &mut FilmcraftApp, clip: ClipId) {
+    let Some(start_end) = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| (it.start, it.end())) else { return };
+    if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
+        app.ui.status = e.to_string();
+        return;
+    }
+    let ph = app.session.playhead();
+    if ph < start_end.0 || ph >= start_end.1 {
+        app.session.set_playhead(start_end.0);
+    }
+    app.ui.mode = crate::state::Mode::Edit;
+    app.rek.titler.picked_for = None;
     app.rek.titler.open = true;
 }
 
@@ -229,6 +249,20 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let sel = selected_graphic(app);
     let mut actions: Vec<(String, Value)> = Vec::new();
     let mut template: Option<Template> = None;
+
+    // A title opened with nothing picked in it (a saved project, a double-click) starts on its front text, so the Text field
+    // shows it. Once per title: clicking an empty spot in the picture still leaves nothing picked.
+    if let Some((clip, it)) = &sel
+        && app.rek.titler.picked_for != Some(clip.0)
+    {
+        app.rek.titler.picked_for = Some(clip.0);
+        let idx = layer_indices(&it.effects);
+        if !app.session.state.graphic_layers.first().is_some_and(|l| *l < idx.len())
+            && let Some(l) = idx.iter().rposition(|&ei| it.effects[ei].effect == graphic::TEXT_LAYER).or(idx.len().checked_sub(1))
+        {
+            actions.push(("graphics.selectLayer".into(), json!({"clip": clip.0, "layers": [l]})));
+        }
+    }
 
     // ---- top bar: title type, templates
     let mut x = top.min.x;
@@ -626,7 +660,9 @@ fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipI
             egui::CollapsingHeader::new("Text").default_open(true).show(ui, |ui| {
                 let mut text = cx.s("text");
                 ui.label(egui::RichText::new("Text (type here or double-click it in the picture)").color(t.text_dim).size(11.5));
-                if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(ui.available_width())).changed() {
+                let field = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(ui.available_width()));
+                app.auto.add("titler.text", field.rect, &text);
+                if field.changed() {
                     cx.actions.push(("graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": text, "merge": true})));
                 }
                 let mut family = cx.s("font");

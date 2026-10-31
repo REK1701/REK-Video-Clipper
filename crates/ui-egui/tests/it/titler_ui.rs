@@ -1,0 +1,141 @@
+//! Headless UI test of the Legacy Title Designer: a new title shows its text in the Text field, an existing title picked on
+//! the Timeline shows its text too, and double-clicking a title on the Timeline opens the designer on it.
+
+use std::sync::mpsc::{Sender, channel};
+
+use egui_kittest::Harness;
+use filmcraft_engine::Session;
+use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::control::ControlRequest;
+use serde_json::{Value, json};
+
+struct Driver {
+    harness: Harness<'static, FilmcraftApp>,
+    tx: Sender<ControlRequest>,
+}
+
+impl Driver {
+    fn demo() -> Self {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).expect("demo project");
+        let (tx, rx) = channel();
+        let app = FilmcraftApp::new(session).with_control(rx);
+        let harness = Harness::builder().with_size(egui::vec2(1600.0, 1100.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |_cc| app);
+        let mut d = Driver { harness, tx };
+        d.frames(4);
+        d
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            let ctx = self.harness.ctx.clone();
+            let mut raw = std::mem::take(self.harness.input_mut());
+            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
+            *self.harness.input_mut() = raw;
+            self.harness.step();
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let (req, reply) = ControlRequest::new(method, params.clone());
+        self.tx.send(req).unwrap();
+        for _ in 0..600 {
+            self.frames(1);
+            if let Ok(v) = reply.try_recv() {
+                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
+                return v["result"].clone();
+            }
+        }
+        panic!("no reply to {method} {params}");
+    }
+
+    fn exec(&mut self, cmd: &str, params: Value) -> Value {
+        self.call("engine.execute", json!({"command": cmd, "params": params}))
+    }
+
+    fn elements(&mut self, prefix: &str) -> Vec<(String, String)> {
+        let v = self.call("ui.elements", json!({"prefix": prefix}));
+        v.as_array().unwrap().iter().map(|e| (e["id"].as_str().unwrap_or("").to_string(), e["label"].as_str().unwrap_or("").to_string())).collect()
+    }
+
+    fn label_of(&mut self, id: &str) -> Option<String> {
+        self.elements(id).into_iter().find(|(i, _)| i == id).map(|(_, l)| l)
+    }
+}
+
+#[test]
+fn a_new_title_shows_its_text_in_the_designer() {
+    let mut d = Driver::demo();
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    let shown = d.elements("titler.");
+    assert!(shown.iter().any(|(i, _)| i == "titler.save"), "the designer is open: {shown:?}");
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("Your Title"), "the Text field holds the new title's text: {shown:?}");
+}
+
+#[test]
+fn adding_text_to_a_title_selects_it_and_shows_its_text() {
+    let mut d = Driver::demo();
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    d.call("ui.click", json!({"id": "titler.addText"}));
+    d.frames(6);
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("New text"), "{:?}", d.elements("titler."));
+}
+
+#[test]
+fn a_title_picked_on_the_timeline_shows_its_text_when_the_designer_opens() {
+    let mut d = Driver::demo();
+    d.exec("graphics.newText", json!({"text": "Hello there", "seconds": 4}));
+    d.frames(3);
+    // pick something else, then the title again, as a click on the Timeline does
+    let clip = d.exec("graphics.newText", json!({"text": "Second", "seconds": 4}))["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("Second"), "{:?}", d.elements("titler."));
+}
+
+#[test]
+fn a_title_opened_with_nothing_picked_in_it_starts_on_its_text() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Fresh from the file", "seconds": 4}))["clip"].as_u64().unwrap();
+    // as after opening a saved project: the title is picked, no object in it is
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("Fresh from the file"), "{:?}", d.elements("titler."));
+}
+
+#[test]
+fn double_clicking_a_title_on_the_timeline_opens_the_designer_on_it() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Double me", "seconds": 4}))["clip"].as_u64().unwrap();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
+    // nothing picked, the playhead elsewhere, the designer closed
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    d.frames(4);
+    assert!(d.label_of("titler.save").is_none());
+    // where the title is drawn, from the Timeline's own clip element: the track above the others may be scrolled off, so
+    // wheel the tracks until its whole row shows
+    let id = format!("timeline.clip.{clip}");
+    let rect = |d: &mut Driver| {
+        let el = d.call("ui.elements", json!({"prefix": id.clone()}));
+        el.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).map(|e| e["rect"].clone())
+    };
+    let mut r = rect(&mut d).expect("the title is drawn");
+    for _ in 0..30 {
+        if r[3].as_f64().unwrap_or(0.0) > 20.0 {
+            break;
+        }
+        d.call("ui.scroll", json!({"x": 900, "y": 860, "dx": 0, "dy": 30}));
+        d.frames(3);
+        r = rect(&mut d).expect("the title is drawn");
+    }
+    let (x, y) = (r[0].as_f64().unwrap() + r[2].as_f64().unwrap() / 2.0, r[1].as_f64().unwrap() + r[3].as_f64().unwrap() / 2.0);
+    d.call("ui.click", json!({"x": x, "y": y, "count": 2}));
+    d.frames(8);
+    assert!(d.label_of("titler.save").is_some(), "the designer opened: {:?}", d.elements("titler."));
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("Double me"));
+}

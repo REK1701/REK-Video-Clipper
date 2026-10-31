@@ -825,6 +825,19 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         }
     }
 
+    // ---- double-click a title (a graphic clip): open it in the Legacy Title Designer
+    if resp.double_clicked()
+        && tool == Tool::Selection
+        && let Some(p) = resp.interact_pointer_pos()
+        && let Hit::Clip { clip, edge: None, .. } = hit(seq, layout, p)
+        && seq
+            .find_item(clip)
+            .and_then(|(_, it)| app.session.project.item(it.item))
+            .is_some_and(|i| matches!(i.kind, filmcraft_project::ItemKind::Graphic { .. }))
+    {
+        crate::panels::titler::open_for_clip(app, clip);
+    }
+
     // ---- double-click any other clip (not on its edge): open its media in the Source monitor at
     // the matching frame (Premiere); graphic clips have no source to show
     if resp.double_clicked()

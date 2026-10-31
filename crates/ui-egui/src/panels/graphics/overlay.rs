@@ -150,7 +150,8 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
             }
         }
     }
-    let id = egui::Id::unique("gfx-overlay");
+    // (the Program monitor and the Title Designer both draw one, in the same frame when the designer is a window inside this one)
+    let id = egui::Id::unique(("gfx-overlay", ui.layer_id()));
     let resp = ui.interact(pic, id, if graphics_tool { Sense::click_and_drag() } else { Sense::hover() });
     let hover = resp.hover_pos();
     let mut actions: Vec<(String, Value)> = Vec::new();
