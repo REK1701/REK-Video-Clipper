@@ -24,9 +24,7 @@ impl Driver {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        // some tests here drive the objects of a title on the Program monitor, which is off by default
-        app.ui.program_object_editing = true;
+        let app = FilmcraftApp::new(session).with_control(rx);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
         if shots.is_some() {
@@ -641,35 +639,11 @@ fn magnification_pans_and_guides_from_rulers() {
 }
 
 #[test]
-fn snap_in_program_monitor_and_graphics_menu() {
+fn the_graphics_menu_aligns_and_arranges_layers() {
     let mut d = Driver::demo();
     d.exec("playhead.set", json!({"seconds": 2}));
-    let r = d.exec("graphics.newRectangle", json!({"position": [880, 300], "size": [200, 100]}));
-    let clip = r["clip"].as_u64().unwrap();
-    d.frames(4);
-    let drag_by = |d: &mut Driver, frame_dx: f64, extra: f64| {
-        let pic = d.rect("program.picture");
-        let k = pic[2] / 1920.0;
-        let lr = d.rect(&format!("program.layer.{clip}.0"));
-        // off the centre: there the anchor point is picked, and dragging it moves it alone
-        let (x, y) = (lr[0] + lr[2] / 4.0, lr[1] + lr[3] / 2.0);
-        d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + frame_dx * k + extra, "y": y}, "steps": 8}));
-        d.frames(2);
-    };
-    let pos_x = |d: &mut Driver| d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["position"][0].as_f64().unwrap();
-    // centre 880 → near 960 (+3 screen px): snaps onto the frame centre
-    drag_by(&mut d, 80.0, 3.0);
-    assert!((pos_x(&mut d) - 960.0).abs() < 0.01, "snapped to the centre: {}", pos_x(&mut d));
-    // a guide at x = 1300: the right edge (centre + 100) snaps to it
-    d.ok("ui.menu.invoke", json!({"id": "view.addGuide", "params": {"orientation": "vertical", "position": 1300}}));
-    drag_by(&mut d, 240.0, -4.0);
-    assert!((pos_x(&mut d) - 1200.0).abs() < 0.01, "right edge on the guide: {}", pos_x(&mut d));
-    d.shot("snap");
-    // snapping off: the same drag lands off the guide
-    d.menu("view.snapInProgramMonitor");
-    assert_eq!(d.program()["snap"], false);
-    drag_by(&mut d, -240.0, 4.0);
-    assert!((pos_x(&mut d) - 960.0).abs() > 1.0, "free move: {}", pos_x(&mut d));
+    let clip = d.exec("graphics.newRectangle", json!({"position": [880, 300], "size": [200, 100]}))["clip"].as_u64().unwrap();
+    d.frames(2);
 
     // Graphics menu: New Layer ▸ Ellipse, Align to Video Frame, Arrange
     d.exec("graphics.newEllipse", json!({"clip": clip, "position": [400, 400], "size": [100, 100]}));

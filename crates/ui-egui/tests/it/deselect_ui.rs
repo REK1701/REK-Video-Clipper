@@ -8,7 +8,6 @@ use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
-use filmcraft_ui_egui::state::GfxEdit;
 use serde_json::{Value, json};
 
 struct Driver {
@@ -21,9 +20,7 @@ impl Driver {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        // these tests drive the objects of a title on the Program monitor, which is off by default
-        app.ui.program_object_editing = true;
+        let app = FilmcraftApp::new(session).with_control(rx);
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
         let mut d = Driver { harness, tx };
         d.frames(4);
@@ -93,30 +90,6 @@ fn empty_timeline_space_below_the_tracks_deselects_and_starts_a_marquee() {
     d.ok("ui.drag", json!({"from": {"x": area[0] + 4.0, "y": below.1}, "to": {"x": area[0] + area[2] * 0.6, "y": top[1] + top[3] / 2.0}, "steps": 8}));
     d.frames(3);
     assert!(!d.app().session.state.selection.is_empty(), "the box from below the tracks selected clips");
-}
-
-/// A text layer being edited stops being edited when another panel is clicked (its keys went into
-/// the text before, #227); working in Properties, which styles the text, keeps the edit.
-#[test]
-fn clicking_another_panel_ends_text_editing() {
-    let mut d = Driver::demo();
-    let seq = d.exec("sequence.inspect", json!({}));
-    let at = seq["playhead"].as_i64().unwrap();
-    let clip = d.exec("graphics.newText", json!({"text": "Title", "time": at}))["clip"].as_u64().unwrap();
-    d.ok("ui.panel.show", json!({"panel": "Properties"}));
-    let edit = |d: &mut Driver| {
-        d.app().ui.gfx_edit = Some(GfxEdit { clip, layer: 0, caret: 0, anchor: 0, ..Default::default() });
-        d.app().ui.focused = filmcraft_ui_egui::dock::PanelKind::Program;
-        d.frames(3);
-    };
-    edit(&mut d);
-    assert!(d.app().ui.gfx_edit.is_some());
-    let props = d.rect("panel.Properties");
-    d.click_at(props[0] + props[2] / 2.0, props[1] + props[3] - 10.0);
-    assert!(d.app().ui.gfx_edit.is_some(), "a click in Properties keeps the edit");
-    let tl = d.rect("timeline.tracks");
-    d.click_at(tl[0] + tl[2] / 2.0, tl[1] + tl[3] - 6.0);
-    assert!(d.app().ui.gfx_edit.is_none(), "a click in the Timeline ends it");
 }
 
 /// A click on the Program monitor around the picture lets go of the selected graphic layer and

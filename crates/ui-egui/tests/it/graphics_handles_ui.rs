@@ -30,8 +30,7 @@ impl Driver {
         s.execute("file.openDemoProject", json!({})).unwrap();
         let (tx, rx) = channel();
         let mut app = FilmcraftApp::new(s).with_control(rx);
-        // these tests drive the objects of a title on the Program monitor, which is off by default
-        app.ui.program_object_editing = true;
+        app.rek.titler.open = true;
         configure(&mut app);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
@@ -339,44 +338,6 @@ fn paragraph_text_handles_resize_the_box_and_the_text_reflows() {
     assert!((w - 40.0).abs() < 0.5, "half the font size: {w}");
 }
 
-#[test]
-fn type_tool_drag_makes_paragraph_text_and_a_click_point_text() {
-    let mut d = Driver::new();
-    d.ok("ui.set", json!({"tool": "Type"}));
-    d.frames(3);
-    let pic = d.rect("program.picture");
-    let at = |fx: f64, fy: f64| (pic[0] + pic[2] * fx, pic[1] + pic[3] * fy);
-    let (a, b) = (at(0.2, 0.5), at(0.6, 0.8));
-    d.drag(a, (b.0 - a.0, b.1 - a.1));
-    d.ok("ui.type", json!({"text": FOX}));
-    let list = d.exec("graphics.list", json!({}));
-    let clip = list["clip"].as_u64().unwrap();
-    let l = &list["layers"][0];
-    assert_eq!(l["text"], FOX);
-    assert_eq!(l["textType"], "paragraph");
-    let canvas = (num(&list["canvas"][0]), num(&list["canvas"][1]));
-    assert!(
-        (num(&l["box"][0]) - canvas.0 * 0.4).abs() < 2.0 && (num(&l["box"][1]) - canvas.1 * 0.3).abs() < 2.0,
-        "the box is the dragged rectangle: {}",
-        l["box"]
-    );
-    assert!((num(&l["quad"][0][0]) - canvas.0 * 0.2).abs() < 2.0 && (num(&l["quad"][0][1]) - canvas.1 * 0.5).abs() < 2.0, "{}", l["quad"]);
-    assert_eq!(l["scale"], 100.0);
-    // the text being typed is the box
-    d.shot("paragraph-text-typing");
-    let edit = d.rect("program.textEdit");
-    assert!((edit[2] - (b.0 - a.0)).abs() < 3.0, "{edit:?}");
-
-    // a click makes point text, in the same graphic
-    d.ok("ui.key", json!({"key": "Escape"}));
-    let c = at(0.3, 0.2);
-    d.ok("ui.click", json!({"x": c.0, "y": c.1}));
-    d.ok("ui.type", json!({"text": "Title"}));
-    let list = d.exec("graphics.list", json!({"clip": clip}));
-    assert_eq!(list["layers"][1]["textType"], "point");
-    assert_eq!(list["layers"][1]["box"], json!(null));
-}
-
 /// Chinese, Japanese and Korean input methods hand over the finished text as `Ime(Commit)`, not
 /// `Text`; it is typed into the text being edited on the monitor (#1083).
 #[test]
@@ -449,24 +410,6 @@ fn korean_being_composed_shows_and_is_kept_when_the_edit_ends() {
     d.harness.input_mut().events.push(ime_commit("구"));
     d.frames(2);
     assert_eq!(layer_texts(&mut d, clip), vec!["A한구".to_string()]);
-}
-
-/// A commit, the next syllable and the release of a click that ends the edit, in one pass, keep
-/// both syllables: the commit's text is written before the edit's end types the marked text.
-#[test]
-fn a_commit_and_a_preedit_with_the_click_that_ends_the_edit_keep_both() {
-    let mut d = Driver::new();
-    let clip = d.start_point_text();
-    d.ok("ui.type", json!({"text": "A"}));
-    d.frames(2);
-    let pic = d.rect("program.picture");
-    let at = egui::pos2((pic[0] + pic[2] * 0.7) as f32, (pic[1] + pic[3] * 0.8) as f32);
-    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    d.harness.input_mut().events.extend([egui::Event::PointerMoved(at), button(true)]);
-    d.frames(1);
-    d.harness.input_mut().events.extend([ime_commit("한"), ime_preedit("구"), button(false)]);
-    d.frames(3);
-    assert_eq!(layer_texts(&mut d, clip).first().map(String::as_str), Some("A한구"));
 }
 
 /// The Program monitor's IME context keeps its owner and generation through a reversed UTF-8
@@ -1195,55 +1138,6 @@ fn ime_reset_local_caret_changes_supersede_a_completed_fence_before_the_next_eve
         d.frames(1);
         assert_eq!(layer_texts(&mut d, clip), vec![if two_moves { "がalpha" } else { "alphaが" }.to_owned()]);
         assert_eq!(d.harness.state().session.history.undo.len(), undo + 1);
-    }
-}
-
-#[test]
-fn ime_reset_hidden_logic_or_missing_geometry_rearms_the_same_model_caret_once() {
-    for hidden_logic in [false, true] {
-        let mut d = Driver::new();
-        let clip = new_text_layer(&mut d, None, "alpha", 500.0);
-        d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 5, "anchor": 5}}));
-        d.frames(2);
-        d.harness.input_mut().events.push(ime_preedit("に"));
-        d.frames(1);
-        d.harness.input_mut().events.extend([ime_preedit(""), key_press(egui::Key::Home)]);
-        d.frames(1);
-        let first = *d.reset_requests.last().unwrap();
-        let request_count = d.reset_requests.len();
-        let edit = d.harness.state().ui.gfx_edit.clone();
-        d.frames(4);
-        assert_eq!(d.reset_requests.len(), request_count, "logic before normal UI cannot suspend/rearm every frame");
-        if hidden_logic {
-            let ctx = d.harness.ctx.clone();
-            for _ in 0..3 {
-                let output = ctx.run_logic(&egui::RawInput::default(), |ctx| {
-                    d.harness.state_mut().logic_inner(ctx);
-                    d.harness.state_mut().finish_ime_reset_logic(ctx);
-                });
-                assert!(output.platform_output.ime.is_none());
-            }
-        } else {
-            d.harness.state_mut().ui.mode = filmcraft_ui_egui::state::Mode::Import;
-            d.frames(3);
-            assert!(d.ime().is_none());
-            d.harness.state_mut().ui.mode = filmcraft_ui_egui::state::Mode::Edit;
-        }
-        assert_eq!(d.harness.state().ui.gfx_edit, edit, "the model target/caret stayed the same");
-        d.frames(1);
-        let current = *d.reset_requests.last().unwrap();
-        assert_ne!(current, first, "reactivation must publish a NEW token even for the unchanged caret");
-        let after_activation = d.reset_requests.len();
-        d.frames(4);
-        assert_eq!(d.reset_requests.len(), after_activation);
-        d.harness.input_mut().events.extend([egui::Event::ImeResetCompleted { request_id: first }, ime_commit("old")]);
-        d.frames(1);
-        assert_eq!(layer_texts(&mut d, clip), vec!["alpha".to_owned()]);
-        d.harness.input_mut().events.push(egui::Event::ImeResetCompleted { request_id: current });
-        d.frames(1);
-        d.harness.input_mut().events.extend([ime_preedit("が"), ime_commit("が")]);
-        d.frames(1);
-        assert_eq!(layer_texts(&mut d, clip), vec!["がalpha".to_owned()]);
     }
 }
 

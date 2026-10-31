@@ -26,9 +26,7 @@ impl Driver {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        // these tests drive the objects of a title on the Program monitor, which is off by default
-        app.ui.program_object_editing = true;
+        let app = FilmcraftApp::new(session).with_control(rx);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
         if shots.is_some() {
@@ -80,81 +78,6 @@ impl Driver {
         std::fs::create_dir_all(&dir).unwrap();
         img.save(dir.join(format!("{name}.png"))).unwrap();
     }
-}
-
-#[test]
-fn type_tool_edit_style_and_move() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-    d.exec("playhead.set", json!({"seconds": 2}));
-    d.ok("ui.set", json!({"tool": "Type"}));
-    d.frames(3);
-    let pic = d.rect("program.picture");
-    let (px, py) = (pic[0] + pic[2] * 0.2, pic[1] + pic[3] * 0.35);
-    d.ok("ui.click", json!({"x": px, "y": py}));
-    d.ok("ui.type", json!({"text": "Night Drive"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.ok("ui.type", json!({"text": "through the city"}));
-    let list = d.exec("graphics.list", json!({}));
-    assert_eq!(list["layers"][0]["text"], "Night Drive\nthrough the city", "{list}");
-    // caret editing: Backspace ×4, select the word "Drive" with Shift+arrows… then retype
-    for _ in 0..4 {
-        d.ok("ui.key", json!({"key": "Backspace"}));
-    }
-    d.ok("ui.type", json!({"text": "town"}));
-    d.ok("ui.key", json!({"key": "ArrowUp"}));
-    d.ok("ui.key", json!({"key": "End"}));
-    for _ in 0..5 {
-        d.ok("ui.key", json!({"key": "Shift+ArrowLeft"}));
-    }
-    d.ok("ui.type", json!({"text": "Ride"}));
-    let list = d.exec("graphics.list", json!({}));
-    assert_eq!(list["layers"][0]["text"], "Night Ride\nthrough the town", "{list}");
-    // one undo step for the whole typing session (after "New Graphic")
-    let hist = d.exec("history.list", json!({}));
-    let undo: Vec<&str> = hist["undo"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert_eq!(&undo[undo.len() - 2..], ["New Graphic", "Edit Text"], "{undo:?}");
-    d.shot("type-tool-editing");
-
-    // style through the Properties panel controls
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.ok("ui.set", json!({"tool": "Selection"}));
-    d.ok("ui.click", json!({"id": "graphics.prop.faux_bold"}));
-    d.ok("ui.click", json!({"id": "graphics.prop.align.1"}));
-    d.ok("ui.click", json!({"id": "graphics.prop.stroke"}));
-    d.ok("ui.click", json!({"id": "graphics.prop.shadow"}));
-    let clip = list["clip"].as_u64().unwrap();
-    d.exec("graphics.set", json!({"clip": clip, "props": {"font_style": "Bold", "fill_color": "#ffd23f", "size": 120}}));
-    let seq = d.exec("sequence.inspect", json!({}));
-    let s = seq.to_string();
-    assert!(s.contains("graphic_text"), "graphic layer in the sequence");
-    let list2 = d.exec("graphics.list", json!({"clip": clip}));
-    let q0 = list2["layers"][0]["quad"][0][0].as_f64().unwrap();
-    // selection-tool drag moves the layer
-    let lr = d.rect(&format!("program.layer.{clip}.0"));
-    let pic = d.rect("program.picture");
-    // a point on the layer that is inside the picture
-    let x0 = lr[0].max(pic[0]);
-    let x1 = (lr[0] + lr[2]).min(pic[0] + pic[2]);
-    let (cx, cy) = ((x0 + x1) / 2.0, lr[1] + lr[3] * 0.3);
-    let from = json!({"x": cx, "y": cy});
-    let to = json!({"x": cx + 60.0, "y": cy + 20.0});
-    d.ok("ui.drag", json!({"from": from, "to": to, "steps": 6}));
-    let list3 = d.exec("graphics.list", json!({"clip": clip}));
-    let q1 = list3["layers"][0]["quad"][0][0].as_f64().unwrap();
-    assert!(q1 > q0 + 20.0, "moved right: {q0} → {q1}");
-    d.shot("properties-styled");
-
-    // shapes: rectangle tool drag
-    d.ok("ui.set", json!({"tool": "Rectangle"}));
-    let pic = d.rect("program.picture");
-    d.ok("ui.drag", json!({"from": {"x": pic[0] + pic[2] * 0.15, "y": pic[1] + pic[3] * 0.75}, "to": {"x": pic[0] + pic[2] * 0.85, "y": pic[1] + pic[3] * 0.9}, "steps": 5}));
-    let list4 = d.exec("graphics.list", json!({"clip": clip}));
-    assert_eq!(list4["layers"].as_array().unwrap().len(), 2, "{list4}");
-    assert_eq!(list4["layers"][1]["kind"], "Rectangle");
-    d.exec("graphics.arrangeLayer", json!({"clip": clip, "layer": 1, "to": "back"}));
-    d.ok("ui.set", json!({"tool": "Selection"}));
-    d.shot("shape-layer");
 }
 
 /// Properties-panel choice and stroke-width accessible names follow the interface language, while

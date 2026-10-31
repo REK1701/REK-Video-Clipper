@@ -25,9 +25,7 @@ impl Driver {
         std::fs::create_dir_all(&dir).unwrap();
         session.prefs_path = Some(dir.join("prefs.json"));
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        // these tests drive the objects of a title on the Program monitor, which is off by default
-        app.ui.program_object_editing = true;
+        let app = FilmcraftApp::new(session).with_control(rx);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 1006.0)).with_max_steps(10_000);
         if shots.is_some() {
@@ -185,25 +183,6 @@ fn export_dialog_and_install_round_trip() {
     d.frames(2);
     let used = d.exec("graphics.fonts.used", json!({}));
     assert!(used.as_array().unwrap().iter().any(|f| f["family"] == "Noto Serif"), "{used}");
-}
-
-#[test]
-fn type_tool_selection_styles_characters() {
-    let mut d = Driver::demo("chars");
-    d.exec("playhead.set", json!({"seconds": 300}));
-    let r = d.exec("graphics.newText", json!({"text": "Hello World"}));
-    let clip = r["clip"].as_u64().unwrap();
-    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
-    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
-    // a Type-tool selection of "World" (bytes 6..11)
-    d.ok("ui.set", json!({"tool": "Type", "gfxEdit": {"clip": clip, "layer": 0, "caret": 11, "anchor": 6}}));
-    d.frames(3);
-    d.ok("ui.click", json!({"id": "graphics.prop.faux_bold"}));
-    d.frames(2);
-    let l = d.exec("graphics.list", json!({"clip": clip}));
-    assert_eq!(l["layers"][0]["styles"], json!([{"start": 6, "end": 11, "fauxBold": true}]), "{l}");
-    let hist = d.exec("history.list", json!({}));
-    assert_eq!(hist["undo"].as_array().unwrap().last().unwrap(), "Character Style");
 }
 
 /// #611: installing a file FilmCraft refuses (a ZIP — EffectCraft's template package renamed

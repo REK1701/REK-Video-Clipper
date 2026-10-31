@@ -27,9 +27,7 @@ impl Driver {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        // these tests drive the objects of a title on the Program monitor, which is off by default
-        app.ui.program_object_editing = true;
+        let app = FilmcraftApp::new(session).with_control(rx);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         // frames 1/60 s apart, so that two clicks make a double-click
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
@@ -398,9 +396,9 @@ fn only_the_left_button_drags_the_handles() {
 }
 
 /// The other things dragged on the Program monitor take the left button only too: a guide, a
-/// mask's body and vertices, and a graphic layer stay put under a middle or right drag.
+/// mask's body and vertices stay put under a middle or right drag.
 #[test]
-fn guides_masks_and_graphics_take_the_left_button_only() {
+fn guides_and_masks_take_the_left_button_only() {
     let mut d = Driver::demo();
     let (clip, _) = d.first_clip();
     let others = [egui::PointerButton::Middle, egui::PointerButton::Secondary];
@@ -430,18 +428,6 @@ fn guides_masks_and_graphics_take_the_left_button_only() {
             assert_eq!(project(&d), before, "a {b:?} drag on {id} changed the mask");
         }
     }
-    // a graphic layer
-    d.exec("masks.select", json!({"none": true}));
-    let gclip = d.exec("graphics.newText", json!({"text": "Title", "position": [600, 500], "size": 120}))["clip"].as_u64().unwrap();
-    d.frames(3);
-    let before = project(&d);
-    let at = d.center(&format!("program.layer.{gclip}.0"));
-    for b in others {
-        d.drag_with(at, b);
-        assert_eq!(project(&d), before, "a {b:?} drag moved the layer");
-    }
-    d.drag_from(at, 40.0, 20.0);
-    assert_ne!(project(&d), before, "the left button still moves the layer");
 }
 /// A picture moved past the edge of the frame (and the monitor) keeps its handles in reach: the
 /// ones that would be off the monitor stop at its edge, and dragging them still scales (#1393).

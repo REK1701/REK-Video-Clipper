@@ -547,10 +547,6 @@ pub struct UiState {
     /// On-monitor text editing (Type tool / double-click on a text layer).
     #[serde(default)]
     pub gfx_edit: Option<GfxEdit>,
-    /// Pick and edit the objects inside a title on the Program monitor (off: a title is one layer there, moved and scaled as a
-    /// whole; its objects are edited in the Title Designer).
-    #[serde(default)]
-    pub program_object_editing: bool,
     /// Pen tool: path points placed so far (sequence pixels).
     #[serde(default)]
     pub pen_points: Vec<[f64; 2]>,
@@ -1052,7 +1048,6 @@ impl Default for UiState {
             sequence_settings: SequenceSettingsDraft::default(),
             transition_duration: TransitionDurationDraft::default(),
             gfx_edit: None,
-            program_object_editing: false,
             pen_points: vec![],
             link_media: None,
             create_proxies: None,

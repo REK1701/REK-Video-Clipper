@@ -69,9 +69,7 @@ impl Driver {
         s.execute("file.newSequence", json!({"name": "Native", "width": 1280, "height": 720, "fps": 24})).unwrap();
         s.execute("source.open", json!({"item": source})).unwrap();
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(s).with_control(rx);
-        // these tests drive the objects of a title on the Program monitor, which is off by default
-        app.ui.program_object_editing = true;
+        let app = FilmcraftApp::new(s).with_control(rx);
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
             filmcraft_ui_egui::install_ime_reset_callbacks(&cc.egui_ctx);
             app
@@ -208,67 +206,4 @@ fn a_source_drag_drops_on_a_timeline_in_its_own_window() {
     d.pointer(to, Some(false));
     d.frames(3);
     assert_eq!(clips(&d), 1, "status: {}", d.app().ui.status);
-}
-
-/// The window's events for its next frame, and that frame.
-fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
-    WINDOW.with(|w| w.borrow_mut().events.extend(events));
-    d.frames(1);
-}
-
-fn window_ime() -> Option<egui::output::IMEOutput> {
-    WINDOW.with(|w| w.borrow().ime.clone())
-}
-
-fn ime_preedit(text: &str) -> egui::Event {
-    egui::Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None })
-}
-
-fn ime_commit(text: &str) -> egui::Event {
-    egui::Event::Ime(egui::ImeEvent::Commit(text.into()))
-}
-
-/// The Program monitor's text editor in its own OS window: the window publishes the composer's
-/// descriptor every pass, so the marked text survives; a click while composing suspends the
-/// window's reset fence, the window's next pass rearms it, and its completion admits a commit.
-#[test]
-fn a_floating_program_monitor_composes_and_rearms_its_ime_fence() {
-    let mut d = Driver::new(5);
-    let clip = d.ok("engine.execute", json!({"command": "graphics.newText", "params": {"text": "alpha", "position": [640, 360], "size": 120}}))["clip"]
-        .as_u64()
-        .unwrap();
-    d.float("Program", [900.0, 120.0, 680.0, 520.0]);
-    WINDOW.with(|w| w.borrow_mut().focused = true);
-    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 5, "anchor": 5}}));
-    d.frames(3);
-    let text = |d: &mut Driver| d.ok("engine.execute", json!({"command": "graphics.list", "params": {"clip": clip}}))["layers"][0]["text"].clone();
-    let first = window_ime().expect("the floating editor publishes in its own window");
-
-    window_frame(&mut d, vec![ime_preedit("に")]);
-    for _ in 0..3 {
-        d.frames(1);
-        let ime = window_ime().expect("the window keeps publishing while composing");
-        assert_eq!((ime.owner, ime.context_generation), (first.owner, first.context_generation), "the same IME context");
-        assert!(!ime.should_interrupt_composition);
-    }
-    let preedit = d.element("program.textEdit.preedit");
-    assert_eq!(preedit["label"], json!("に"), "the marked text is drawn in the window");
-    assert!(preedit["window"].is_u64(), "{preedit}");
-    window_frame(&mut d, vec![ime_preedit(""), ime_commit("日本")]);
-    assert_eq!(text(&mut d), json!("alpha日本"));
-
-    // A click in the text while composing suspends the window's fence.
-    let at = rect(&d.element("program.textEdit")).center();
-    window_frame(&mut d, vec![ime_preedit("ご")]);
-    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    WINDOW.with(|w| w.borrow_mut().reset_requests.clear());
-    window_frame(&mut d, vec![egui::Event::PointerMoved(at), press(true)]);
-    window_frame(&mut d, vec![press(false)]);
-    d.frames(2);
-    let fence = WINDOW.with(|w| w.borrow().reset_requests.last().copied()).expect("the window's next passes rearm its fence");
-    window_frame(&mut d, vec![ime_commit("x")]);
-    assert_eq!(text(&mut d), json!("alpha日本ご"), "the fence blocks a commit until it completes");
-    window_frame(&mut d, vec![egui::Event::ImeResetCompleted { request_id: fence }, ime_preedit("が"), ime_commit("が")]);
-    let after = text(&mut d);
-    assert!(after.as_str().is_some_and(|t| t.contains('が')), "the completed fence admits the commit: {after}");
 }

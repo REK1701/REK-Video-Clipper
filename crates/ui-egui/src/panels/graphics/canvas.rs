@@ -116,8 +116,8 @@ pub(crate) fn authored_clip(it: &TrackItem, frame: (u32, u32), size: (u32, u32))
     c
 }
 
-/// Whether the objects inside a title can be picked and edited where the overlay is drawn: always in the Title Designer, on the
-/// Program monitor only with `ui.program_object_editing` (off: the title is moved and scaled as a whole, by its Motion).
+/// Whether the objects inside a title can be picked and edited where the overlay is drawn: only in the Title Designer (on the
+/// Program monitor a title is one layer, moved and scaled as a whole by its Motion).
 pub(crate) fn objects_editable(app: &FilmcraftApp) -> bool {
-    app.gfx_authored || app.ui.program_object_editing
+    app.gfx_authored
 }
