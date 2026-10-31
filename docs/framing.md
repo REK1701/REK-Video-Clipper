@@ -35,9 +35,10 @@ Every sequence has a Scene row on the Timeline, under the Framing row (badge `SC
   clip is selected): its name, In and Out timecodes, Duration, and a Delete button. Drag a label's body to move it and its ends
   to trim it, as with captions.
 - **Delete:** right-click a label ▸ Delete Scene Label, or the Delete button in the editor.
-- **Look:** the labels use a caption track style (the Captions tab can change font, size, colour, box, outline, up/down and Bars
-  Free / In / Above for a scene track picked in its track list). The default puts each name in the middle of the top bar (at the
-  top of the picture when there is no bar) with an outline and no box.
+- **Look, per label:** the Look section of the editor sets the selected label's own font, size, colour, box, outline, Position
+  (top / middle / bottom), Align (left / centre / right), Up/down and Bars (Free / In / Above). Only what is changed differs from the
+  scene track's style, which the Captions tab's style strip also sets for a scene track picked in its track list. The default puts
+  each name in the middle of the top bar (at the top of the picture when there is no bar) with an outline and no box.
 - **Drawn:** over the picture, after the bars and the timecode and before the captions. They follow the track's eye and the
   export option "Include framing bars and timecode" (captions stay under "Burn in captions"). A nested sequence's labels show
   through in the sequence it is nested in, like its bars and timecode.
@@ -46,6 +47,8 @@ Every sequence has a Scene row on the Timeline, under the Framing row (badge `SC
 
 Commands: `scenes.add {text?, time?, seconds?, durationSeconds=5}` (Sequence ▸ Captions ▸ Add Scene Label at Playhead); then the
 `captions.*` set with `caption` naming the label (`captions.setText`, `captions.setTimes`, `captions.move`, `captions.trim`,
+`captions.setCaptionStyle {caption?, font?, size?, color?, background?, backgroundColor?, align?, anchor?, framing?, margin?, outline?,
+outlineColor?, reset?}`, where `null` for a setting goes back to the track's),
 `captions.delete`). The track's `role` is `sceneLabels` in `captions.list`.
 
 ## Commands

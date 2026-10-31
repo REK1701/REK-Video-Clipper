@@ -43,6 +43,7 @@ pub mod rek_cc;
 pub mod rek_models;
 pub mod rek_transcript;
 pub mod remix;
+pub mod scene_look;
 pub mod scopes;
 pub mod sequence_settings;
 pub mod settings;

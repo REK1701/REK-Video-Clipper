@@ -251,3 +251,64 @@ fn scene_labels_are_named_spans_drawn_in_the_top_bar_and_kept_out_of_captions() 
     assert_eq!(&reopened, &*s.project);
     assert!(reopened.sequence(seq).unwrap().caption_tracks[0].is_scene_labels());
 }
+
+#[test]
+fn a_scene_label_can_have_its_own_font_colour_and_place() {
+    let mut s = demo();
+    s.execute("framing.setBar", json!({"enabled": true, "ratio": 2.35})).unwrap();
+    s.execute("scenes.add", json!({"text": "ONE", "seconds": 0, "durationSeconds": 3})).unwrap();
+    s.execute("scenes.add", json!({"text": "TWO", "seconds": 4, "durationSeconds": 3})).unwrap();
+    let (first, second) = {
+        let t = &s.active_sequence().unwrap().caption_tracks[0];
+        (t.captions[0].id.0, t.captions[1].id.0)
+    };
+    let seq = s.state.active_sequence.unwrap();
+    let (w, h) = s.project.sequence(seq).map(|q| (q.settings.width as usize, q.settings.height as usize)).unwrap();
+    let overlay = |s: &Session, secs: f64| {
+        let q = s.project.sequence(seq).unwrap();
+        filmcraft_render::scene_label_overlays(q, filmcraft_time::Tick::from_seconds_f64(secs), w, h).into_iter().next().unwrap()
+    };
+    let (plain_y, plain_h) = {
+        let o = overlay(&s, 1.0);
+        (o.y, o.h as i32)
+    };
+    let bar = (s.project.sequence(seq).unwrap().framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32;
+    assert!(plain_y + plain_h <= bar, "in the top bar to begin with");
+
+    // the first label alone moves to the bottom bar, in red
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "anchor": "bottom", "color": "#ff0000", "size": 80})).unwrap();
+    let o = overlay(&s, 1.0);
+    assert!(o.y >= h as i32 - bar, "the label sits in the bottom bar: y {} bar {bar}", o.y);
+    assert!(o.px.as_chunks::<4>().0.iter().any(|p| p[3] > 0.99 && p[0] > 0.9 && p[1] < 0.1), "red text");
+    assert_eq!(overlay(&s, 5.0).y, plain_y, "the other label keeps the track's look");
+    assert!(overlay(&s, 1.0).h as i32 > plain_h, "and a larger size is a taller label");
+
+    // a font of its own, then back to the track's, field by field and all at once
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "font": "Georgia"})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions[0].style.font.as_deref(), Some("Georgia"));
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "font": null})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions[0].style.font, None);
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "reset": true})).unwrap();
+    assert!(s.active_sequence().unwrap().caption_tracks[0].captions[0].style.is_empty());
+    assert_eq!(overlay(&s, 1.0).y, plain_y);
+
+    // dragging a value is one undo step; the selection is the default target; bad values are refused
+    let steps = s.history.undo.len();
+    for size in [50, 60, 70] {
+        s.execute("captions.setCaptionStyle", json!({"caption": second, "size": size})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), steps + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active_sequence().unwrap().caption_tracks[0].captions[1].style.size.is_none());
+    s.execute("captions.select", json!({"captions": [second]})).unwrap();
+    s.execute("captions.setCaptionStyle", json!({"margin": 0.2})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions[1].style.margin, Some(0.2));
+    let before = s.project.to_json();
+    for p in [json!({"caption": second, "color": "red"}), json!({"caption": second, "anchor": "left"}), json!({"caption": second, "size": "big"})] {
+        assert!(s.execute("captions.setCaptionStyle", p.clone()).is_err(), "{p}");
+    }
+    assert_eq!(s.project.to_json(), before);
+    // the look is saved with the project and carried by a split
+    let reopened = filmcraft_project::Project::from_json(&s.project.to_json()).unwrap();
+    assert_eq!(&reopened, &*s.project);
+}

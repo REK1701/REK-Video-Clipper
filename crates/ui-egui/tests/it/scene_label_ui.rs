@@ -89,6 +89,21 @@ fn the_scene_row_is_always_there_and_a_right_click_adds_and_deletes_labels() {
 
     // the new label is selected and its editor fills the pane that holds Effect Controls
     assert!(d.has("properties.caption.text"), "the scene label editor is shown");
+
+    // its look is edited there too: a place of its own, then back to the track's
+    assert!(d.has("properties.scene.font") && d.has("properties.scene.color") && d.has("properties.scene.size"));
+    d.call("ui.click", json!({"id": "properties.scene.anchor.bottom"}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "properties.scene.align.left"}));
+    d.frames(3);
+    let look = d.exec("captions.list", json!({}));
+    let style = look["tracks"].as_array().unwrap().iter().find(|t| t["role"] == json!("sceneLabels")).unwrap()["captions"][0]["style"].clone();
+    assert_eq!((style["anchor"].clone(), style["align"].clone()), (json!("Bottom"), json!("Left")), "{style}");
+    d.call("ui.click", json!({"id": "properties.scene.reset"}));
+    d.frames(3);
+    let look = d.exec("captions.list", json!({}));
+    let style = look["tracks"].as_array().unwrap().iter().find(|t| t["role"] == json!("sceneLabels")).unwrap()["captions"][0]["style"].clone();
+    assert_eq!(style, json!({}), "back to the track's look");
     let ids = d.call("ui.elements", json!({"prefix": "timeline.caption."}));
     let block =
         ids.as_array().unwrap().iter().find_map(|e| e["id"].as_str().filter(|i| i.matches('.').count() == 2).map(str::to_string)).expect("the label's block");

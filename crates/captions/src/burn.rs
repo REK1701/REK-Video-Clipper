@@ -250,7 +250,7 @@ pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Optio
         return None;
     }
     let c = track.caption_at(t)?;
-    render_caption(c, &track.style, w, h)
+    render_caption(c, &c.style.apply(&track.style), w, h)
 }
 
 /// [`track_overlay`] placed against the sequence's Framing bars when the track's style asks for it
@@ -259,7 +259,9 @@ pub fn track_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Optio
 /// and margin put them.
 pub fn track_overlay_framed(track: &CaptionTrack, t: Tick, w: usize, h: usize, framing: &Framing) -> Option<Overlay> {
     let mut o = track_overlay(track, t, w, h)?;
-    if track.style.framing == CaptionFraming::Free || w == 0 || h == 0 {
+    // the caption's own look over the track's decides where it sits against the bars
+    let style = track.caption_at(t).map_or_else(|| track.style.clone(), |c| c.style.apply(&track.style));
+    if style.framing == CaptionFraming::Free || w == 0 || h == 0 {
         return Some(o);
     }
     let bar = (framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32;
@@ -269,7 +271,7 @@ pub fn track_overlay_framed(track: &CaptionTrack, t: Tick, w: usize, h: usize, f
     let (frame_h, oh) = (h as i32, o.h as i32);
     // a small gap between the captions and the bar's edge
     let gap = (h as f32 * 0.02).round() as i32;
-    let y = match (track.style.anchor, track.style.framing) {
+    let y = match (style.anchor, style.framing) {
         (CaptionAnchor::Bottom, CaptionFraming::InsideBars) => frame_h - bar + (bar - oh) / 2,
         (CaptionAnchor::Bottom, CaptionFraming::AboveBars) => frame_h - bar - gap - oh,
         (CaptionAnchor::Top, CaptionFraming::InsideBars) => (bar - oh) / 2,
@@ -292,7 +294,16 @@ mod tests {
     use filmcraft_project::{CaptionFormat, ClipId, TrackId};
 
     fn cap(text: &str) -> Caption {
-        Caption { id: ClipId(1), start: Tick(0), duration: Tick(100), text: text.into(), speaker: None, cue_id: None, settings: String::new() }
+        Caption {
+            id: ClipId(1),
+            start: Tick(0),
+            duration: Tick(100),
+            text: text.into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+            style: Default::default(),
+        }
     }
 
     #[test]
@@ -432,6 +443,7 @@ mod framing_tests {
             speaker: None,
             cue_id: None,
             settings: String::new(),
+            style: Default::default(),
         });
         t
     }

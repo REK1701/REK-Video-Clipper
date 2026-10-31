@@ -498,6 +498,7 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let track_idx = seq.caption_tracks.iter().position(|tr| tr.id == track_id).unwrap_or(0);
     let track_name = seq.caption_tracks.get(track_idx).map(|tr| tr.name.as_str()).unwrap_or_default();
     let scene = seq.caption_tracks.get(track_idx).is_some_and(|tr| tr.is_scene_labels());
+    let track_style = seq.caption_tracks.get(track_idx).map(|tr| tr.style.clone()).unwrap_or_default();
     let (rate, df) = (seq.settings.frame_rate, seq.settings.drop_frame);
     let tc = |x: filmcraft_time::Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
     let mut actions: Vec<(String, Value)> = Vec::new();
@@ -505,56 +506,61 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let (hr, _) = bui.allocate_exact_size(vec2(bui.available_width(), 30.0), Sense::hover());
     let heading = if scene { tl!("Scene label").to_string() } else { format!("C{} · {}", track_idx + 1, track_name) };
     bui.painter().text(pos2(hr.min.x, hr.center().y), Align2::LEFT_CENTER, heading, Tokens::semibold(12.5), t.text);
-    bui.label(egui::RichText::new(if scene { tl!("Name") } else { tl!("Text") }).size(12.0).color(t.text_dim));
-    let key = egui::Id::unique(("props-cap-text", c.id.0));
-    let mut buf = bui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.text.clone());
-    let resp = crate::widgets::accessible_name(
-        bui.add(egui::TextEdit::multiline(&mut buf).id(key.with("te")).desired_rows(3).desired_width(bui.available_width()).font(Tokens::ui(12.5))),
-        "Caption text",
-    );
-    app.auto.add("properties.caption.text", resp.rect, &c.text);
-    if resp.has_focus() {
-        bui.data_mut(|d| d.insert_temp(key, buf.clone()));
-    } else {
-        bui.data_mut(|d| d.remove::<String>(key));
-    }
-    if resp.lost_focus() && buf != c.text {
-        actions.push(("captions.setText".into(), json!({"caption": c.id.0, "text": buf})));
-    }
-    bui.add_space(8.0);
-    for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
-        bui.horizontal(|ui| {
-            ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(label).size(12.0).color(t.text_dim)));
-            let key = egui::Id::unique(("props-cap-tc", c.id.0, edge));
-            let mut buf = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| tc(val));
-            let resp = crate::widgets::accessible_name(
-                ui.add(egui::TextEdit::singleline(&mut buf).id(key.with("te")).desired_width(100.0).font(Tokens::mono(11.5))),
-                if edge == "in" { "In" } else { "Out" },
-            );
-            app.auto.add(&format!("properties.caption.{edge}"), resp.rect, &tc(val));
-            if resp.has_focus() {
-                ui.data_mut(|d| d.insert_temp(key, buf.clone()));
-            } else {
-                ui.data_mut(|d| d.remove::<String>(key));
-            }
-            if resp.lost_focus() && buf.trim() != tc(val) {
-                let k = if edge == "in" { "startTimecode" } else { "endTimecode" };
-                actions.push(("captions.setTimes".into(), json!({"caption": c.id.0, k: buf.trim()})));
-            }
-        });
-    }
-    bui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Duration")).size(12.0).color(t.text_dim)));
-        ui.label(egui::RichText::new(tc(c.duration)).font(Tokens::mono(11.5)).color(t.text));
-    });
-    if scene {
-        bui.add_space(8.0);
-        let r = bui.add(egui::Button::new(tl!("Delete Scene Label")));
-        app.auto.add("properties.caption.delete", r.rect, "Delete Scene Label");
-        if r.clicked() {
-            actions.push(("captions.delete".into(), json!({"caption": c.id.0})));
+    egui::ScrollArea::vertical().id_salt("props-caption-scroll").auto_shrink([false, false]).show(&mut bui, |bui| {
+        bui.label(egui::RichText::new(if scene { tl!("Name") } else { tl!("Text") }).size(12.0).color(t.text_dim));
+        let key = egui::Id::unique(("props-cap-text", c.id.0));
+        let mut buf = bui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.text.clone());
+        let resp = crate::widgets::accessible_name(
+            bui.add(egui::TextEdit::multiline(&mut buf).id(key.with("te")).desired_rows(3).desired_width(bui.available_width()).font(Tokens::ui(12.5))),
+            "Caption text",
+        );
+        app.auto.add("properties.caption.text", resp.rect, &c.text);
+        if resp.has_focus() {
+            bui.data_mut(|d| d.insert_temp(key, buf.clone()));
+        } else {
+            bui.data_mut(|d| d.remove::<String>(key));
         }
-    }
+        if resp.lost_focus() && buf != c.text {
+            actions.push(("captions.setText".into(), json!({"caption": c.id.0, "text": buf})));
+        }
+        bui.add_space(8.0);
+        for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
+            bui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(label).size(12.0).color(t.text_dim)));
+                let key = egui::Id::unique(("props-cap-tc", c.id.0, edge));
+                let mut buf = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| tc(val));
+                let resp = crate::widgets::accessible_name(
+                    ui.add(egui::TextEdit::singleline(&mut buf).id(key.with("te")).desired_width(100.0).font(Tokens::mono(11.5))),
+                    if edge == "in" { "In" } else { "Out" },
+                );
+                app.auto.add(&format!("properties.caption.{edge}"), resp.rect, &tc(val));
+                if resp.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(key, buf.clone()));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(key));
+                }
+                if resp.lost_focus() && buf.trim() != tc(val) {
+                    let k = if edge == "in" { "startTimecode" } else { "endTimecode" };
+                    actions.push(("captions.setTimes".into(), json!({"caption": c.id.0, k: buf.trim()})));
+                }
+            });
+        }
+        bui.horizontal(|ui| {
+            ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Duration")).size(12.0).color(t.text_dim)));
+            ui.label(egui::RichText::new(tc(c.duration)).font(Tokens::mono(11.5)).color(t.text));
+        });
+        if scene {
+            crate::panels::scene_look::controls(app, bui, c, &track_style, &mut actions);
+        }
+        if scene {
+            bui.add_space(8.0);
+            let r = bui.add(egui::Button::new(tl!("Delete Scene Label")));
+            app.auto.add("properties.caption.delete", r.rect, "Delete Scene Label");
+            if r.clicked() {
+                actions.push(("captions.delete".into(), json!({"caption": c.id.0})));
+            }
+        }
+    });
     run(app, ui, actions);
 }
 

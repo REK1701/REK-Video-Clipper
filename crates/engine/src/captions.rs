@@ -234,6 +234,7 @@ fn caption_json(s: &Session, c: &filmcraft_project::Caption) -> Value {
         "text": c.text,
         "speaker": c.speaker,
         "settings": c.settings,
+        "style": c.style,
     })
 }
 
@@ -457,6 +458,32 @@ pub fn commands() -> Vec<CommandSpec> {
                         Some("aboveBars") => y.framing = CaptionFraming::AboveBars,
                         Some(o) => return Err(bad("captions.setStyle", format!("unknown framing `{o}` (free, insideBars, aboveBars)"))),
                         None => {}
+                    }
+                    Ok(())
+                })?;
+                Ok(Value::Null)
+            },
+        ),
+        spec(
+            "captions.setCaptionStyle",
+            "Caption Style (One Caption)",
+            &[],
+            None,
+            r##"{"caption":id?,"captions":[id]?,"font":str|null?,"size":f32|null?,"color":"#rrggbb[aa]"|null?,"background":bool|null?,"backgroundColor":str|null?,"align":"left|center|right"|null?,"anchor":"top|middle|bottom"|null?,"framing":"free|insideBars|aboveBars"|null?,"margin":0..0.45|null?,"outline":f32|null?,"outlineColor":str|null?,"reset":bool?}"##,
+            has_captions,
+            |s, p| {
+                let ids = caption_ids(s, p);
+                if ids.is_empty() {
+                    return Err(bad("captions.setCaptionStyle", "no caption (pass `caption` or select one)"));
+                }
+                let over = overrides_from(p)?;
+                // dragging a number or a colour is one undo step
+                let merge = format!("captions.captionStyle.{}", ids.first().map_or(0, |c| c.0));
+                s.edit_sequence_as("Caption Style", Some(&merge), |q, _, _| {
+                    for id in &ids {
+                        let (tid, _) = q.find_caption(*id).ok_or(edit::EditError::NoItem(*id))?;
+                        let c = q.caption_track_mut(tid).and_then(|t| t.caption_mut(*id)).ok_or(edit::EditError::NoItem(*id))?;
+                        over.apply_to(&mut c.style);
                     }
                     Ok(())
                 })?;
@@ -699,3 +726,87 @@ fn show_all(s: &mut Session, on: bool) -> Result<Value> {
 
 #[cfg(test)]
 mod tests;
+
+/// What `captions.setCaptionStyle` changes: for each setting, nothing, "back to the track's" (`null`) or a new value.
+#[derive(Default)]
+struct StylePatch {
+    reset: bool,
+    font: Option<Option<String>>,
+    size: Option<Option<f32>>,
+    color: Option<Option<[u8; 4]>>,
+    background: Option<Option<bool>>,
+    background_color: Option<Option<[u8; 4]>>,
+    align: Option<Option<CaptionAlign>>,
+    anchor: Option<Option<CaptionAnchor>>,
+    framing: Option<Option<CaptionFraming>>,
+    margin: Option<Option<f32>>,
+    outline: Option<Option<f32>>,
+    outline_color: Option<Option<[u8; 4]>>,
+}
+
+/// `key` of `p`: absent is `None`, `null` is `Some(None)`, a value `parse` accepts is `Some(Some(v))`, anything else an error.
+fn patch_field<T>(p: &Value, key: &str, what: &str, parse: impl Fn(&Value) -> Option<T>) -> Result<Option<Option<T>>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => parse(v).map(|x| Some(Some(x))).ok_or_else(|| bad("captions.setCaptionStyle", format!("`{key}` must be {what}"))),
+    }
+}
+
+fn overrides_from(p: &Value) -> Result<StylePatch> {
+    let name = |v: &Value| v.as_str().map(str::to_string);
+    let float = |lo: f64, hi: f64| move |v: &Value| v.as_f64().filter(|x| x.is_finite()).map(|x| x.clamp(lo, hi) as f32);
+    Ok(StylePatch {
+        reset: bool_p(p, "reset").unwrap_or(false),
+        font: patch_field(p, "font", "a font name", name)?,
+        size: patch_field(p, "size", "a number", float(4.0, 400.0))?,
+        color: patch_field(p, "color", "a colour", parse_color)?,
+        background: patch_field(p, "background", "true or false", Value::as_bool)?,
+        background_color: patch_field(p, "backgroundColor", "a colour", parse_color)?,
+        align: patch_field(p, "align", "left, center or right", |v| match v.as_str()? {
+            "left" => Some(CaptionAlign::Left),
+            "center" => Some(CaptionAlign::Center),
+            "right" => Some(CaptionAlign::Right),
+            _ => None,
+        })?,
+        anchor: patch_field(p, "anchor", "top, middle or bottom", |v| match v.as_str()? {
+            "top" => Some(CaptionAnchor::Top),
+            "middle" => Some(CaptionAnchor::Middle),
+            "bottom" => Some(CaptionAnchor::Bottom),
+            _ => None,
+        })?,
+        framing: patch_field(p, "framing", "free, insideBars or aboveBars", |v| match v.as_str()? {
+            "free" => Some(CaptionFraming::Free),
+            "insideBars" => Some(CaptionFraming::InsideBars),
+            "aboveBars" => Some(CaptionFraming::AboveBars),
+            _ => None,
+        })?,
+        margin: patch_field(p, "margin", "a number", float(0.0, 0.45))?,
+        outline: patch_field(p, "outline", "a number", float(0.0, 40.0))?,
+        outline_color: patch_field(p, "outlineColor", "a colour", parse_color)?,
+    })
+}
+
+impl StylePatch {
+    fn apply_to(&self, o: &mut filmcraft_project::CaptionStyleOverride) {
+        if self.reset {
+            *o = Default::default();
+        }
+        fn set<T: Clone>(slot: &mut Option<T>, v: &Option<Option<T>>) {
+            if let Some(v) = v {
+                *slot = v.clone();
+            }
+        }
+        set(&mut o.font, &self.font);
+        set(&mut o.size, &self.size);
+        set(&mut o.color, &self.color);
+        set(&mut o.background, &self.background);
+        set(&mut o.background_color, &self.background_color);
+        set(&mut o.align, &self.align);
+        set(&mut o.anchor, &self.anchor);
+        set(&mut o.framing, &self.framing);
+        set(&mut o.margin, &self.margin);
+        set(&mut o.outline, &self.outline);
+        set(&mut o.outline_color, &self.outline_color);
+    }
+}

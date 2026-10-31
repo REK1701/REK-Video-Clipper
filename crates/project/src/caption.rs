@@ -142,6 +142,59 @@ impl Default for CaptionStyle {
     }
 }
 
+/// A caption's own look, laid over its track's [`CaptionStyle`]: only what is set differs from the track. Scene labels use
+/// it for a font, colour or place of their own; an empty one (the usual case) is not saved.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CaptionStyleOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<[u8; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<CaptionAlign>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<CaptionAnchor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub framing: Option<CaptionFraming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<[u8; 4]>,
+}
+
+impl CaptionStyleOverride {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    /// `base` with what this sets.
+    pub fn apply(&self, base: &CaptionStyle) -> CaptionStyle {
+        let mut s = base.clone();
+        if let Some(v) = &self.font {
+            s.font = v.clone();
+        }
+        s.size = self.size.unwrap_or(s.size);
+        s.color = self.color.unwrap_or(s.color);
+        s.background = self.background.unwrap_or(s.background);
+        s.background_color = self.background_color.unwrap_or(s.background_color);
+        s.align = self.align.unwrap_or(s.align);
+        s.anchor = self.anchor.unwrap_or(s.anchor);
+        s.framing = self.framing.unwrap_or(s.framing);
+        s.margin = self.margin.unwrap_or(s.margin);
+        s.outline = self.outline.unwrap_or(s.outline);
+        s.outline_color = self.outline_color.unwrap_or(s.outline_color);
+        s
+    }
+}
+
 /// One caption block on a caption track.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Caption {
@@ -160,6 +213,9 @@ pub struct Caption {
     /// WebVTT cue settings (`line:90% align:start`…), kept verbatim.
     #[serde(default)]
     pub settings: String,
+    /// This caption's own look over its track's style (empty for nearly all captions).
+    #[serde(default, skip_serializing_if = "CaptionStyleOverride::is_empty")]
+    pub style: CaptionStyleOverride,
 }
 
 impl Caption {
@@ -386,6 +442,7 @@ mod tests {
                 speaker: None,
                 cue_id: None,
                 settings: String::new(),
+                style: Default::default(),
             });
         }
         assert_eq!(t.caption_at(Tick(120)).unwrap().text, "c1");
@@ -407,6 +464,7 @@ mod tests {
                 speaker: None,
                 cue_id: None,
                 settings: String::new(),
+                style: Default::default(),
             });
         }
         let result = std::panic::catch_unwind(|| track.check());
