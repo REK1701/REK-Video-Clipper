@@ -382,6 +382,34 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
     }
     crate::panels::graphics::monitor_overlay(app, ui, pic, frame);
+    // A title on a track that is switched off (or turned off as a clip) is not in the picture, and cannot be picked in it:
+    // say so, with the way to bring it back.
+    if let Some((clip, it)) = &sel {
+        let off_track = app
+            .session
+            .active_sequence()
+            .and_then(|q| q.video_tracks.iter().find(|tr| tr.items.iter().any(|i| i.id == *clip)))
+            .filter(|tr| !tr.enabled)
+            .map(|tr| (tr.id, tr.name.clone()));
+        let why = match (&off_track, it.enabled) {
+            (Some((_, name)), _) => Some(format!("This title is hidden: its track ({name}) is switched off.")),
+            (None, false) => Some("This title is hidden: its clip is disabled.".to_string()),
+            _ => None,
+        };
+        if let Some(why) = why {
+            let bar = Rect::from_min_size(pic.min + vec2(8.0, 8.0), vec2((pic.width() - 16.0).max(0.0), 32.0));
+            ui.painter().rect_filled(bar, 8.0, t.panel_bg);
+            ui.painter().rect_stroke(bar, 8.0, Stroke::new(1.0, t.danger), StrokeKind::Inside);
+            ui.painter().text(pos2(bar.min.x + 10.0, bar.center().y), Align2::LEFT_CENTER, &why, Tokens::ui(12.0), t.text);
+            let button = Rect::from_min_size(pos2(bar.max.x - 130.0, bar.min.y + 2.0), vec2(124.0, 28.0));
+            if pill_at(ui, app, button, "titler.showTitle", "Show it", true) {
+                match off_track {
+                    Some((track, _)) => actions.push(("timeline.setTrack".into(), json!({"track": track.0, "enabled": true}))),
+                    None => actions.push(("clip.enable".into(), json!({"clips": [clip.0]}))),
+                }
+            }
+        }
+    }
     ui.painter().rect_stroke(pic.expand(2.0), 4.0, Stroke::new(2.0, t.btn_fill), StrokeKind::Outside);
 
     // ---- properties
@@ -477,7 +505,8 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 fn pill_at(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: &str, go: bool) -> bool {
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
     let resp = pill(&mut c, &app.tokens.clone(), label, if go { Kind::Go } else { Kind::Normal }, true);
-    app.auto.add(id, r, label);
+    // (the button is as wide as its label, not the room given to it)
+    app.auto.add(id, resp.rect, label);
     resp.clicked()
 }
 

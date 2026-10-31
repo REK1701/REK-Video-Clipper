@@ -139,3 +139,23 @@ fn double_clicking_a_title_on_the_timeline_opens_the_designer_on_it() {
     assert!(d.label_of("titler.save").is_some(), "the designer opened: {:?}", d.elements("titler."));
     assert_eq!(d.label_of("titler.text").as_deref(), Some("Double me"));
 }
+
+#[test]
+fn a_title_on_a_switched_off_track_says_so_and_can_be_shown() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Hidden", "seconds": 4}))["clip"].as_u64().unwrap();
+    let track = {
+        let s = d.harness.state().session.active_sequence().unwrap().clone();
+        s.video_tracks.iter().find(|t| t.items.iter().any(|i| i.id.0 == clip)).unwrap().id.0
+    };
+    d.exec("timeline.setTrack", json!({"track": track, "enabled": false}));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    assert!(d.label_of("titler.showTitle").is_some(), "the designer says the title is hidden: {:?}", d.elements("titler."));
+    d.call("ui.click", json!({"id": "titler.showTitle"}));
+    d.frames(6);
+    assert!(d.label_of("titler.showTitle").is_none(), "and the notice goes once the track is on");
+    let on = d.harness.state().session.active_sequence().unwrap().video_tracks.iter().find(|t| t.id.0 == track).unwrap().enabled;
+    assert!(on, "the track was switched on");
+}
