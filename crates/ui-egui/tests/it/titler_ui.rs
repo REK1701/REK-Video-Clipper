@@ -182,3 +182,21 @@ fn moving_the_title_on_the_timeline_does_not_move_it_in_the_designer() {
     d.frames(8);
     assert_eq!(handle(&mut d), before, "the designer still shows the title where it was laid out");
 }
+
+/// On the Timeline a title is one layer like any other: Effect Controls lists Motion, Opacity and Time Remapping (and effects
+/// added to it), not its text and shape settings, which belong to the Title Designer.
+#[test]
+fn effect_controls_does_not_list_a_titles_text_and_shape_settings() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Not here", "seconds": 4}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newShape", json!({"clip": clip, "shape": "rectangle"}));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.frames(6);
+    d.call("ui.click", json!({"id": "panel.tab.EffectControls"}));
+    d.frames(6);
+    let ids: Vec<String> = d.elements("effectControls.").into_iter().map(|(i, _)| i).collect();
+    for standard in ["effectControls.effect.motion", "effectControls.effect.opacity"] {
+        assert!(ids.iter().any(|i| i == standard), "{standard} is listed: {ids:?}");
+    }
+    assert!(ids.iter().all(|i| !i.contains("graphic_")), "a title's text and shape layers are not in Effect Controls: {ids:?}");
+}

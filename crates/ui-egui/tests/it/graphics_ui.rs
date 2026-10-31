@@ -215,30 +215,23 @@ fn choice_and_stroke_width_accessible_names_follow_language() {
     filmcraft_ui_egui::i18n::set_current(filmcraft_ui_egui::i18n::Language::En);
 }
 
-/// Effect Controls' Text parameter (graphic layers' Source Text / name / font fields) names its
-/// text editor with the translated parameter label, like the boolean and choice arms.
+/// A title's text layer is edited in the Title Designer and the Properties panel, not in Effect Controls: on the Timeline the
+/// title is one layer like any other (Motion, Opacity, Time Remapping), whatever the interface language.
 #[test]
-fn effect_controls_text_accessible_name_follows_language() {
+fn effect_controls_does_not_list_a_titles_text_layer() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
     let clip = d.exec("graphics.newText", json!({"text": "Night Drive"}))["clip"].as_u64().unwrap();
     d.exec("timeline.select", json!({"clips": [clip]}));
     d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
     d.frames(4);
-
     d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "es"}));
     d.frames(4);
     let es = filmcraft_ui_egui::i18n::Language::Es;
-    assert_eq!(
-        d.harness.get_by_role_and_label(Role::TextInput, es.tr("Source Text")).value().as_deref(),
-        Some("Night Drive"),
-        "the translated accessible name and the same value"
-    );
-    let elements = d.ok("ui.elements", json!({"prefix": "effectControls.text."}));
-    assert!(
-        elements.as_array().unwrap().iter().any(|e| e["id"].as_str().is_some_and(|id| id.ends_with(".text"))),
-        "the Source Text automation id is unchanged: {elements}"
-    );
+    assert!(d.harness.query_by_role_and_label(Role::TextInput, es.tr("Source Text")).is_none(), "no Source Text editor in Effect Controls");
+    let elements = d.ok("ui.elements", json!({"prefix": "effectControls."}));
+    assert!(elements.as_array().unwrap().iter().any(|e| e["id"] == json!("effectControls.effect.motion")), "Motion is listed: {elements}");
+    assert!(elements.as_array().unwrap().iter().all(|e| !e["id"].as_str().unwrap_or("").contains("graphic_")), "no layer sections: {elements}");
     filmcraft_ui_egui::i18n::set_current(filmcraft_ui_egui::i18n::Language::En);
 }
 

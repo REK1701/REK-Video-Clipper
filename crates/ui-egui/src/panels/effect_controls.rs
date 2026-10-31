@@ -72,7 +72,7 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     }
     let mut keys = Vec::new();
     for (clip, it, _) in selected_clips(app) {
-        for (effect, e) in it.effects.iter().enumerate() {
+        for (effect, e) in it.effects.iter().enumerate().filter(|(_, e)| !filmcraft_project::graphic::is_layer(e)) {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             for (param, p) in &e.params {
                 keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
@@ -206,6 +206,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let mut after_fixed = false;
             for idx in order {
                 let e = &it.effects[idx];
+                // a title's text and shape layers are edited in the Title Designer, not here: on the Timeline a title is
+                // one layer like any other, with Motion, Opacity and the effects added to it
+                if filmcraft_project::graphic::is_layer(e) {
+                    continue;
+                }
                 let Some(def) = e.def() else { continue };
                 // the first effect added from the library after the fixed ones gets a line on top
                 // (#2328); drawn on its edge, so no row moves
