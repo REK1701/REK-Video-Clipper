@@ -30,6 +30,8 @@ pub struct TitlerUi {
     name_for: Option<u64>,
     /// The title the object list was last pointed at: a title opened with nothing picked in it gets its front text picked once.
     picked_for: Option<u64>,
+    /// The project as the designer draws it (the open title as authored), kept for the revision and title it was made for.
+    authored: Option<(u64, u64, std::sync::Arc<filmcraft_project::Project>)>,
 }
 
 pub fn open(app: &mut FilmcraftApp) {
@@ -370,7 +372,12 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let frame = app.session.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
     let pic = crate::panels::monitor::fit(canvas.shrink(4.0), frame.0 as f32, frame.1 as f32);
     ui.painter().rect_filled(canvas, 12.0, t.monitor_bg);
-    if let Some((tex, _)) = app.program_pic {
+    let picture = match &sel {
+        Some((clip, _)) => designer_picture(app, ui.ctx(), *clip, pic.width()),
+        None => None,
+    }
+    .or(app.program_pic.map(|(t, _)| t));
+    if let Some(tex) = picture {
         ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     } else {
         ui.painter().rect_filled(pic, 0.0, t.panel_bg);
@@ -381,8 +388,10 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             ui.painter().rect_stroke(Rect::from_center_size(pic.center(), pic.size() * f), 0.0, Stroke::new(1.0, c), StrokeKind::Middle);
         }
     }
+    app.gfx_authored = true;
     crate::panels::graphics::monitor_overlay(app, ui, pic, frame);
-    // A title on a track that is switched off (or turned off as a clip) is not in the picture, and cannot be picked in it:
+    app.gfx_authored = false;
+    // A title on a track that is switched off (or turned off as a clip) is drawn here to be edited, but is not in the film:
     // say so, with the way to bring it back.
     if let Some((clip, it)) = &sel {
         let off_track = app
@@ -392,8 +401,8 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             .filter(|tr| !tr.enabled)
             .map(|tr| (tr.id, tr.name.clone()));
         let why = match (&off_track, it.enabled) {
-            (Some((_, name)), _) => Some(format!("This title is hidden: its track ({name}) is switched off.")),
-            (None, false) => Some("This title is hidden: its clip is disabled.".to_string()),
+            (Some((_, name)), _) => Some(format!("Not in the film: its track ({name}) is switched off. Shown here for editing.")),
+            (None, false) => Some("Not in the film: its clip is disabled. Shown here for editing.".to_string()),
             _ => None,
         };
         if let Some(why) = why {
@@ -402,7 +411,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             ui.painter().rect_stroke(bar, 8.0, Stroke::new(1.0, t.danger), StrokeKind::Inside);
             ui.painter().text(pos2(bar.min.x + 10.0, bar.center().y), Align2::LEFT_CENTER, &why, Tokens::ui(12.0), t.text);
             let button = Rect::from_min_size(pos2(bar.max.x - 130.0, bar.min.y + 2.0), vec2(124.0, 28.0));
-            if pill_at(ui, app, button, "titler.showTitle", "Show it", true) {
+            if pill_at(ui, app, button, "titler.showTitle", "Turn it on", true) {
                 match off_track {
                     Some((track, _)) => actions.push(("timeline.setTrack".into(), json!({"track": track.0, "enabled": true}))),
                     None => actions.push(("clip.enable".into(), json!({"clips": [clip.0]}))),
@@ -770,4 +779,44 @@ fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clip: ClipI
             }
         });
     });
+}
+
+/// The picture the designer edits on: the sequence at the playhead with the open title as authored (its clip on, at full
+/// strength, with untouched Motion and Opacity and without the effects added to it). Moving or fading the title on the Timeline
+/// changes where it sits in the film, never how it is laid out in here. `None` until the first frame is drawn.
+fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, width: f32) -> Option<egui::TextureId> {
+    let seq_id = app.session.state.active_sequence?;
+    let rev = app.session.revision;
+    let project = match &app.rek.titler.authored {
+        Some((r, c, p)) if *r == rev && *c == clip.0 => p.clone(),
+        _ => {
+            let mut p = (*app.session.project).clone();
+            let size = match p.item(p.sequence(seq_id)?.find_item(clip)?.1.item).map(|i| &i.kind) {
+                Some(filmcraft_project::ItemKind::Graphic { width, height, .. }) => (*width, *height),
+                _ => return None,
+            };
+            let q = p.sequence_mut(seq_id)?;
+            let frame = (q.settings.width, q.settings.height);
+            let (track, it) = q.find_item(clip).map(|(t, it)| (t, it.clone()))?;
+            *q.find_item_mut(clip)?.1 = crate::panels::graphics::authored_clip(&it, frame, size);
+            q.track_mut(track)?.enabled = true;
+            let p = std::sync::Arc::new(p);
+            app.rek.titler.authored = Some((rev, clip.0, p.clone()));
+            p
+        }
+    };
+    let q = project.sequence(seq_id)?;
+    let rate = q.settings.frame_rate;
+    let frame = rate.frame_at(app.session.playhead());
+    let scale = crate::panels::monitor::quantize_scale((width * ctx.pixels_per_point() / q.settings.width.max(1) as f32).clamp(1.0 / 32.0, 1.0));
+    // a key of its own: never the Program monitor's frame of the same time
+    let key = crate::frames::FrameKey {
+        target: crate::frames::Target::SequenceLive(seq_id),
+        frame,
+        size: (scale * 1000.0) as u32,
+        revision: rev ^ 0x4000_0000_0000_0000 ^ (clip.0 << 20),
+        draft: false,
+    };
+    app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
+    crate::panels::monitor::cpu_texture(app, ctx, "titler-picture", key, &[], crate::state::DisplayMode::Composite).0
 }

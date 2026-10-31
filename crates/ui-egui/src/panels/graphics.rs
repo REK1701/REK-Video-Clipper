@@ -47,7 +47,7 @@ mod properties;
 mod text_edit;
 
 pub use canvas::visible_layers;
-pub(crate) use canvas::{frame_to_screen, unscale};
+pub(crate) use canvas::{authored_clip, frame_to_screen, unscale};
 use canvas::{screen_scale, sp};
 pub(crate) use handles::handle_points;
 #[cfg(test)]

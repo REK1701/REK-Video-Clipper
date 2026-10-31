@@ -24,17 +24,17 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
     let screen = frame_to_screen(pic, frame);
     let mut out = Vec::new();
     for tr in seq.video_tracks.iter().rev() {
-        if !tr.enabled {
+        if !tr.enabled && !app.gfx_authored {
             continue;
         }
         let Some(it) = tr.item_at(t) else { continue };
-        if !it.enabled {
+        if !it.enabled && !app.gfx_authored {
             continue;
         }
         let Some(ItemKind::Graphic { width, height, .. }) = app.session.project.item(it.item).map(|p| &p.kind) else { continue };
         let size = (*width, *height);
         let mt = it.source_time_at(t);
-        let base = screen.then_apply(&filmcraft_render::motion_matrix(seq, it, size, None, mt));
+        let base = screen.then_apply(&clip_motion(app, seq, it, size, mt));
         let idx = layer_indices(&it.effects);
         for (li, &ei) in idx.iter().enumerate().rev() {
             if let Some(spec) = eval_layer(&it.effects[ei], mt, size).filter(|s| s.enabled) {
@@ -56,7 +56,7 @@ pub(super) fn canvas_target(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) ->
         && let Some(seq) = app.session.active_sequence()
         && let Some(ItemKind::Graphic { width, height, .. }) = app.session.project.item(it.item).map(|p| &p.kind)
     {
-        let m = screen.then_apply(&filmcraft_render::motion_matrix(seq, &it, (*width, *height), None, it.source_time_at(t)));
+        let m = screen.then_apply(&clip_motion(app, seq, &it, (*width, *height), it.source_time_at(t)));
         return (Some(c), m);
     }
     (None, screen)
@@ -74,4 +74,35 @@ pub(super) fn anchor_screen(v: &LayerView) -> Pos2 {
 /// A screen offset in the units `m` maps to the screen (its translation left out).
 pub(crate) fn unscale(m: &Affine, off: egui::Vec2) -> Vec2 {
     Affine { e: 0.0, f: 0.0, ..*m }.inverse().map(|i| i.apply(Vec2::new(off.x as f64, off.y as f64))).unwrap_or_default()
+}
+
+/// Where a title clip's canvas sits in the sequence frame: through the clip's Motion, as on the Timeline, or, while the Title
+/// Designer draws ([`FilmcraftApp::gfx_authored`]), as authored, untouched by the clip's Motion.
+fn clip_motion(app: &FilmcraftApp, seq: &filmcraft_project::Sequence, it: &TrackItem, size: (u32, u32), mt: filmcraft_time::Tick) -> Affine {
+    if app.gfx_authored {
+        let a = authored_clip(it, (seq.settings.width, seq.settings.height), size);
+        filmcraft_render::motion_matrix(seq, &a, size, None, mt)
+    } else {
+        filmcraft_render::motion_matrix(seq, it, size, None, mt)
+    }
+}
+
+/// A title clip as the Title Designer shows it: on and at full strength, with the standard Motion and Opacity of an untouched
+/// clip and none of the effects added to it. What the clip is given on the Timeline (moved, scaled, faded, blurred) is the
+/// timeline's business; the designer edits the title itself.
+pub(crate) fn authored_clip(it: &TrackItem, frame: (u32, u32), size: (u32, u32)) -> TrackItem {
+    let mut c = it.clone();
+    c.enabled = true;
+    c.scale_to_frame = false;
+    c.effects.retain(|e| filmcraft_project::graphic::is_layer(e) || matches!(e.effect.as_str(), "motion" | "opacity" | "time_remap"));
+    for e in &mut c.effects {
+        if matches!(e.effect.as_str(), "motion" | "opacity")
+            && let Some(def) = filmcraft_project::find_effect(&e.effect)
+        {
+            let mut fresh = def.instance();
+            filmcraft_project::resolve_auto_points(&mut fresh, frame, size);
+            *e = fresh;
+        }
+    }
+    c
 }

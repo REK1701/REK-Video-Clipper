@@ -319,6 +319,8 @@ pub struct FilmcraftApp {
     pub(crate) program_shown: Option<FrameKey>,
     /// The texture and frame size of the Program monitor's picture (the title designer shows it).
     pub(crate) program_pic: Option<(egui::TextureId, (u32, u32))>,
+    /// Set while the Title Designer draws its overlay: graphic layers are placed as authored, untouched by their clip's Motion.
+    pub(crate) gfx_authored: bool,
     /// Consecutive frames the timeline zoom / scroll has been at rest. `ui.elements` answers from
     /// the frame before the last one, so its timeline rects are final from 2 on.
     pub(crate) timeline_still: u32,

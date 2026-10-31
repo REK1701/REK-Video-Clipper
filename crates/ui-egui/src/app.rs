@@ -98,6 +98,7 @@ impl FilmcraftApp {
             monitor_asked: HashMap::new(),
             program_shown: None,
             program_pic: None,
+            gfx_authored: false,
             timeline_still: 0,
             input_waiters: Vec::new(),
             styled: false,

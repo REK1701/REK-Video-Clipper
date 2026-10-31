@@ -159,3 +159,26 @@ fn a_title_on_a_switched_off_track_says_so_and_can_be_shown() {
     let on = d.harness.state().session.active_sequence().unwrap().video_tracks.iter().find(|t| t.id.0 == track).unwrap().enabled;
     assert!(on, "the track was switched on");
 }
+
+/// The designer edits a title as authored: moving it with the clip's Motion on the Timeline (or fading it) changes where it sits
+/// in the film, never the place of its objects or its handles in the designer.
+#[test]
+fn moving_the_title_on_the_timeline_does_not_move_it_in_the_designer() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Steady", "seconds": 4}))["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(8);
+    let handle = |d: &mut Driver| {
+        let el = d.call("ui.elements", json!({"prefix": format!("program.layer.{clip}.0.handle.0")}));
+        el.as_array().and_then(|a| a.first()).map(|e| e["rect"].clone()).unwrap_or(Value::Null)
+    };
+    let before = handle(&mut d);
+    assert!(!before.is_null(), "the text's handles are on the designer's picture");
+    // move, scale and fade the title as a whole, the way Effect Controls ▸ Motion and Opacity do
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 40.0}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "rotation", "value": 25.0}));
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": 30.0}));
+    d.frames(8);
+    assert_eq!(handle(&mut d), before, "the designer still shows the title where it was laid out");
+}
