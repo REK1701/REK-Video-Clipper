@@ -27,23 +27,26 @@ framing in every nest. The export option "Include framing bars and timecode" gov
 a nest's framing is its picture, like a nest's captions.
 
 ## Scene labels
-A scene label track names stretches of the sequence ("Scene 3 - Kitchen"). It is a caption track with the Scene labels
-role, so it is edited like captions (the Text panel's Captions tab, the Timeline's caption lanes, move, trim, split,
-copy) and styled like them (font, size, colour, box, outline, up/down, Bars Free / In / Above).
-- **Add one:** Sequence ▸ Captions ▸ Add Scene Label Track, or the track picker in the Captions tab ▸ New scene label
-  track. A sequence can have several; each shows in an amber lane.
-- **Place names:** at the playhead with the Captions tab's + button, then trim the block's ends on the Timeline. Names can
-  differ along the sequence, with gaps between them.
-- **Where they are drawn:** over the picture and the bars, after the bars and the timecode and before the captions.
-  The default style puts them in the middle of the top bar (above the picture when there is no bar) with an outline and no
-  box. Change Bars to "Above" to sit on the picture's top edge, or "Free" to place them anywhere on the frame.
-- **With the framing:** they follow the track's eye on its own lane and the export
-  option "Include framing bars and timecode" (captions stay under "Burn in captions"). A nested sequence's labels show
+Every sequence has a Scene row on the Timeline, under the Framing row (badge `SC`), for naming stretches of the sequence
+("Scene 3 - Kitchen"). It is always there; its track in the project is made when the first label is added.
+- **Add:** right-click the Scene row ▸ Add Scene Label. The label goes in at the playhead, 5 seconds long (cut short at the next
+  label), named "Scene 1", "Scene 2"… and is selected. It cannot start inside another label.
+- **Edit:** the selected label is edited in the pane that holds Effect Controls (the left-hand pane of the Edit workspace, when no
+  clip is selected): its name, In and Out timecodes, Duration, and a Delete button. Drag a label's body to move it and its ends
+  to trim it, as with captions.
+- **Delete:** right-click a label ▸ Delete Scene Label, or the Delete button in the editor.
+- **Look:** the labels use a caption track style (the Captions tab can change font, size, colour, box, outline, up/down and Bars
+  Free / In / Above for a scene track picked in its track list). The default puts each name in the middle of the top bar (at the
+  top of the picture when there is no bar) with an outline and no box.
+- **Drawn:** over the picture, after the bars and the timecode and before the captions. They follow the track's eye and the
+  export option "Include framing bars and timecode" (captions stay under "Burn in captions"). A nested sequence's labels show
   through in the sequence it is nested in, like its bars and timecode.
-- **Not captions:** they are left out of caption files and of Export Captions, and they never make the sequence longer.
+- **Not captions:** they are left out of caption files and Export Captions, are not counted as caption tracks, and never make the
+  sequence longer.
 
-Commands: `captions.newSceneTrack {name?}`, then `captions.add {track, text, seconds, durationSeconds}` and the rest of the
-`captions.*` set with `track` naming the scene track; the track's `role` is `sceneLabels`.
+Commands: `scenes.add {text?, time?, seconds?, durationSeconds=5}` (Sequence ▸ Captions ▸ Add Scene Label at Playhead); then the
+`captions.*` set with `caption` naming the label (`captions.setText`, `captions.setTimes`, `captions.move`, `captions.trim`,
+`captions.delete`). The track's `role` is `sceneLabels` in `captions.list`.
 
 ## Commands
 `framing.setBar {enabled?, ratio | preset?, color?}`, `framing.setVisible {visible?}` (no parameter toggles),

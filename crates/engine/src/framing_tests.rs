@@ -182,14 +182,29 @@ fn scene_labels_are_named_spans_drawn_in_the_top_bar_and_kept_out_of_captions() 
     let length = s.active_sequence().unwrap().duration();
     s.execute("captions.newTrack", json!({})).unwrap();
     s.execute("captions.add", json!({"text": "A caption", "seconds": 0, "durationSeconds": 2})).unwrap();
-    let scenes = s.execute("captions.newSceneTrack", json!({})).unwrap()["track"].as_u64().unwrap();
-    // the scene track is the new top one, and a command that names no track still means the captions
-    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].id.0, scenes);
+    // no scene label track until the first label; it is then made, on top of the caption tracks
+    assert!(s.active_sequence().unwrap().caption_tracks.iter().all(|t| !t.is_scene_labels()));
+    s.execute("scenes.add", json!({"text": "Scene 1 - Kitchen", "seconds": 0, "durationSeconds": 3})).unwrap();
+    let scenes = s.active_sequence().unwrap().caption_tracks[0].id.0;
+    assert!(s.active_sequence().unwrap().caption_tracks[0].is_scene_labels());
+    assert_eq!(s.state.caption_selection.len(), 1, "the new label is selected for the editor");
+    // a command that names no track still means the captions
     assert_eq!(s.active_sequence().unwrap().default_caption_track().unwrap().role, filmcraft_project::CaptionRole::Captions);
-    for (text, at, dur) in [("Scene 1 - Kitchen", 0.0, 3.0), ("Scene 2 - Garden", 5.0, 3.0)] {
-        s.execute("captions.add", json!({"track": scenes, "text": text, "seconds": at, "durationSeconds": dur})).unwrap();
-    }
-    assert!(s.active_sequence().unwrap().caption_tracks[1].captions.iter().all(|c| c.text == "A caption"), "the captions did not land on the scene track");
+    s.execute("scenes.add", json!({"text": "Scene 2 - Garden", "seconds": 5, "durationSeconds": 3})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks.iter().filter(|t| t.is_scene_labels()).count(), 1, "one scene track");
+    // a label cannot start inside another, and one with no text is named for its place
+    assert!(s.execute("scenes.add", json!({"seconds": 1})).is_err());
+    s.execute("scenes.add", json!({"seconds": 9})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions[2].text, "Scene 3");
+    s.execute("captions.delete", json!({"caption": s.state.caption_selection[0].0})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.len(), 2, "a label is deleted on its own");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.len(), 3, "and the delete is one undo step");
+    s.execute("captions.delete", json!({"caption": s.active_sequence().unwrap().caption_tracks[0].captions[2].id.0})).unwrap();
+    // a captions command with no track still finds the captions, not the scene track
+    s.execute("captions.add", json!({"text": "Second caption", "seconds": 6, "durationSeconds": 1})).unwrap();
+    assert!(s.active_sequence().unwrap().caption_tracks[0].captions.iter().all(|c| c.text.starts_with("Scene")));
+    assert!(s.active_sequence().unwrap().caption_tracks[1].captions.iter().any(|c| c.text == "Second caption"), "the caption did not land on the scene track");
 
     // different names at different times, nothing between them
     assert!(scene_overlay_rows(&s, 1.0).is_some());

@@ -41,7 +41,7 @@ pub(super) fn new_track_at(seq: &Sequence, layout: &Layout, y: f32, vh: f32, ah:
     if layout.row_at(y).is_some() {
         return None;
     }
-    let cap_n = seq.caption_tracks.len();
+    let cap_n = crate::panels::timeline_captions::caption_lane_count(seq);
     let tracks_top = layout.content.min.y + if cap_n > 0 { cap_n as f32 * crate::panels::timeline_captions::ROW_H + DIVIDER_H } else { 0.0 };
     let band = |y0: f32, y1: f32| Rect::from_min_max(pos2(layout.content.min.x, y0), pos2(layout.content.max.x, y1));
     if y < layout.split_y {

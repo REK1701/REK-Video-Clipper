@@ -90,7 +90,8 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     };
     let mut actions: Vec<(String, Value)> = Vec::new();
-    if seq.caption_tracks.is_empty() {
+    // (the scene label track has its own row on the Timeline and editor; it does not count as a caption track)
+    if seq.caption_tracks.iter().all(|tr| tr.is_scene_labels()) {
         let c = rect.center();
         icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 70.0), vec2(40.0, 40.0)), Icon::Captions, t.text_dim);
         ui.painter().text(c - vec2(0.0, 30.0), Align2::CENTER_CENTER, tl!("Add captions"), Tokens::semibold(16.0), t.text);
@@ -119,7 +120,8 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let tc = |x: filmcraft_time::Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
     // the track shown: the one holding the first selected caption, else C1
     let sel = app.session.state.caption_selection.clone();
-    let track_idx = sel.first().and_then(|c| seq.caption_tracks.iter().position(|tr| tr.caption(*c).is_some())).unwrap_or(0);
+    let first_real = seq.caption_tracks.iter().position(|tr| !tr.is_scene_labels()).unwrap_or(0);
+    let track_idx = sel.first().and_then(|c| seq.caption_tracks.iter().position(|tr| tr.caption(*c).is_some())).unwrap_or(first_real);
     let track_idx = ui.ctx().data(|d| d.get_temp::<usize>(egui::Id::unique("text-cap-track"))).filter(|i| *i < seq.caption_tracks.len()).unwrap_or(track_idx);
     let track = &seq.caption_tracks[track_idx];
 
@@ -145,11 +147,6 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if ui.button(tlf!("New {format} track", format = crate::i18n::t(f.label()))).clicked() {
                 actions.push(("captions.newTrack".into(), json!({"format": f.label()})));
             }
-        }
-        let r = ui.button(tl!("New scene label track"));
-        app.auto.add("text.captions.newSceneTrack", r.rect, "New scene label track");
-        if r.clicked() {
-            actions.push(("captions.newSceneTrack".into(), json!({})));
         }
     });
     x = picker.max.x + 8.0;
@@ -479,6 +476,17 @@ pub fn caption_selected(app: &FilmcraftApp) -> bool {
     app.session.active_sequence().is_some_and(|q| app.session.state.caption_selection.iter().any(|c| q.find_caption(*c).is_some()))
 }
 
+/// Whether the first selected caption is a scene label, so Effect Controls shows its editor ([`caption_properties`]).
+pub fn scene_label_selected(app: &FilmcraftApp) -> bool {
+    let Some(q) = app.session.active_sequence() else { return false };
+    app.session
+        .state
+        .caption_selection
+        .iter()
+        .find_map(|c| q.find_caption(*c))
+        .is_some_and(|(track, _)| q.caption_track(track).is_some_and(|t| t.is_scene_labels()))
+}
+
 /// The Properties panel for the first selected caption (#1846): its text and in/out timecodes,
 /// edited with the same `captions.*` commands as the Captions tab. The style belongs to the caption
 /// track and stays in the Captions tab.
@@ -489,13 +497,15 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let Some((track_id, c)) = app.session.state.caption_selection.iter().find_map(|id| seq.find_caption(*id)) else { return };
     let track_idx = seq.caption_tracks.iter().position(|tr| tr.id == track_id).unwrap_or(0);
     let track_name = seq.caption_tracks.get(track_idx).map(|tr| tr.name.as_str()).unwrap_or_default();
+    let scene = seq.caption_tracks.get(track_idx).is_some_and(|tr| tr.is_scene_labels());
     let (rate, df) = (seq.settings.frame_rate, seq.settings.drop_frame);
     let tc = |x: filmcraft_time::Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
     let mut actions: Vec<(String, Value)> = Vec::new();
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 8.0))).id_salt("props-caption"));
     let (hr, _) = bui.allocate_exact_size(vec2(bui.available_width(), 30.0), Sense::hover());
-    bui.painter().text(pos2(hr.min.x, hr.center().y), Align2::LEFT_CENTER, format!("C{} · {}", track_idx + 1, track_name), Tokens::semibold(12.5), t.text);
-    bui.label(egui::RichText::new(tl!("Text")).size(12.0).color(t.text_dim));
+    let heading = if scene { tl!("Scene label").to_string() } else { format!("C{} · {}", track_idx + 1, track_name) };
+    bui.painter().text(pos2(hr.min.x, hr.center().y), Align2::LEFT_CENTER, heading, Tokens::semibold(12.5), t.text);
+    bui.label(egui::RichText::new(if scene { tl!("Name") } else { tl!("Text") }).size(12.0).color(t.text_dim));
     let key = egui::Id::unique(("props-cap-text", c.id.0));
     let mut buf = bui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.text.clone());
     let resp = crate::widgets::accessible_name(
@@ -537,6 +547,14 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
         ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Duration")).size(12.0).color(t.text_dim)));
         ui.label(egui::RichText::new(tc(c.duration)).font(Tokens::mono(11.5)).color(t.text));
     });
+    if scene {
+        bui.add_space(8.0);
+        let r = bui.add(egui::Button::new(tl!("Delete Scene Label")));
+        app.auto.add("properties.caption.delete", r.rect, "Delete Scene Label");
+        if r.clicked() {
+            actions.push(("captions.delete".into(), json!({"caption": c.id.0})));
+        }
+    }
     run(app, ui, actions);
 }
 

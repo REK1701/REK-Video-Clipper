@@ -17,8 +17,9 @@ use crate::theme::Tokens;
 
 /// Height of the Framing row.
 pub const ROW_H: f32 = 28.0;
-/// Height of the Framing row and the strip under it: the Timeline reserves it between the ruler and the tracks.
-pub const BLOCK_H: f32 = ROW_H + DIVIDER_H;
+/// The Framing row and the Scene label row under it, each with the strip below: the Timeline reserves it between the ruler
+/// and the tracks.
+pub const BLOCK_H: f32 = ROW_H + DIVIDER_H + super::timeline_captions::ROW_H + DIVIDER_H;
 /// The badge colour of the track.
 const BADGE: Color32 = Color32::from_rgb(0x2f, 0x8f, 0x83);
 

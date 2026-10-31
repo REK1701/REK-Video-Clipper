@@ -55,6 +55,7 @@ mod project_panel_ui;
 mod properties_scroll_ui;
 mod remix_ui;
 mod render_dialog_ui;
+mod scene_label_ui;
 mod scripted;
 mod sequence_tabs_ui;
 mod sequence_ui;

@@ -137,6 +137,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             crate::panels::transition_controls::effect_controls(app, ui, rect, id);
             return;
         }
+        // a scene label picked in the Timeline is edited here, where a clip's controls would be
+        if crate::panels::text::scene_label_selected(app) {
+            crate::panels::text::caption_properties(app, ui, rect);
+            return;
+        }
         crate::dock::placeholder(ui, rect, &t, tl!("(no clip selected)"));
         return;
     };

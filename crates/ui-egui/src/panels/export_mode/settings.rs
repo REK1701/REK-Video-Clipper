@@ -220,7 +220,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
         .active_sequence()
         .map(|q| (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate))
         .unwrap_or((1920, 1080, FrameRate::FPS_24, 48_000));
-    let has_captions = app.session.active_sequence().is_some_and(|q| !q.caption_tracks.is_empty());
+    let has_captions = app.session.active_sequence().is_some_and(|q| q.caption_tracks.iter().any(|t| !t.is_scene_labels()));
     let framing = app.session.active_sequence().map(|q| (q.framing.visible, q.framing.bar.enabled.then(|| q.framing.bar.name()), q.framing.timecode.enabled));
     // an HDR sequence exports HDR (H.265 Main 10 where the hardware encoder has it) unless SDR is asked for
     let seq_hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());

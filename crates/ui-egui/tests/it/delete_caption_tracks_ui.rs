@@ -99,7 +99,8 @@ fn header_menu_deletes_one_or_all_empty_caption_tracks() {
     // the last caption track can be deleted too, captions and all; undo brings it back
     d.right_click_menu("C1", "delete");
     assert!(d.caption_tracks().is_empty());
-    assert!(d.ids("timeline.captionTrack.").is_empty(), "no caption rows left");
+    // (the Scene label row is always there)
+    assert!(d.ids("timeline.captionTrack.").iter().all(|id| id.contains(".SC")), "no caption rows left");
     d.exec("edit.undo", json!({}));
     d.frames(3);
     assert_eq!(d.caption_tracks(), [("Keep".into(), 1)]);

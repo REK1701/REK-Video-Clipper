@@ -72,22 +72,23 @@ fn moves_with(id: ClipId, (grabbed, g, d): (u64, u8, i64), sel: &[ClipId]) -> bo
 }
 
 /// Paint headers and caption blocks.
-pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Rect, layout: &Layout, t: &Tokens) {
-    if seq.caption_tracks.is_empty() {
-        return;
-    }
+pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Rect, layout: &Layout, t: &Tokens, scene: bool) {
+    let spare = CaptionTrack::scene_labels(filmcraft_project::TrackId(0), "Scene Labels".into());
+    let lanes = lanes(seq, scene, &spare);
     let hw = app.ui.timeline.header_w;
     let content = layout.content;
     let painter = ui.painter().with_clip_rect(area);
     let sel = app.session.state.caption_selection.clone();
     let drag = drag_state(ui.ctx());
     let mut actions: Vec<(String, Value)> = Vec::new();
-    for (i, (tr, row)) in seq.caption_tracks.iter().zip(rows(area, seq.caption_tracks.len())).enumerate() {
+    for (&(i, tr), row) in lanes.iter().zip(rows(area, lanes.len())) {
         let lane = Rect::from_min_max(pos2(content.min.x, row.min.y), pos2(content.max.x, row.max.y));
         painter.rect_filled(lane, 0.0, t.caption_track_bg);
         painter.line_segment([pos2(row.min.x, row.max.y - 0.5), pos2(row.max.x, row.max.y - 0.5)], Stroke::new(1.0, t.tl_bg));
         // header
-        let label = format!("C{}", i + 1);
+        let label = if scene { "SC".to_string() } else { format!("C{}", i + 1) };
+        // the scene lane is always there; until its first label it has no track behind it
+        let real = tr.id.0 != 0;
         let hrect = Rect::from_min_max(row.min, pos2(row.min.x + hw, row.max.y));
         painter.rect_filled(hrect, 0.0, t.tl_header_bg);
         painter.line_segment([pos2(hrect.min.x, hrect.max.y - 0.5), pos2(hrect.max.x, hrect.max.y - 0.5)], Stroke::new(1.0, t.separator));
@@ -108,7 +109,12 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
         // right-click the header: delete this track or every empty caption track (registered
         // before the lock / eye toggles so those stay on top)
         let hresp = ui.interact(hrect, egui::Id::unique(("cap-header", tr.id.0)), Sense::click());
+        // (the scene lane is always there: it has no track to delete)
         hresp.context_menu(|ui| {
+            if scene {
+                ui.close();
+                return;
+            }
             for (key, text, cmd, p) in [
                 ("delete", tl!("Delete Caption Track"), "captions.deleteTrack", json!({"track": tr.id.0})),
                 ("deleteEmpty", tl!("Delete Empty Caption Tracks"), "sequence.deleteTracks", json!({"captions": "empty"})),
@@ -133,7 +139,7 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
             Some(if tr.locked { t.icon_active } else { t.text_dim }),
         );
         app.auto.add(&format!("timeline.captionTrack.{label}.locked"), lock_r, "Toggle Caption Track Lock");
-        if lresp.clicked() {
+        if lresp.clicked() && real {
             actions.push(("captions.setTrack".into(), json!({"track": tr.id.0, "locked": !tr.locked})));
         }
         let eye_r = Rect::from_center_size(pos2(hrect.min.x + 73.0, row.center().y), vec2(18.0, 18.0));
@@ -147,10 +153,10 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
             Some(t.text_dim),
         );
         app.auto.add(&format!("timeline.captionTrack.{label}.enabled"), eye_r, "Toggle Caption Track Output");
-        if eresp.clicked() {
+        if eresp.clicked() && real {
             actions.push(("captions.setTrack".into(), json!({"track": tr.id.0, "enabled": !tr.enabled})));
         }
-        let name = format!("{} · {}", tr.name, if tr.is_scene_labels() { tl!("Scene labels") } else { crate::i18n::t(tr.format.label()) });
+        let name = if tr.is_scene_labels() { tl!("Scene labels").to_string() } else { format!("{} · {}", tr.name, crate::i18n::t(tr.format.label())) };
         painter.with_clip_rect(Rect::from_min_max(pos2(hrect.min.x + 86.0, row.min.y), pos2(hrect.max.x - 4.0, row.max.y))).text(
             pos2(hrect.min.x + 90.0, row.center().y),
             Align2::LEFT_CENTER,
@@ -198,14 +204,31 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
 
 /// Pointer interaction on caption blocks (call after the timeline's own interaction so captions
 /// are on top).
-pub fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Rect, layout: &Layout) {
+pub fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Rect, layout: &Layout, scene: bool) {
+    let spare = CaptionTrack::scene_labels(filmcraft_project::TrackId(0), "Scene Labels".into());
+    let lanes = lanes(seq, scene, &spare);
     let ctx = ui.ctx().clone();
     let rate = seq.settings.frame_rate;
     let drag = drag_state(&ctx);
     let sel = app.session.state.caption_selection.clone();
     let mut actions: Vec<(String, Value)> = Vec::new();
-    for (tr, row) in seq.caption_tracks.iter().zip(rows(area, seq.caption_tracks.len())) {
+    for (&(_, tr), row) in lanes.iter().zip(rows(area, lanes.len())) {
         let lane = Rect::from_min_max(pos2(layout.content.min.x, row.min.y), pos2(layout.content.max.x, row.max.y));
+        // Right-click the scene lane (registered before its blocks, which sit on top): add a label at the playhead
+        if scene {
+            let ph = app.session.playhead();
+            let free = tr.caption_at(ph).is_none();
+            let resp = ui.interact(lane, egui::Id::unique("scene-lane"), Sense::click());
+            app.auto.add("timeline.sceneLane", lane, "Scene labels");
+            resp.context_menu(|ui| {
+                let r = ui.add_enabled(free, egui::Button::new(tl!("Add Scene Label")));
+                app.auto.add("timeline.sceneLane.menu.add", r.rect, "Add Scene Label");
+                if r.clicked() {
+                    actions.push(("scenes.add".into(), json!({})));
+                    ui.close();
+                }
+            });
+        }
         for c in &tr.captions {
             let r = block_rect(c, row, layout, drag, &sel).intersect(lane);
             if r.width() <= 0.0 {
@@ -273,6 +296,16 @@ fn interact_block(
 ) {
     let ctx = ui.ctx().clone();
     let resp = ui.interact(r, egui::Id::unique(("caption-block", c.id.0)), Sense::click_and_drag());
+    if tr.is_scene_labels() {
+        resp.context_menu(|ui| {
+            let r = ui.add_enabled(!tr.locked, egui::Button::new(tl!("Delete Scene Label")));
+            app.auto.add(&format!("timeline.caption.{}.menu.delete", c.id.0), r.rect, "Delete Scene Label");
+            if r.clicked() {
+                actions.push(("captions.delete".into(), json!({"caption": c.id.0})));
+                ui.close();
+            }
+        });
+    }
     let edge = 5.0f32.min(r.width() / 4.0);
     let gesture_at = |x: f32| {
         if x - r.min.x < edge {
@@ -364,4 +397,22 @@ fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
             app.ui.status = e;
         }
     }
+}
+
+/// The caption track lanes to draw and click: with their index among all the caption tracks, the scene label track
+/// (a lane of its own, the `spare` empty one when the sequence has none yet) or every other one.
+fn lanes<'a>(seq: &'a Sequence, scene: bool, spare: &'a CaptionTrack) -> Vec<(usize, &'a CaptionTrack)> {
+    let mut v: Vec<(usize, &CaptionTrack)> = seq.caption_tracks.iter().enumerate().filter(|(_, t)| t.is_scene_labels() == scene).collect();
+    if scene {
+        v.truncate(1);
+        if v.is_empty() {
+            v.push((0, spare));
+        }
+    }
+    v
+}
+
+/// How many caption lanes the Timeline shows between the Framing and Scene rows and the video tracks.
+pub fn caption_lane_count(seq: &Sequence) -> usize {
+    seq.caption_tracks.iter().filter(|t| !t.is_scene_labels()).count()
 }

@@ -31,6 +31,9 @@ fn spec(
     CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: true }
 }
 
+/// Seconds a new scene label lasts when no length is given.
+const SCENE_SECONDS: f64 = 5.0;
+
 fn has_caption_track(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if s.active_sequence().is_some_and(|q| !q.caption_tracks.is_empty()) { Ok(()) } else { Err("the sequence has no caption track".into()) }
@@ -50,7 +53,8 @@ pub fn track_param(s: &Session, p: &Value) -> Option<TrackId> {
             let idx: usize = name.trim_start_matches(['C', 'c']).parse().ok()?;
             seq.caption_tracks.get(idx.checked_sub(1)?).map(|t| t.id)
         }
-        _ => seq.default_caption_track().map(|t| t.id),
+        // the scene label track belongs to `scenes.add` and is only used when named
+        _ => seq.caption_tracks.iter().find(|t| !t.is_scene_labels()).map(|t| t.id),
     }
 }
 
@@ -303,16 +307,39 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"track": id.0}))
             },
         ),
-        spec("captions.newSceneTrack", "Add Scene Label Track", &["Sequence", "Captions"], None, r#"{"name":str?}"#, has_seq, |s, p| {
-            let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| "Scene Labels".to_string());
-            let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-            let id = s.edit("Add Scene Label Track", |pr, _| {
-                let id = TrackId(pr.alloc_id());
-                pr.sequence_mut(seq).ok_or(EngineError::NoSequence)?.caption_tracks.insert(0, CaptionTrack::scene_labels(id, name));
-                Ok(id)
-            })?;
-            Ok(json!({"track": id.0}))
-        }),
+        spec(
+            "scenes.add",
+            "Add Scene Label at Playhead",
+            &["Sequence", "Captions"],
+            None,
+            r#"{"text":str?,"time":ticks?,"seconds":f64?,"durationSeconds":f64=5}"#,
+            has_seq,
+            |s, p| {
+                let t = time_p(s, p, "").unwrap_or(s.playhead());
+                let rate = s.sequence_rate();
+                let dur = Tick::from_seconds_f64(f64_p(p, "durationSeconds").unwrap_or(SCENE_SECONDS));
+                let dur = rate.snap_nearest(dur).max(rate.frame_duration());
+                let t = rate.snap(t);
+                let text = str_p(p, "text").map(str::to_string);
+                let id = s.edit_sequence("Add Scene Label", |q, ctx, st| {
+                    // the sequence's scene label track is made the first time one is wanted
+                    let tid = match q.caption_tracks.iter().find(|t| t.is_scene_labels()) {
+                        Some(t) => t.id,
+                        None => {
+                            let id = TrackId(ctx.alloc());
+                            q.caption_tracks.insert(0, CaptionTrack::scene_labels(id, "Scene Labels".into()));
+                            id
+                        }
+                    };
+                    let n = q.caption_track(tid).map_or(0, |t| t.captions.len()) + 1;
+                    let id = edit::captions::add_caption(q, tid, t, dur, &text.unwrap_or_else(|| format!("Scene {n}")), ctx)?;
+                    st.caption_selection = vec![id];
+                    st.selection.clear();
+                    Ok(id)
+                })?;
+                Ok(json!({"caption": id.0}))
+            },
+        ),
         spec("captions.deleteTrack", "Delete Caption Track", &[], None, r#"{"track":id|"C1"}"#, has_caption_track, |s, p| {
             let tid = track_param(s, p).ok_or_else(|| bad("captions.deleteTrack", "no such caption track"))?;
             s.edit_sequence("Delete Caption Track", |q, _, st| {
@@ -445,7 +472,7 @@ pub fn commands() -> Vec<CommandSpec> {
             has_seq,
             |s, p| {
                 // a caption track is created when the sequence has none
-                if s.active_sequence().is_some_and(|q| q.caption_tracks.is_empty()) {
+                if s.active_sequence().is_some_and(|q| q.caption_tracks.iter().all(|t| t.is_scene_labels())) && p.get("track").is_none() {
                     s.execute("captions.newTrack", json!({}))?;
                 }
                 let tid = track_param(s, p).ok_or_else(|| bad("captions.add", "no such caption track"))?;
