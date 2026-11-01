@@ -26,6 +26,7 @@ pub mod luts;
 pub mod mask;
 pub mod mixer;
 pub mod multicam;
+mod occlusion;
 pub mod offline;
 pub mod plan;
 pub mod preview;
@@ -235,12 +236,14 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         return canvas;
     }
     let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
+    // the tracks under one that covers the whole frame show nothing: they are not decoded
+    let floor = if only.is_none() { occlusion::first_visible_track(project, seq, t, opts) } else { 0 };
     for (ti, track) in seq.video_tracks.iter().enumerate() {
         // A cancelled frame job (playback moved on) stops here; its result is discarded.
         if filmcraft_media::cancel::cancelled() {
             return canvas;
         }
-        if only.is_some_and(|o| o != ti) || (!track.enabled && only.is_none()) {
+        if ti < floor || only.is_some_and(|o| o != ti) || (!track.enabled && only.is_none()) {
             continue;
         }
         // transition covering t?
@@ -815,6 +818,9 @@ mod mixer_tests;
 
 #[cfg(test)]
 mod nest_tests;
+
+#[cfg(test)]
+mod occlusion_tests;
 
 #[cfg(test)]
 #[path = "preview_tests.rs"]

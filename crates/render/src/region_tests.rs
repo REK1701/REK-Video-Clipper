@@ -109,7 +109,11 @@ fn scene(specs: &[Spec]) -> (Project, ItemId, SourceMap) {
     for (track, spec) in specs.iter().enumerate() {
         let g =
             GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, spec.frame.width, spec.frame.height, FPS, Tick(10 * TICKS_PER_SECOND));
-        let info = g.info().clone();
+        // (the region shortcuts are under test, not the culling of hidden layers: any of these frames may have an alpha plane)
+        let mut info = g.info().clone();
+        if let Some(v) = info.video.as_mut() {
+            v.has_alpha = true;
+        }
         let item = p.add_item(
             &format!("layer{track}"),
             Label::Iris,

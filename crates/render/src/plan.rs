@@ -369,11 +369,13 @@ fn push_adjust(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, opt
 /// [`layered_at`] `t`). `nest` counts the nested sequences already followed to reach `seq`.
 fn push_tracks(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, nest: u32, layers: &mut PlanStack) {
     let (w, h) = output_size(seq, opts.scale);
-    for tr in &seq.video_tracks {
+    // the tracks under one that covers the whole frame show nothing: they are not decoded
+    let floor = crate::occlusion::first_visible_track(project, seq, t, opts);
+    for (ti, tr) in seq.video_tracks.iter().enumerate() {
         if layers.exhausted {
             return;
         }
-        if !tr.enabled {
+        if ti < floor || !tr.enabled {
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {

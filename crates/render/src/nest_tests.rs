@@ -307,7 +307,9 @@ fn a_plain_nest_is_planned_as_its_own_layers_and_looks_the_same() {
     r.put(outermost, outer, 96);
     assert_eq!(layer_count(&r, outermost, t), Some(2));
     assert!(worst(&r.planned(outermost, t), &r.frame(outermost, t)) < 0.01);
-    // with something under the nest in the outer sequence too
+    // with something under the nest in the outer sequence too (a nest that covers its frame hides what is under it, so the ocean
+    // is made a little see-through)
+    r.p.sequence_mut(inner).unwrap().video_tracks[0].items[0].effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap().value = ParamValue::Float(90.0);
     let under = r.matte([0.0, 0.0, 1.0, 1.0], 64, 64);
     let rate = FrameRate::FPS_24;
     let nest_clip = r.p.sequence_mut(outermost).unwrap().video_tracks[0].items.remove(0);
@@ -347,7 +349,10 @@ fn a_nest_that_is_not_plain_is_still_drawn_right() {
     for (what, change) in cases {
         let mut r = Rig::new();
         let (inner, outer, nest) = two_layer_nest(&mut r);
-        // under the nest, so that blending the nest as a whole or layer by layer would differ
+        // under the nest, so that blending the nest as a whole or layer by layer would differ (the ocean is a little see-through: a
+        // nest that covers its frame hides what is under it)
+        r.p.sequence_mut(inner).unwrap().video_tracks[0].items[0].effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap().value =
+            ParamValue::Float(90.0);
         let under = r.matte([0.0, 1.0, 0.0, 1.0], 64, 64);
         let rate = FrameRate::FPS_24;
         let nest_clip = r.p.sequence_mut(outer).unwrap().video_tracks[0].items.remove(0);
