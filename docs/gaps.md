@@ -293,7 +293,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   most 12). Export with GPU rendering on: a 12 s stretch of the 4K edit took 170 s (2.1 fps) and now takes 45 s
   (8 fps) on a machine with other load. Still on the CPU: adjustment layers with other blend modes, masks, Motion,
   or Lumetri curves, wheels, HSL, LUTs, Tint Balance; transitions next to an adjustment layer; adjustment layers in
-  nested sequences. The two large-radius Gaussian blur parity tests in `filmcraft-gpu` fail on this machine (RTX
+  a nested sequence that has something under it in the sequence it is nested in. (A nest with nothing under it, or one that
+  covers its frame, plans them for the GPU too: the 4K Scene 8 edit nested alone played at 6 ms a frame instead of 83 ms,
+  3.3 % dropped frames instead of 0.4 %, 2026-11-01.) The two large-radius Gaussian blur parity tests in `filmcraft-gpu` fail on this machine (RTX
   5060) with and without these changes.
 - **Estimate:** 30–60 h. Doc: [performance.md](performance.md).
 

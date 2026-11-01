@@ -442,10 +442,14 @@ fn push_tracks(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, 
 /// by one over what is below gives the same picture as compositing them together first only when
 /// they all blend Normal, and the frame must be one that plans as layers in the same colour
 /// pipeline.
-fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick) -> bool {
+///
+/// `alone`: nothing has been drawn below the nested sequence yet. Only then can its adjustment layers run on the canvas so far
+/// (an adjustment layer reaches everything below it, and in a nest it must reach only the nest's own tracks): the canvas so far
+/// is the nest's own.
+fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick, alone: bool) -> bool {
     nested.settings.color == seq.settings.color
         && (nested.settings.width, nested.settings.height) == (seq.settings.width, seq.settings.height)
-        && layered_at_in(project, nested, ft, false)
+        && layered_at_in(project, nested, ft, alone)
         && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft) && !simple_transition(&t.effect.effect)))
         && nested.video_tracks.iter().filter(|tr| tr.enabled).all(|tr| {
             tr.transitions.iter().any(|x| x.range().contains(ft))
@@ -508,7 +512,7 @@ fn push_item(
         && bl == Blend::Normal
         && extra_opacity * op >= 1.0 - 1e-6
         && near_identity(&motion_matrix(seq, item, (nested.settings.width, nested.settings.height), Some(nested.settings.par), mt))
-        && nest_is_plain(project, seq, nested, ft)
+        && nest_is_plain(project, seq, nested, ft, out.steps.is_empty())
     {
         push_tracks(project, nested, ft, opts, sources, nest + 1, out);
         if out.exhausted {

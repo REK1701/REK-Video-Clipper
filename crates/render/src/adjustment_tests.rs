@@ -434,3 +434,61 @@ fn a_source_clip_is_planned_for_the_gpu_and_matches_render_item() {
     // a sequence in the Source monitor is rendered on the CPU
     assert!(matches!(plan_item(&s.p, s.seq, t, 1.0, &s.map), Some(FramePlan::Image(_))));
 }
+
+/// A nested sequence with an adjustment layer in it, nested alone (nothing under it): its picture is planned as layers and an
+/// Adjust step for the GPU, not rendered whole on the CPU. With something under it that the nest does not cover, the adjustment
+/// layer must not reach that, so the frame stays on the CPU.
+#[test]
+fn an_adjustment_layer_in_a_nest_is_planned_for_the_gpu_only_when_nothing_is_under_the_nest() {
+    use crate::plan::{FramePlan, PlanStep};
+    let build = |covering: bool, something_under: bool| {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        let ocean = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+        let inner = s.p.new_sequence("inner", SequenceSettings { width: 320, height: 180, frame_rate: R, ..Default::default() }, 2, 0, None);
+        let r = place(&mut s.p, inner, 0, red);
+        if !covering {
+            s.p.sequence_mut(inner).unwrap().find_item_mut(r).unwrap().1.effect_mut("motion").unwrap().params.get_mut("scale").unwrap().value =
+                ParamValue::Float(50.0);
+        }
+        let a =
+            s.p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate: R, duration: R.tick_of(48) }, None);
+        let ac = place(&mut s.p, inner, 1, a);
+        s.p.sequence_mut(inner).unwrap().find_item_mut(ac).unwrap().1.effects.insert(0, find_effect("invert").unwrap().instance());
+        if something_under {
+            place(&mut s.p, s.seq, 0, ocean);
+        }
+        place(&mut s.p, s.seq, 1, inner);
+        s
+    };
+    let adjusts = |plan: &FramePlan| match plan {
+        FramePlan::Composite { steps, .. } => Some(steps.iter().filter(|st| matches!(st, PlanStep::Adjust { .. })).count()),
+        _ => None,
+    };
+    let worst = |a: &Image, b: &Image| a.px.iter().zip(&b.px).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+
+    // alone: layers and one Adjust step, the picture the CPU makes
+    let s = build(true, false);
+    let plan = planned(&s);
+    assert_eq!(adjusts(&plan), Some(1), "the nest's adjustment layer runs on the GPU");
+    assert!(worst(&crate::plan::execute_cpu(&plan), &render(&s)) < 1e-4);
+    assert!(near(render(&s).get(160, 90), [0.0, 1.0, 1.0], 1e-4), "the inverted red");
+
+    // a nest that covers its frame hides what is under it, so it is alone then too
+    let s = build(true, true);
+    let plan = planned(&s);
+    assert_eq!(adjusts(&plan), Some(1), "what is under a covering nest is not drawn, so nothing is under it");
+    assert!(worst(&crate::plan::execute_cpu(&plan), &render(&s)) < 1e-4);
+
+    // not covering, with the ocean under it: the adjustment layer stays inside the nest (drawn whole on the CPU)
+    let s = build(false, true);
+    let plan = planned(&s);
+    assert_eq!(adjusts(&plan).unwrap_or(0), 0, "the nest is drawn whole as one picture, with no Adjust step over the ocean");
+    assert!(worst(&crate::plan::execute_cpu(&plan), &render(&s)) < 1e-4);
+    let ocean_alone = {
+        let mut p2 = s.p.clone();
+        p2.sequence_mut(s.seq).unwrap().video_tracks[1].items.clear();
+        render_sequence(&p2, s.seq, R.tick_of(12), RenderOptions::default(), &s.map)
+    };
+    assert_eq!(render(&s).get(5, 5), ocean_alone.get(5, 5), "the ocean under the nest is not inverted");
+}
