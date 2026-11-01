@@ -299,16 +299,20 @@ impl CaptionTrack {
             vtt_blocks: Vec::new(),
         }
     }
-    /// A track of scene labels: names in the top bar (or the top of the frame without bars), no box, centred.
+    /// A track of scene labels: names at the bottom left (in the bottom bar when there is one), no box, in the font and size
+    /// the timecode has, which sits at the bottom right.
     pub fn scene_labels(id: TrackId, name: String) -> Self {
         let mut t = Self::new(id, name, CaptionFormat::Subtitle);
         t.role = CaptionRole::SceneLabels;
         t.style = CaptionStyle {
-            size: 40.0,
+            font: crate::TIMECODE_FONT.into(),
+            size: crate::OVERLAY_SIZE,
             background: false,
-            anchor: CaptionAnchor::Top,
+            align: CaptionAlign::Left,
+            anchor: CaptionAnchor::Bottom,
             framing: CaptionFraming::InsideBars,
-            margin: 0.04,
+            // (the timecode's edge is two percent of the height; this puts the middle of a line of text at the same height)
+            margin: 0.03,
             outline: 2.0,
             ..CaptionStyle::default()
         };

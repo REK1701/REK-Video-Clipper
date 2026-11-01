@@ -177,7 +177,7 @@ fn scene_overlay_rows(s: &Session, seconds: f64) -> Option<(i32, i32)> {
 }
 
 #[test]
-fn scene_labels_are_named_spans_drawn_in_the_top_bar_and_kept_out_of_captions() {
+fn scene_labels_are_named_spans_drawn_in_the_bottom_bar_and_kept_out_of_captions() {
     let mut s = demo();
     let length = s.active_sequence().unwrap().duration();
     s.execute("captions.newTrack", json!({})).unwrap();
@@ -211,13 +211,13 @@ fn scene_labels_are_named_spans_drawn_in_the_top_bar_and_kept_out_of_captions() 
     assert!(scene_overlay_rows(&s, 4.0).is_none());
     assert!(scene_overlay_rows(&s, 6.0).is_some());
 
-    // in the top bar once the bars are on, and the labels never lengthen the sequence
+    // in the bottom bar once the bars are on, and the labels never lengthen the sequence
     s.execute("framing.setBar", json!({"enabled": true, "ratio": 2.35})).unwrap();
     let seq = s.state.active_sequence.unwrap();
     let (w, h) = s.project.sequence(seq).map(|q| (q.settings.width as usize, q.settings.height as usize)).unwrap();
     let bar = (s.project.sequence(seq).unwrap().framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32;
     let (y, oh) = scene_overlay_rows(&s, 1.0).unwrap();
-    assert!(y >= 0 && y + oh <= bar, "inside the top bar: y {y} h {oh} bar {bar}");
+    assert!(y >= h as i32 - bar && y + oh <= h as i32, "inside the bottom bar: y {y} h {oh} bar {bar}");
     s.execute("captions.add", json!({"track": scenes, "text": "Way after the end", "seconds": 500, "durationSeconds": 3})).unwrap();
     assert_eq!(s.active_sequence().unwrap().duration(), length);
 
@@ -273,12 +273,12 @@ fn a_scene_label_can_have_its_own_font_colour_and_place() {
         (o.y, o.h as i32)
     };
     let bar = (s.project.sequence(seq).unwrap().framing.extent(w as f32 / h as f32).vertical * h as f32).round() as i32;
-    assert!(plain_y + plain_h <= bar, "in the top bar to begin with");
+    assert!(plain_y >= h as i32 - bar && plain_y + plain_h <= h as i32, "in the bottom bar to begin with");
 
-    // the first label alone moves to the bottom bar, in red
-    s.execute("captions.setCaptionStyle", json!({"caption": first, "anchor": "bottom", "color": "#ff0000", "size": 80})).unwrap();
+    // the first label alone moves to the top bar, in red
+    s.execute("captions.setCaptionStyle", json!({"caption": first, "anchor": "top", "color": "#ff0000", "size": 80})).unwrap();
     let o = overlay(&s, 1.0);
-    assert!(o.y >= h as i32 - bar, "the label sits in the bottom bar: y {} bar {bar}", o.y);
+    assert!(o.y + o.h as i32 <= bar, "the label sits in the top bar: y {} bar {bar}", o.y);
     assert!(o.px.as_chunks::<4>().0.iter().any(|p| p[3] > 0.99 && p[0] > 0.9 && p[1] < 0.1), "red text");
     assert_eq!(overlay(&s, 5.0).y, plain_y, "the other label keeps the track's look");
     assert!(overlay(&s, 1.0).h as i32 > plain_h, "and a larger size is a taller label");
@@ -340,7 +340,7 @@ fn the_timecode_is_moved_scaled_turned_and_faded_like_a_clip() {
     assert_eq!((moved.x - plain.x, moved.y - plain.y), ((0.1 * frame_w).round() as i32, (-0.2 * frame_h).round() as i32));
     assert_eq!((moved.w, moved.h), (plain.w, plain.h), "moving does not resample it");
     // picking a corner puts it there, not there plus the move
-    s.execute("framing.setTimecode", json!({"position": "bottomCenter"})).unwrap();
+    s.execute("framing.setTimecode", json!({"position": "bottomRight"})).unwrap();
     assert_eq!(timecode_picture(&s).x, plain.x);
     assert_eq!(info(&mut s)["timecode"]["motion"]["offset"], json!([0.0, 0.0]));
 
@@ -450,4 +450,51 @@ fn the_motion_of_the_timecode_is_saved_with_the_project() {
     let wild = filmcraft_project::OverlayMotion { offset: [f32::NAN, 1.0e30], scale: f32::INFINITY, rotation: f32::NAN, opacity: -5.0 }.checked();
     assert_eq!(wild, filmcraft_project::OverlayMotion { offset: [0.0, 2.0], scale: 100.0, rotation: 0.0, opacity: 0.0 });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The timecode is a track of its own with its own eye, and the timecode and the scene labels start out as a pair: both at the
+/// bottom, the scene label on the left and the timecode on the right, in Arial and the same size.
+#[test]
+fn the_timecode_is_its_own_track_and_it_and_the_scene_labels_start_as_a_pair() {
+    let mut s = demo();
+    let tc = filmcraft_project::FramingTimecode::default();
+    assert_eq!(
+        (tc.position, tc.font.as_str(), tc.size, tc.visible),
+        (filmcraft_project::TimecodePosition::BottomRight, "Arial", filmcraft_project::OVERLAY_SIZE, true)
+    );
+    s.execute("scenes.add", json!({"seconds": 1, "durationSeconds": 3, "text": "Scene 1"})).unwrap();
+    let style = s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    assert_eq!((style.font.as_str(), style.size), (tc.font.as_str(), tc.size), "the same font and size");
+    assert_eq!((style.anchor, style.align), (filmcraft_project::CaptionAnchor::Bottom, filmcraft_project::CaptionAlign::Left));
+
+    s.execute("framing.setTimecode", json!({"enabled": true})).unwrap();
+    let (w, h) = {
+        let q = s.active_sequence().unwrap();
+        (q.settings.width as i32, q.settings.height as i32)
+    };
+    let seq = s.state.active_sequence.unwrap();
+    let t1 = filmcraft_time::Tick::from_seconds_f64(2.0);
+    let timecode = timecode_picture(&s);
+    let scene = filmcraft_render::scene_label_overlays(s.project.sequence(seq).unwrap(), t1, w as usize, h as usize).into_iter().next().expect("the label");
+    assert!(scene.x + scene.w as i32 / 2 < w / 2 && timecode.x + timecode.w as i32 / 2 > w / 2, "the label on the left, the timecode on the right");
+    let (mid_scene, mid_tc) = (scene.y + scene.h as i32 / 2, timecode.y + timecode.h as i32 / 2);
+    assert!(mid_scene > h * 3 / 4 && mid_tc > h * 3 / 4, "both at the bottom");
+    assert!((mid_scene - mid_tc).abs() <= h / 80, "and level with each other: {mid_scene} and {mid_tc}");
+
+    // the Framing track's eye is for the bars, the Timecode track's for the timecode
+    let drawn = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        filmcraft_render::framing::framing_overlays(q, filmcraft_time::Tick::ZERO, 1920, 1080).len()
+    };
+    s.execute("framing.setBar", json!({"enabled": true})).unwrap();
+    assert_eq!(drawn(&s), 3, "two bars and the timecode");
+    s.execute("framing.setVisible", json!({"visible": false})).unwrap();
+    assert_eq!(drawn(&s), 1, "the Framing eye hides the bars and leaves the timecode");
+    s.execute("framing.setVisible", json!({"visible": true})).unwrap();
+    s.execute("framing.setTimecode", json!({"visible": false})).unwrap();
+    assert_eq!(drawn(&s), 2, "the Timecode eye hides the timecode and leaves the bars");
+    assert_eq!(info(&mut s)["timecodeVisible"], json!(false));
+    assert_eq!(info(&mut s)["timecode"]["enabled"], json!(true), "hidden is not off");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(drawn(&s), 3, "and the eye is one undo step");
 }

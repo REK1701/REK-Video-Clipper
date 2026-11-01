@@ -9,7 +9,8 @@
 //! The data is per sequence, shown in the Program monitor and, unless the export switches it off, baked into the
 //! rendered picture. Nested sequences are not framed (only the sequence being shown or exported is).
 //!
-//! The timeline timecode ([`FramingTimecode`]) is drawn after the bars, so it can sit over them.
+//! The timeline timecode ([`FramingTimecode`]) is a track of its own: drawn after the bars, so it can sit over them, with its
+//! own eye.
 
 use serde::{Deserialize, Serialize};
 
@@ -145,10 +146,13 @@ impl OverlayMotion {
     }
 }
 
-/// The timecode of the whole timeline, burned onto the picture.
+/// The timecode of the whole timeline, burned onto the picture. It is a track of its own on the Timeline (the Timecode
+/// row, under the Framing row), with its own eye.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FramingTimecode {
+    /// The eye of the Timecode track: off hides the timecode (monitor and export) without switching it off.
+    pub visible: bool,
     pub enabled: bool,
     pub position: TimecodePosition,
     /// With bars on that side, centre the timecode in the bar instead of at the frame edge.
@@ -168,16 +172,21 @@ pub struct FramingTimecode {
     pub motion: OverlayMotion,
 }
 
-/// The font the timecode is drawn in unless another is picked.
-pub const TIMECODE_FONT: &str = "JetBrains Mono";
+/// The font the timecode and the scene labels are drawn in unless another is picked.
+pub const TIMECODE_FONT: &str = "Arial";
+/// The size of the timecode and of the scene labels (pixels for a 1080-line frame) unless another is picked: the same for both,
+/// so they sit side by side as a pair.
+pub const OVERLAY_SIZE: f32 = 40.0;
 
 impl Default for FramingTimecode {
     fn default() -> Self {
         Self {
+            visible: true,
             enabled: false,
-            position: TimecodePosition::default(),
+            // the scene label is bottom left, the timecode bottom right
+            position: TimecodePosition::BottomRight,
             inside_bars: true,
-            size: 28.0,
+            size: OVERLAY_SIZE,
             color: [255, 255, 255, 255],
             background: false,
             font: TIMECODE_FONT.into(),
@@ -192,7 +201,7 @@ impl Default for FramingTimecode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Framing {
-    /// The eye of the framing track: off hides the bars and the timecode (monitor and export).
+    /// The eye of the Framing track: off hides the bars (monitor and export). The timecode has an eye of its own.
     pub visible: bool,
     pub bar: FramingBar,
     pub timecode: FramingTimecode,

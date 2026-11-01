@@ -1,10 +1,11 @@
 //! The Framing track of the Timeline: one row, always there, between the ruler and the tracks (above the caption tracks).
-//! It holds the aspect-ratio bars that are drawn over the picture (and baked into exports) and the timeline timecode.
+//! It holds the aspect-ratio bars that are drawn over the picture (and baked into exports).
 //!
 //! One bar set at a time: a switch turns the bars on and off, a drop-down picks the aspect ratio (a preset, or any
-//! ratio typed in), a second drop-down holds the colour (quick colours and a picker with opacity). `TC` picks the
-//! timecode, whose controls are in Effect Controls. The eye in the header shows or hides the whole track. Every change is one `framing.*` command;
-//! every element registers an automation id (`timeline.framing.*`).
+//! ratio typed in), a second drop-down holds the colour (quick colours and a picker with opacity). The eye in the header
+//! shows or hides the bars. Under it is the Timecode track, a row of its own (badge `TC`, its own eye and switch), whose
+//! look is set in Effect Controls. Every change is one `framing.*` command; every element registers an automation id
+//! (`timeline.framing.*`, `timeline.timecode.*`).
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use filmcraft_project::{Framing, Sequence};
@@ -17,9 +18,9 @@ use crate::theme::Tokens;
 
 /// Height of the Framing row.
 pub const ROW_H: f32 = 28.0;
-/// The Framing row and the Scene label row under it, each with the strip below: the Timeline reserves it between the ruler
-/// and the tracks.
-pub const BLOCK_H: f32 = ROW_H + DIVIDER_H + super::timeline_captions::ROW_H + DIVIDER_H;
+/// The Framing row, the Timecode row and the Scene label row, each with the strip below: the Timeline reserves it between the
+/// ruler and the tracks.
+pub const BLOCK_H: f32 = ROW_H + DIVIDER_H + ROW_H + DIVIDER_H + super::timeline_captions::ROW_H + DIVIDER_H;
 /// The badge colour of the track.
 const BADGE: Color32 = Color32::from_rgb(0x2f, 0x8f, 0x83);
 
@@ -76,25 +77,43 @@ pub fn paint(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Re
     let mut x = content.min.x + 10.0;
     let switch = Rect::from_min_size(pos2(x, cy - 8.0), vec2(32.0, 16.0));
     x += switch.width() + 8.0;
-    on_off_switch(app, ui, &painter, t, f, switch, &mut actions);
+    if on_off_switch(
+        app,
+        ui,
+        &painter,
+        t,
+        f.bar.enabled,
+        switch,
+        ("framing-switch", "timeline.framing.toggle", "Framing Bars On/Off"),
+        tl!("Show the aspect-ratio bars"),
+    ) {
+        actions.push(("framing.setBar".into(), json!({"enabled": !f.bar.enabled})));
+    }
     let ratio = Rect::from_min_size(pos2(x, cy - ch / 2.0), vec2(104.0, ch));
     x += ratio.width() + 8.0;
     ratio_dropdown(app, ui, f, ratio, &mut actions);
     let color = Rect::from_min_size(pos2(x, cy - ch / 2.0), vec2(92.0, ch));
-    x += color.width() + 8.0;
     color_dropdown(app, ui, &painter, t, f, color, &mut actions);
-    let tc = Rect::from_min_size(pos2(x + 6.0, cy - ch / 2.0), vec2(34.0, ch));
-    timecode_button(app, ui, &painter, t, f, tc, &mut actions);
     if !f.visible {
         painter.rect_filled(lane, 0.0, Color32::from_black_alpha(60));
     }
     run(app, ui, actions);
 }
 
-/// The switch that turns the bars on and off.
-fn on_off_switch(app: &mut FilmcraftApp, ui: &mut egui::Ui, painter: &egui::Painter, t: &Tokens, f: &Framing, rect: Rect, actions: &mut Vec<(String, Value)>) {
-    let on = f.bar.enabled;
-    let resp = ui.interact(rect, egui::Id::unique("framing-switch"), Sense::click());
+/// A switch that turns something on and off (the bars, the timecode); true when it was clicked. `names` is the widget id, the
+/// automation id and its label.
+#[allow(clippy::too_many_arguments)]
+fn on_off_switch(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    t: &Tokens,
+    on: bool,
+    rect: Rect,
+    names: (&str, &str, &str),
+    hint: &str,
+) -> bool {
+    let resp = ui.interact(rect, egui::Id::unique(names.0), Sense::click());
     painter.rect_filled(rect, rect.height() / 2.0, if on { BADGE } else { t.field_bg });
     painter.rect_stroke(rect, rect.height() / 2.0, Stroke::new(1.0, if on { BADGE } else { t.separator }), StrokeKind::Inside);
     let knob_x = if on { rect.max.x - rect.height() / 2.0 } else { rect.min.x + rect.height() / 2.0 };
@@ -102,10 +121,8 @@ fn on_off_switch(app: &mut FilmcraftApp, ui: &mut egui::Ui, painter: &egui::Pain
     if resp.hovered() {
         painter.rect_stroke(rect, rect.height() / 2.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
     }
-    app.auto.add("timeline.framing.toggle", rect, "Framing Bars On/Off");
-    if resp.on_hover_text(tl!("Show the aspect-ratio bars")).clicked() {
-        actions.push(("framing.setBar".into(), json!({"enabled": !on})));
-    }
+    app.auto.add(names.1, rect, names.2);
+    resp.on_hover_text(hint).clicked()
 }
 
 /// The aspect ratio drop-down: the presets, and a box for any other ratio.
@@ -182,27 +199,68 @@ fn color_dropdown(app: &mut FilmcraftApp, ui: &mut egui::Ui, painter: &egui::Pai
     });
 }
 
-fn timecode_button(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    t: &Tokens,
-    f: &Framing,
-    rect: Rect,
-    actions: &mut Vec<(String, Value)>,
-) {
-    let tc = &f.timecode;
-    let resp = ui.interact(rect, egui::Id::unique("framing-tc"), Sense::click());
-    painter.rect_filled(rect, 4.0, if tc.enabled { t.field_bg } else { t.tl_bg });
-    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, if tc.enabled { BADGE } else { t.separator }), StrokeKind::Inside);
-    if resp.hovered() {
-        painter.rect_filled(rect, 4.0, t.hover);
+/// The Timecode row, under the Framing row: `TC` badge and eye (shows or hides the timecode), a switch that turns it on and off, and a
+/// button that picks it, as a click picks a clip: its look is in Effect Controls.
+pub fn paint_timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, area: Rect, layout: &Layout, t: &Tokens) {
+    let hw = app.ui.timeline.header_w;
+    let content = layout.content;
+    let tc = &seq.framing.timecode;
+    let painter = ui.painter().with_clip_rect(area);
+    let mut actions: Vec<(String, Value)> = Vec::new();
+    let row = area;
+    let lane = Rect::from_min_max(pos2(content.min.x, row.min.y), pos2(content.max.x, row.max.y));
+    painter.rect_filled(lane, 0.0, t.caption_track_bg);
+    let hrect = Rect::from_min_max(row.min, pos2(row.min.x + hw, row.max.y));
+    painter.rect_filled(hrect, 0.0, t.tl_header_bg);
+    painter.line_segment([pos2(hrect.min.x, hrect.max.y - 0.5), pos2(hrect.max.x, hrect.max.y - 0.5)], Stroke::new(1.0, t.separator));
+    let badge = Rect::from_min_size(pos2(hrect.min.x + 13.0, row.min.y + 3.0), vec2(24.0, ROW_H - 6.0));
+    painter.rect_filled(badge, 3.0, if tc.visible { BADGE } else { t.field_bg });
+    painter.text(badge.center(), Align2::CENTER_CENTER, "TC", Tokens::semibold(10.5), Color32::WHITE);
+    app.auto.add("timeline.timecode.badge", badge, "Timecode");
+    let eye_r = Rect::from_center_size(pos2(hrect.min.x + 49.0, row.center().y), vec2(18.0, 18.0));
+    let eresp =
+        crate::widgets::icon_toggle(ui, eye_r, if tc.visible { Icon::Eye } else { Icon::EyeOff }, true, t, egui::Id::unique("timecode-eye"), Some(t.text_dim));
+    app.auto.add("timeline.timecode.visible", eye_r, "Toggle Timecode Track Output");
+    if eresp.clicked() {
+        actions.push(("framing.setTimecode".into(), json!({"visible": !tc.visible})));
     }
-    painter.text(rect.center(), Align2::CENTER_CENTER, "TC", Tokens::semibold(10.5), if tc.enabled { Color32::WHITE } else { t.text_dim });
-    app.auto.add("timeline.framing.timecode", rect, "Framing Timecode");
+    painter.with_clip_rect(Rect::from_min_max(pos2(hrect.min.x + 62.0, row.min.y), pos2(hrect.max.x - 4.0, row.max.y))).text(
+        pos2(hrect.min.x + 66.0, row.center().y),
+        Align2::LEFT_CENTER,
+        tl!("Timecode"),
+        Tokens::ui(11.0),
+        t.text_dim,
+    );
+    painter.line_segment([pos2(row.min.x + hw - 0.5, row.min.y), pos2(row.min.x + hw - 0.5, row.max.y)], Stroke::new(1.0, t.separator));
+
+    // the controls along the lane: switch, pick
+    let (cy, ch) = (row.center().y, ROW_H - 8.0);
+    let x = content.min.x + 10.0;
+    let switch = Rect::from_min_size(pos2(x, cy - 8.0), vec2(32.0, 16.0));
+    if on_off_switch(
+        app,
+        ui,
+        &painter,
+        t,
+        tc.enabled,
+        switch,
+        ("timecode-switch", "timeline.timecode.toggle", "Timecode On/Off"),
+        tl!("Show the timeline timecode"),
+    ) {
+        actions.push(("framing.setTimecode".into(), json!({"enabled": !tc.enabled})));
+    }
+    let pick = Rect::from_min_size(pos2(switch.max.x + 8.0, cy - ch / 2.0), vec2(34.0, ch));
+    let resp = ui.interact(pick, egui::Id::unique("timecode-pick"), Sense::click());
+    painter.rect_filled(pick, 4.0, if tc.enabled { t.field_bg } else { t.tl_bg });
+    painter.rect_stroke(pick, 4.0, Stroke::new(1.0, if tc.enabled { BADGE } else { t.separator }), StrokeKind::Inside);
+    if resp.hovered() {
+        painter.rect_filled(pick, 4.0, t.hover);
+    }
+    painter.text(pick.center(), Align2::CENTER_CENTER, "TC", Tokens::semibold(10.5), if tc.enabled { Color32::WHITE } else { t.text_dim });
+    app.auto.add("timeline.timecode.pick", pick, "Pick Timecode");
     // lit while it is the thing picked: its controls are in Effect Controls
     if app.ui.timecode_selected {
-        painter.rect_stroke(rect, 4.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+        painter.rect_stroke(pick, 4.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
     }
     // a click picks the timecode, as a click picks a clip (and turns it on when it is off)
     if resp.on_hover_text(tl!("Pick the timecode: its controls are in Effect Controls")).clicked() {
@@ -213,4 +271,8 @@ fn timecode_button(
             actions.push(("framing.setTimecode".into(), json!({"enabled": true})));
         }
     }
+    if !tc.visible {
+        painter.rect_filled(lane, 0.0, Color32::from_black_alpha(60));
+    }
+    run(app, ui, actions);
 }

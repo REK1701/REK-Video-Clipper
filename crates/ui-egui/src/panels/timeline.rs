@@ -408,8 +408,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // ---- rows
     // caption tracks sit in their own area above the video tracks
     let cap_n = super::timeline_captions::caption_lane_count(seq);
-    // the Scene label row is always there, under the Framing row
-    let scene_top = framing_area_bottom(rect) + DIVIDER_H;
+    // the Timecode row is always there, under the Framing row, and the Scene label row under that
+    let tc_top = framing_area_bottom(rect) + DIVIDER_H;
+    let tc_area = Rect::from_min_max(pos2(rect.min.x, tc_top), pos2(content.max.x, tc_top + super::timeline_framing::ROW_H));
+    let scene_top = tc_area.max.y + DIVIDER_H;
     let scene_area = Rect::from_min_max(pos2(rect.min.x, scene_top), pos2(content.max.x, scene_top + super::timeline_captions::ROW_H));
     let framing_area = Rect::from_min_max(pos2(rect.min.x, rect.min.y + TOP_H), pos2(content.max.x, rect.min.y + TOP_H + super::timeline_framing::ROW_H));
     let caption_area = Rect::from_min_max(pos2(rect.min.x, content.min.y), pos2(content.max.x, content.min.y + cap_n as f32 * super::timeline_captions::ROW_H));
@@ -665,6 +667,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
     // ---- Framing row: the strip under it (its controls are placed after the Timeline's own interaction, below, so they get the clicks)
     painter.rect_filled(Rect::from_min_max(pos2(rect.min.x, framing_area.max.y), pos2(content.max.x, framing_area.max.y + DIVIDER_H)), 0.0, t.app_bg);
+    painter.rect_filled(Rect::from_min_max(pos2(rect.min.x, tc_area.max.y), pos2(content.max.x, tc_area.max.y + DIVIDER_H)), 0.0, t.app_bg);
     painter.rect_filled(Rect::from_min_max(pos2(rect.min.x, scene_area.max.y), pos2(content.max.x, scene_area.max.y + DIVIDER_H)), 0.0, t.app_bg);
     super::timeline_captions::paint(app, ui, seq, scene_area, &layout, &t, true);
 
@@ -730,6 +733,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     super::timeline_automation::show(app, ui, seq, &layout, aclip);
     // the Framing row on top of the Timeline's own pointer area, like the caption rows
     super::timeline_framing::paint(app, ui, seq, framing_area, &layout, &t);
+    super::timeline_framing::paint_timecode(app, ui, seq, tc_area, &layout, &t);
     super::timeline_captions::interact(app, ui, seq, scene_area, &layout, true);
     if cap_n > 0 {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout, false);

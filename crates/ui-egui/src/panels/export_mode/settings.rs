@@ -221,7 +221,13 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
         .map(|q| (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate))
         .unwrap_or((1920, 1080, FrameRate::FPS_24, 48_000));
     let has_captions = app.session.active_sequence().is_some_and(|q| q.caption_tracks.iter().any(|t| !t.is_scene_labels()));
-    let framing = app.session.active_sequence().map(|q| (q.framing.visible, q.framing.bar.enabled.then(|| q.framing.bar.name()), q.framing.timecode.enabled));
+    // (the bars shown, whether the timecode is shown, whether something that is switched on is hidden by its track's eye)
+    let framing = app.session.active_sequence().map(|q| {
+        let f = &q.framing;
+        let bars = (f.visible && f.bar.enabled).then(|| f.bar.name());
+        let hidden = (!f.visible && f.bar.enabled) || (!f.timecode.visible && f.timecode.enabled);
+        (bars, f.timecode.enabled && f.timecode.visible, hidden)
+    });
     // an HDR sequence exports HDR (H.265 Main 10 where the hardware encoder has it) unless SDR is asked for
     let seq_hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
     let all_presets = app.session.export_presets.all();
@@ -367,7 +373,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
         if s.has_video() && section(ui, &mut reg, &mut ex.open_sections, "framing", tl!("Framing"), &t) {
             // the aspect-ratio bars and timeline timecode of the Framing track, as the Program monitor shows them
             match framing {
-                Some((true, bars, tc)) if bars.is_some() || tc => {
+                Some((bars, tc, _)) if bars.is_some() || tc => {
                     let text = match (&bars, tc) {
                         (Some(b), true) => format!("{b} {}", tl!("bars are on, with the timecode")),
                         (Some(b), false) => format!("{b} {}", tl!("bars are on")),
@@ -375,8 +381,10 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                     };
                     ui.label(egui::RichText::new(text).color(t.text_dim).size(11.5));
                 }
-                Some((false, ..)) => {
-                    ui.label(egui::RichText::new(tl!("The Framing track is hidden (its eye is off).")).color(t.text_dim).size(11.5));
+                Some((.., true)) => {
+                    ui.label(
+                        egui::RichText::new(tl!("A Framing or Timecode track that is switched on is hidden (its eye is off).")).color(t.text_dim).size(11.5),
+                    );
                 }
                 _ => {
                     ui.label(egui::RichText::new(tl!("The sequence has no framing bars or timecode switched on.")).color(t.text_dim).size(11.5));

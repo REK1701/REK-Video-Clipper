@@ -2,7 +2,7 @@
 //!
 //! A sequence has one bar set: `framing.setBar` switches it on or off and changes its ratio and colour (a ratio and a
 //! colour picked while it is off are kept), `framing.setVisible` is the eye of the Framing track, `framing.setTimecode`
-//! the timeline timecode burn-in, `framing.inspect` reads it all back (with the extent of the bars on the sequence's own
+//! the timeline timecode burn-in (a track of its own, with its own eye: `visible`), `framing.inspect` reads it all back (with the extent of the bars on the sequence's own
 //! frame). Bars and timecode are drawn in the Program monitor and, unless `burnFraming` is false, into exports.
 
 use serde_json::{Value, json};
@@ -53,6 +53,7 @@ fn describe(s: &Session) -> Result<Value> {
     let e = f.extent(q.settings.width as f32 / q.settings.height.max(1) as f32);
     Ok(json!({
         "visible": f.visible,
+        "timecodeVisible": f.timecode.visible,
         "bar": {"ratio": f.bar.ratio, "name": f.bar.name(), "enabled": f.bar.enabled, "color": f.bar.color},
         "timecode": f.timecode,
         "extent": {"vertical": e.vertical, "horizontal": e.horizontal},
@@ -123,6 +124,7 @@ fn set_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let color = color_param(cmd, p, "color")?;
     let outline_color = color_param(cmd, p, "outlineColor")?;
     let (enabled, inside, background) = (bool_p(p, "enabled"), bool_p(p, "insideBars"), bool_p(p, "background"));
+    let visible = bool_p(p, "visible");
     let font = str_p(p, "font").map(str::to_string);
     let size = number_param(cmd, p, "size", 6.0, 300.0)?;
     let outline = number_param(cmd, p, "outline", 0.0, 40.0)?;
@@ -144,13 +146,22 @@ fn set_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let opacity = number_param(cmd, p, "opacity", 0.0, 100.0)?;
     let reset_motion = bool_p(p, "resetMotion").unwrap_or(false);
     // a drag of a number is one undo step; switching, picking a font or a place is its own
-    let numbers_only =
-        enabled.is_none() && pos.is_none() && inside.is_none() && background.is_none() && font.is_none() && color.is_none() && outline_color.is_none();
+    let numbers_only = enabled.is_none()
+        && visible.is_none()
+        && pos.is_none()
+        && inside.is_none()
+        && background.is_none()
+        && font.is_none()
+        && color.is_none()
+        && outline_color.is_none();
     let merge = numbers_only.then_some("framing.timecode");
     s.edit_sequence_as("Framing Timecode", merge, move |q, _, _| {
         let t = &mut q.framing.timecode;
         if let Some(v) = enabled {
             t.enabled = v;
+        }
+        if let Some(v) = visible {
+            t.visible = v;
         }
         if let Some(v) = pos {
             t.position = v;
@@ -218,7 +229,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "framing.setTimecode",
             "Framing Timecode",
             &[],
-            r##"{"enabled":bool?,"position":"topLeft|topCenter|topRight|bottomLeft|bottomCenter|bottomRight"?,"insideBars":bool?,"size":px at 1080 lines?,"color":"#rrggbb[aa]"?,"background":bool?,"font":name?,"outline":px?,"outlineColor":"#rrggbb[aa]"?,"offset":[across,down] as fractions of the frame?,"scale":percent?,"rotation":degrees?,"opacity":percent?,"resetMotion":bool?}"##,
+            r##"{"enabled":bool?,"visible":bool? (the eye of the Timecode track),"position":"topLeft|topCenter|topRight|bottomLeft|bottomCenter|bottomRight"?,"insideBars":bool?,"size":px at 1080 lines?,"color":"#rrggbb[aa]"?,"background":bool?,"font":name?,"outline":px?,"outlineColor":"#rrggbb[aa]"?,"offset":[across,down] as fractions of the frame?,"scale":percent?,"rotation":degrees?,"opacity":percent?,"resetMotion":bool?}"##,
             set_timecode,
             true,
         ),

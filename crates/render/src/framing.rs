@@ -101,11 +101,13 @@ pub fn picture_overlays(seq: &Sequence, t: Tick, w: usize, h: usize, opts: Rende
 /// The bars, then the timecode.
 pub fn framing_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<PictureOverlay> {
     let f = &seq.framing;
-    if !f.visible || w == 0 || h == 0 {
+    if w == 0 || h == 0 {
         return Vec::new();
     }
-    let mut v = bar_overlays(f, w, h);
+    // the bars have the Framing track's eye, the timecode its own
+    let mut v = if f.visible { bar_overlays(f, w, h) } else { Vec::new() };
     if f.timecode.enabled
+        && f.timecode.visible
         && let Some(o) = timecode_overlay(seq, t, w, h)
     {
         v.push(PictureOverlay::Raster(o));
@@ -186,7 +188,8 @@ pub fn timecode_overlay(seq: &Sequence, t: Tick, w: usize, h: usize) -> Option<O
     let e = seq.framing.extent(w as f32 / h.max(1) as f32);
     let edge = (h as f32 * 0.02).round() as i32;
     let bar_h = (h as f32 * e.vertical).round() as i32;
-    let side = (w as f32 * e.horizontal).round() as i32 + edge;
+    // (the same five percent of the width in from the side that a scene label has, so the pair sit level)
+    let side = (w as f32 * e.horizontal).round() as i32 + (w as f32 * 0.05).round() as i32;
     let x = match tc.position.column() {
         0 => side,
         1 => (w as i32 - iw as i32) / 2,

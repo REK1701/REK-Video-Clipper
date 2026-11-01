@@ -131,16 +131,16 @@ fn the_scene_row_is_always_there_and_a_right_click_adds_and_deletes_labels() {
     assert_eq!(d.labels(), ["Scene 1", "Scene 2"], "deleting is one undo step");
 }
 
-/// The same Effect Controls as a clip's, for the timecode: a click on `TC` picks it (no drop-down), and Motion, Opacity, Text and
+/// The same Effect Controls as a clip's, for the timecode: a click on `TC` on the Timecode row picks it (no drop-down), and Motion, Opacity, Text and
 /// Placement are there, with Position, Scale, Rotation and Opacity as numbers.
 #[test]
-fn the_timecode_is_picked_on_the_framing_row_and_has_a_clips_controls() {
+fn the_timecode_is_picked_on_its_own_row_and_has_a_clips_controls() {
     let mut d = Driver::demo();
     assert!(!d.has("properties.timecode.scale"), "nothing of it is shown until it is picked");
-    d.call("ui.click", json!({"id": "timeline.framing.timecode"}));
+    d.call("ui.click", json!({"id": "timeline.timecode.pick"}));
     d.frames(4);
     assert_eq!(d.exec("framing.inspect", json!({}))["timecode"]["enabled"], json!(true), "picking it turns it on");
-    assert!(!d.has("timeline.framing.timecode.enabled"), "it is not a drop-down any more");
+    assert!(!d.has("timeline.framing.timecode"), "it is not on the Framing row any more");
     for id in [
         "properties.timecode.section.motion",
         "properties.timecode.position",
@@ -221,4 +221,35 @@ fn a_scene_label_has_motion_opacity_and_text_controls() {
     assert_eq!(style["opacity"], json!(40.0), "{style}");
     d.call("ui.click", json!({"id": "properties.scene.reset"}));
     d.frames(3);
+}
+
+/// The timecode is a track of its own under the Framing row: `TC` badge, its own eye and switch. The Framing eye does not touch it.
+#[test]
+fn the_timecode_has_a_row_of_its_own_with_its_own_eye_and_switch() {
+    let mut d = Driver::demo();
+    for id in ["timeline.framing.badge", "timeline.timecode.badge", "timeline.timecode.visible", "timeline.timecode.toggle", "timeline.timecode.pick"] {
+        assert!(d.has(id), "{id}");
+    }
+    let rect = |d: &mut Driver, id: &str| -> [f32; 4] {
+        let v = d.call("ui.elements", json!({"prefix": id}));
+        let e = v.as_array().and_then(|a| a.iter().find(|e| e["id"] == id)).cloned().unwrap_or_else(|| panic!("no {id}: {v}"));
+        let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        [r[0], r[1], r[2], r[3]]
+    };
+    let (framing, timecode) = (rect(&mut d, "timeline.framing.badge"), rect(&mut d, "timeline.timecode.badge"));
+    assert!(timecode[1] > framing[1] + framing[3], "the Timecode row is under the Framing row");
+    // the switch turns it on and off
+    assert_eq!(d.exec("framing.inspect", json!({}))["timecode"]["enabled"], json!(false));
+    d.call("ui.click", json!({"id": "timeline.timecode.toggle"}));
+    d.frames(3);
+    assert_eq!(d.exec("framing.inspect", json!({}))["timecode"]["enabled"], json!(true));
+    // its eye hides it without switching it off; the Framing eye leaves it alone
+    d.call("ui.click", json!({"id": "timeline.framing.visible"}));
+    d.frames(3);
+    let f = d.exec("framing.inspect", json!({}));
+    assert_eq!((f["visible"].clone(), f["timecodeVisible"].clone()), (json!(false), json!(true)));
+    d.call("ui.click", json!({"id": "timeline.timecode.visible"}));
+    d.frames(3);
+    let f = d.exec("framing.inspect", json!({}));
+    assert_eq!((f["timecodeVisible"].clone(), f["timecode"]["enabled"].clone()), (json!(false), json!(true)));
 }
