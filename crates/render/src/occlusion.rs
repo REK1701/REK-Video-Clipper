@@ -97,10 +97,10 @@ fn reaches_every_edge(seq: &Sequence, size: (u32, u32), m: &filmcraft_geom::Affi
         return false;
     }
     let (w, h) = (seq.settings.width as f64, seq.settings.height as f64);
-    // placed as it is, the picture's pixels are the frame's own
-    let identity = (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.e.abs() < 1e-9 && m.f.abs() < 1e-9;
-    if identity {
-        return size.0 as f64 >= w && size.1 as f64 >= h;
+    // placed as it is, or moved by whole pixels (a wide crop of a taller picture), the picture's pixels are the frame's own
+    let whole = |v: f64| (v - v.round()).abs() < 1e-9;
+    if (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && whole(m.e) && whole(m.f) {
+        return m.e <= 1e-9 && m.f <= 1e-9 && m.e + size.0 as f64 >= w - 1e-9 && m.f + size.1 as f64 >= h - 1e-9;
     }
     // scaled or moved, the resampled edge pixels are partly see-through: it must reach a pixel past each edge
     let (right, bottom) = (m.e + m.a * size.0 as f64, m.f + m.d * size.1 as f64);

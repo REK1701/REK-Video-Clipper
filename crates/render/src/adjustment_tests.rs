@@ -492,3 +492,31 @@ fn an_adjustment_layer_in_a_nest_is_planned_for_the_gpu_only_when_nothing_is_und
     };
     assert_eq!(render(&s).get(5, 5), ocean_alone.get(5, 5), "the ocean under the nest is not inverted");
 }
+
+/// A wide crop of a nested edit (the nest is taller than the sequence it is in) with an adjustment layer inside the nest: the layers
+/// and the Adjust step are planned for the GPU, and the picture is the CPU's.
+#[test]
+fn an_adjustment_layer_in_a_cropped_nest_is_planned_for_the_gpu() {
+    use crate::plan::{FramePlan, PlanStep};
+    let mut s = scene(1);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    let ocean = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+    let inner = s.p.new_sequence("inner", SequenceSettings { width: 320, height: 180, frame_rate: R, ..Default::default() }, 3, 0, None);
+    place(&mut s.p, inner, 0, ocean);
+    let r = place(&mut s.p, inner, 1, red);
+    s.p.sequence_mut(inner).unwrap().find_item_mut(r).unwrap().1.effect_mut("motion").unwrap().params.get_mut("scale").unwrap().value = ParamValue::Float(40.0);
+    let a = s.p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate: R, duration: R.tick_of(48) }, None);
+    let ac = place(&mut s.p, inner, 2, a);
+    s.p.sequence_mut(inner).unwrap().find_item_mut(ac).unwrap().1.effects.insert(0, find_effect("invert").unwrap().instance());
+    // the outer sequence is the wide crop of it: 320 x 120
+    s.p.sequence_mut(s.seq).unwrap().settings.height = 120;
+    let nest = s.p.make_track_item(inner, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, R.tick_of(48)), R).unwrap();
+    s.p.sequence_mut(s.seq).unwrap().video_tracks[0].items.push(nest);
+    let plan = planned(&s);
+    let FramePlan::Composite { steps, .. } = &plan else { panic!("the cropped nest is planned as steps, not a CPU image") };
+    assert_eq!(steps.iter().filter(|st| matches!(st, PlanStep::Adjust { .. })).count(), 1);
+    let (got, want) = (crate::plan::execute_cpu(&plan), render(&s));
+    assert_eq!((got.w, got.h), (320, 120));
+    let worst = got.px.iter().zip(&want.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-3, "the plan differs from the render by {worst}");
+}

@@ -443,13 +443,24 @@ fn push_tracks(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, 
 /// they all blend Normal, and the frame must be one that plans as layers in the same colour
 /// pipeline.
 ///
+/// The nest may be of another frame size than the sequence it is in (a wide crop of a 16:9 edit) and may be moved, as long as its
+/// placement only moves it (`shift`: the nest's top left in the sequence's pixels) and its frame reaches past every edge of the
+/// sequence's: its layers are then moved by that. A nest that does not reach them is drawn whole on the CPU, because what its clips
+/// draw outside its own frame is not part of its picture. Transitions inside a moved or resized nest are left to the CPU too (a
+/// push goes by the size of the canvas it is drawn in).
+///
 /// `alone`: nothing has been drawn below the nested sequence yet. Only then can its adjustment layers run on the canvas so far
 /// (an adjustment layer reaches everything below it, and in a nest it must reach only the nest's own tracks): the canvas so far
-/// is the nest's own.
-fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick, alone: bool) -> bool {
+/// is the nest's own, and the nest must reach past every edge of the sequence, or the layer's reach would stop short of it.
+fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick, alone: bool, shift: (f64, f64)) -> bool {
+    let (w, h) = (f64::from(nested.settings.width), f64::from(nested.settings.height));
+    let (sw, sh) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
+    let moved = shift.0.abs() > 1e-6 || shift.1.abs() > 1e-6 || (w, h) != (sw, sh);
+    let reaches = shift.0 <= 1e-6 && shift.1 <= 1e-6 && shift.0 + w >= sw - 1e-6 && shift.1 + h >= sh - 1e-6;
     nested.settings.color == seq.settings.color
-        && (nested.settings.width, nested.settings.height) == (seq.settings.width, seq.settings.height)
-        && layered_at_in(project, nested, ft, alone)
+        && (!moved || reaches)
+        && layered_at_in(project, nested, ft, alone && reaches)
+        && !(moved && nested.video_tracks.iter().any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft))))
         && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft) && !simple_transition(&t.effect.effect)))
         && nested.video_tracks.iter().filter(|tr| tr.enabled).all(|tr| {
             tr.transitions.iter().any(|x| x.range().contains(ft))
@@ -511,17 +522,40 @@ fn push_item(
         && !item.has_opacity_masks()
         && bl == Blend::Normal
         && extra_opacity * op >= 1.0 - 1e-6
-        && near_identity(&motion_matrix(seq, item, (nested.settings.width, nested.settings.height), Some(nested.settings.par), mt))
-        && nest_is_plain(project, seq, nested, ft, out.steps.is_empty())
+        && let Some(shift) = pure_shift(&motion_matrix(seq, item, (nested.settings.width, nested.settings.height), Some(nested.settings.par), mt))
+        && nest_is_plain(project, seq, nested, ft, out.steps.is_empty(), shift)
     {
-        push_tracks(project, nested, ft, opts, sources, nest + 1, out);
-        if out.exhausted {
+        let (w, h) = output_size(nested, opts.scale);
+        let still = shift.0.abs() < 1e-6 && shift.1.abs() < 1e-6;
+        // (a nest of the sequence's own size, where it is, goes straight into the plan)
+        let mut own = PlanStack::default();
+        let into = if still { &mut *out } else { &mut own };
+        push_tracks(project, nested, ft, opts, sources, nest + 1, into);
+        if into.exhausted {
+            out.exhausted = true;
             return;
         }
-        let (w, h) = output_size(nested, opts.scale);
         // the nested sequence's own bars and timecode, then its captions
         for o in crate::picture_overlays(nested, ft, w, h, crate::RenderOptions { captions: true, framing: true, ..opts }) {
-            out.push(o.plan_layer());
+            into.push(o.plan_layer());
+        }
+        if still {
+            return;
+        }
+        // a nest of another size, or moved: every layer of it moves by where its top left is (preview scale applied)
+        let by = Affine::translate(shift.0 * opts.scale as f64, shift.1 * opts.scale as f64);
+        for step in own.steps {
+            match step {
+                PlanStep::Layers(layers) => {
+                    for mut layer in layers {
+                        layer.matrix = by.then_apply(&layer.matrix);
+                        out.push(layer);
+                    }
+                }
+                PlanStep::Adjust { ops, opacity } => out.push_adjust(ops, opacity),
+                // (not planned: see `nest_is_plain`)
+                PlanStep::Transition { .. } => out.exhausted = true,
+            }
         }
         return;
     }
@@ -632,6 +666,11 @@ pub fn plan_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources: 
     };
     let (w, h) = (frame.width as usize, frame.height as usize);
     Some(FramePlan::Layers { width: w, height: h, layers: vec![PlanLayer { input, ..PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal) }] })
+}
+
+/// `Some((x, y))` when a placement only moves the picture (its top left goes to `(x, y)`); a scaled or turned one is not.
+fn pure_shift(m: &Affine) -> Option<(f64, f64)> {
+    ((m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.b.abs() < 1e-9 && m.c.abs() < 1e-9 && m.e.is_finite() && m.f.is_finite()).then_some((m.e, m.f))
 }
 
 fn near_identity(m: &Affine) -> bool {

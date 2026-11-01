@@ -404,3 +404,47 @@ fn a_nested_sequences_framing_shows_through() {
     r.p.sequence_mut(inner).unwrap().framing.visible = false;
     assert!(close(shown(&r, framed).get(160, 2), GREEN));
 }
+
+/// A nest of another frame size than the sequence it is in (a wide crop of a taller edit, or a small one on a big frame), or one
+/// that is moved, is still planned as its own layers: they are moved by where its top left is, and the picture is the CPU's.
+#[test]
+fn a_nest_of_another_size_or_moved_is_planned_as_its_own_layers_and_looks_the_same() {
+    let t = FrameRate::FPS_24.tick_of(20);
+    // (what the outer sequence's size is made, what the nest is moved to)
+    type Setup = fn(&mut Rig, ItemId, ClipId);
+    let cases: [(&str, Setup); 4] = [
+        ("a crop of the height", |r, outer, _| {
+            let s = r.p.sequence_mut(outer).unwrap();
+            s.settings.height = s.settings.height * 3 / 4;
+        }),
+        ("a crop of both sides", |r, outer, _| {
+            let s = r.p.sequence_mut(outer).unwrap();
+            s.settings.width = s.settings.width * 3 / 4;
+            s.settings.height = s.settings.height * 3 / 4;
+        }),
+        ("a small nest on a big frame", |r, outer, _| {
+            let s = r.p.sequence_mut(outer).unwrap();
+            s.settings.width = s.settings.width * 5 / 4;
+            s.settings.height = s.settings.height * 5 / 4;
+        }),
+        ("a nest moved on its own frame", |r, outer, nest| {
+            let (w, h) = {
+                let s = r.p.sequence(outer).unwrap();
+                (s.settings.width as f64, s.settings.height as f64)
+            };
+            r.clip(outer, nest).effect_mut("motion").unwrap().params.get_mut("position").unwrap().value =
+                ParamValue::Vec2(filmcraft_geom::Vec2::new(w / 2.0 + 12.0, h / 2.0 - 8.0));
+        }),
+    ];
+    for (what, change) in cases {
+        let mut r = Rig::new();
+        let (_, outer, nest) = two_layer_nest(&mut r);
+        change(&mut r, outer, nest);
+        // a nest that reaches past every edge of the frame is its layers; one that does not is drawn whole (what its clips draw outside
+        // its own frame is not part of its picture)
+        let layers = if what.starts_with("a crop") { 2 } else { 1 };
+        assert_eq!(layer_count(&r, outer, t), Some(layers), "{what}");
+        let w = worst(&r.planned(outer, t), &r.frame(outer, t));
+        assert!(w < 0.02, "{what}: the plan differs from the reference by {w}");
+    }
+}
