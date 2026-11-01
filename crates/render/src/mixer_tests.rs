@@ -771,3 +771,44 @@ fn a_51_clip_with_silent_channels_plays_only_the_channels_that_have_a_source() {
     assert!(close(out[2][9], 0.05, 1e-3), "centre at -6 dB: {}", out[2][9]);
     assert!(close(out[0][9], 0.1, 1e-6), "left untouched");
 }
+
+/// The channels muted or soloed for listening are silenced, a change is faded over one block (no click), and the whole Mix is
+/// left alone when nothing is muted or soloed.
+#[test]
+fn listening_mutes_and_solos_channels_with_a_fade_at_a_change() {
+    let live = LiveMix::new();
+    let mix = |live: &LiveMix| {
+        let mut b = filmcraft_frame::AudioBuffer { sample_rate: 48_000, channels: vec![vec![1.0; 100], vec![1.0; 100], vec![1.0; 100]] };
+        live.apply_monitor(&mut b);
+        b.channels
+    };
+    assert!(!live.monitor_active());
+    assert!(mix(&live).iter().all(|c| c.iter().all(|x| *x == 1.0)), "nothing muted: the Mix as it is");
+
+    live.set_monitor(0b001, 0);
+    assert!(live.monitor_active());
+    let first = mix(&live);
+    assert!(first[0].windows(2).all(|w| w[1] <= w[0]) && first[0][0] > 0.9 && *first[0].last().unwrap() == 0.0, "the first block fades the channel out");
+    assert!(first[1].iter().chain(&first[2]).all(|x| *x == 1.0), "the others are untouched");
+    assert!(mix(&live)[0].iter().all(|x| *x == 0.0), "then it is silent");
+
+    // solo: only the soloed channel is heard; mute wins over solo
+    live.set_monitor(0, 0b100);
+    mix(&live);
+    let c = mix(&live);
+    assert!(c[0].iter().chain(&c[1]).all(|x| *x == 0.0) && c[2].iter().all(|x| *x == 1.0));
+    live.set_monitor(0b100, 0b100);
+    mix(&live);
+    assert!(mix(&live).iter().all(|c| c.iter().all(|x| *x == 0.0)), "a soloed channel that is muted is silent, and the rest are not soloed");
+
+    // letting go fades the channels back in and the Mix is whole again
+    live.set_monitor(0, 0);
+    assert!(live.monitor_active(), "still fading back");
+    let back = mix(&live);
+    assert!(back[0].windows(2).all(|w| w[1] >= w[0]) && back[0][0] < 0.1 && *back[0].last().unwrap() == 1.0);
+    assert!(!live.monitor_active());
+    assert!(mix(&live).iter().all(|c| c.iter().all(|x| *x == 1.0)));
+    // masks naming channels the Mix does not have change nothing
+    live.set_monitor(0, 1 << 20);
+    assert!(mix(&live).iter().all(|c| c.iter().all(|x| *x == 1.0)));
+}

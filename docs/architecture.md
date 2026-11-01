@@ -407,6 +407,12 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   mix (one per channel; Track Mixer and Audio Meters read them), the voice-over input level (Meter
   Input(s) Only) and the newest project snapshot, which the audio callback uses, so edits made
   during playback are heard.
+- **Listening to channels.** Audio Meters has an M and an S under each channel of the Mix (`meters.setChannel {channel, mute?, solo?}`,
+  `meters.clearChannels`, `meters.inspect`). The choice is `LiveMix::set_monitor` (bit masks, not saved with the project, not an undo
+  step). `PreviewStore::mix_layout`, the audio played to the speakers, silences the channels that are not heard before a 5.1 Mix
+  is folded to stereo, fading a change over one block, and bypasses the rendered audio previews while any channel is muted or
+  soloed. The meters, the loudness readout (`PreviewStore::mix`) and every export have the whole Mix. A muted channel stays silent
+  even when soloed; with any channel soloed, only the soloed ones are heard.
 - **Audio Clip Mixer automation.** Each audio track has a Clip Mixer mode (`clipMixer.setMode`,
   session state `EditorState::clip_mixer_modes`, Read by default). During a pass the Clip Mixer's
   fader and pan knob are gestures on the track's `clip.volume` / `clip.pan` lanes

@@ -48,8 +48,8 @@ const STRIP_W: f32 = 98.0;
 const CLIP_STRIP_MIN_W: f32 = 66.0;
 const SLOT_H: f32 = 15.0;
 const RED: Color32 = Color32::from_rgb(0xd8, 0x50, 0x3f);
-const MUTE_ON: Color32 = Color32::from_rgb(0x2d, 0x9d, 0x78);
-const SOLO_ON: Color32 = Color32::from_rgb(0xf0, 0xf0, 0x4f);
+pub(super) const MUTE_ON: Color32 = Color32::from_rgb(0x2d, 0x9d, 0x78);
+pub(super) const SOLO_ON: Color32 = Color32::from_rgb(0xf0, 0xf0, 0x4f);
 
 /// Fader position (0 bottom … 1 top) of a dB value.
 pub fn db_to_pos(db: f64) -> f32 {

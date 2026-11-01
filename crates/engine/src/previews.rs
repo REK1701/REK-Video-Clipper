@@ -426,13 +426,15 @@ impl PreviewStore {
     /// Sequence audio for playback and meters, as stereo (a 5.1 Mix folded with the BS.775
     /// downmix): rendered audio previews where they are valid, the live mix everywhere else.
     pub fn mix(&self, project: &Arc<Project>, seq: ItemId, start: i64, frames: usize, sources: &dyn filmcraft_render::SourceProvider) -> AudioBuffer {
-        self.mix_layout(project, seq, start, frames, sources, Layout::Stereo, Mixdown::FrontRear)
+        self.mix_layout_for(project, seq, start, frames, sources, Layout::Stereo, Mixdown::FrontRear, false)
     }
 
     /// [`PreviewStore::mix`] in `layout`: a 5.1 Mix is folded to stereo with `mixdown` (Preferences ▸
     /// Audio ▸ 5.1 Mixdown Type) or played as six channels on a 5.1 device; a stereo Mix is placed
     /// on the front speakers of a 5.1 device. Rendered audio previews are stereo BS.775 folds, so
     /// they are used only for stereo output of a stereo Mix or with the BS.775 mixdown.
+    ///
+    /// This is the audio played to the speakers: the channels muted or soloed in the Audio Meters are silent in it.
     #[allow(clippy::too_many_arguments)]
     pub fn mix_layout(
         &self,
@@ -444,14 +446,38 @@ impl PreviewStore {
         layout: Layout,
         mixdown: Mixdown,
     ) -> AudioBuffer {
+        self.mix_layout_for(project, seq, start, frames, sources, layout, mixdown, true)
+    }
+
+    /// [`PreviewStore::mix_layout`]; `monitored`: the channels muted or soloed in the Audio Meters are silenced (listening), else the
+    /// whole Mix is returned (the loudness readout).
+    #[allow(clippy::too_many_arguments)]
+    fn mix_layout_for(
+        &self,
+        project: &Arc<Project>,
+        seq: ItemId,
+        start: i64,
+        frames: usize,
+        sources: &dyn filmcraft_render::SourceProvider,
+        layout: Layout,
+        mixdown: Mixdown,
+        monitored: bool,
+    ) -> AudioBuffer {
         let Some(q) = project.sequence(seq) else { return AudioBuffer::silence(48_000, layout.channels(), frames) };
         let live = Some(&*self.live);
         let has_audio = self.files.read().unwrap_or_else(|e| e.into_inner()).iter().any(|n| n.ends_with(".wav"));
         let surround = q.settings.audio_master == filmcraft_project::AudioChannels::Surround51;
         let previews_ok = layout == Layout::Stereo && (!surround || mixdown == Mixdown::FrontRear);
         // held mixer controls are heard live (rendered previews don't know them)
-        if !has_audio || self.live.is_active() || !previews_ok {
-            return to_layout(filmcraft_render::mixer::mix_graph(project, q, start, frames, sources, live), layout, mixdown);
+        // (a channel muted or soloed in the Audio Meters is heard through the live mix too, not through the rendered previews, which
+        // hold the whole Mix)
+        let monitoring = monitored && self.live.monitor_active();
+        if !has_audio || self.live.is_active() || monitoring || !previews_ok {
+            let mut mix = filmcraft_render::mixer::mix_graph(project, q, start, frames, sources, live);
+            if monitored {
+                self.live.apply_monitor(&mut mix);
+            }
+            return to_layout(mix, layout, mixdown);
         }
         let segs = self.audio_segments(project, seq);
         let mut out = AudioBuffer::silence(q.settings.sample_rate, 2, frames);

@@ -171,3 +171,28 @@ fn the_meters_move_while_scrubbing() {
     });
     d.frames(1);
 }
+
+/// Under each channel are an M and an S: they mute and solo that channel for listening, and the panel says which are heard.
+#[test]
+fn m_and_s_under_each_channel_mute_and_solo_it() {
+    let mut d = Driver::demo();
+    for id in ["audioMeters.mute.L", "audioMeters.solo.L", "audioMeters.mute.R", "audioMeters.solo.R"] {
+        assert!(d.element(id).is_some(), "{id}");
+    }
+    let state = |d: &mut Driver| {
+        let v = d.ok("engine.execute", json!({"command": "meters.inspect", "params": {}}));
+        v["channels"].as_array().unwrap().iter().map(|c| (c["muted"].as_bool().unwrap(), c["soloed"].as_bool().unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(state(&mut d), [(false, false), (false, false)]);
+    d.ok("ui.click", json!({"id": "audioMeters.mute.L"}));
+    d.frames(2);
+    assert_eq!(state(&mut d), [(true, false), (false, false)], "M under the left bar mutes the left");
+    d.ok("ui.click", json!({"id": "audioMeters.solo.R"}));
+    d.frames(2);
+    assert_eq!(state(&mut d), [(true, false), (false, true)], "S under the right bar solos the right");
+    // pressing again lets go
+    d.ok("ui.click", json!({"id": "audioMeters.mute.L"}));
+    d.ok("ui.click", json!({"id": "audioMeters.solo.R"}));
+    d.frames(2);
+    assert_eq!(state(&mut d), [(false, false), (false, false)]);
+}

@@ -1,5 +1,6 @@
-//! Audio Meters: stereo peak meters of the Mix (dB scale, peak hold) fed by the playing mixer
-//! graph, plus the BS.1770 loudness readout.
+//! Audio Meters: peak meters of the Mix (dB scale, peak hold) fed by the playing mixer graph, plus the BS.1770 loudness
+//! readout. Under each channel are an M and an S: they mute and solo that channel for listening (`meters.setChannel`); the
+//! meters, the loudness readout and exports keep the whole Mix.
 
 use egui::{Align2, Rect, pos2, vec2};
 
@@ -60,6 +61,8 @@ struct Parts {
     scale: Vec<(i32, Rect)>,
     /// "dB" under the scale.
     unit: Option<Rect>,
+    /// The M and S buttons under each bar (mute, solo).
+    buttons: Vec<[Rect; 2]>,
     /// The name under each bar.
     names: Vec<Rect>,
     /// The loudness readout, and whether its values keep their units.
@@ -81,7 +84,7 @@ fn parts(rect: Rect, names: &[&str], size: impl Fn(&str, egui::FontId) -> egui::
     let lufs_h = if readout.is_some() { 64.0 } else { 0.0 };
     let feet = rect.height() >= 90.0;
     let top = rect.min.y + 8.0;
-    let bottom = (rect.max.y - lufs_h - if feet { 30.0 } else { 8.0 }).max(top);
+    let bottom = (rect.max.y - lufs_h - if feet { FOOT_H } else { 8.0 }).max(top);
     let h = bottom - top;
     let widest = size("-57", Tokens::ui(SCALE_FONT));
     let column = (widest.x + 10.0).max(26.0);
@@ -100,12 +103,25 @@ fn parts(rect: Rect, names: &[&str], size: impl Fn(&str, egui::FontId) -> egui::
         })
         .unwrap_or_default();
     let (w, pitch) = bar_pitch(area, names.len());
+    // M over S, each as wide as its bar (at most BUTTON_W); left out where the bars are too thin to press
+    let bw = w.min(BUTTON_W);
+    let buttons: Vec<[Rect; 2]> = if feet && bw >= BUTTON_MIN_W {
+        (0..names.len())
+            .map(|c| {
+                let x = area.min.x + c as f32 * pitch + (w - bw) / 2.0;
+                let button = |row: f32| Rect::from_min_size(pos2(x, area.max.y + 4.0 + row * (BUTTON_H + 2.0)), vec2(bw, BUTTON_H));
+                [button(0.0), button(1.0)]
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let feet_names: Vec<Rect> = names
         .iter()
         .enumerate()
         .map(|(c, name)| {
-            let (text, font) = foot(name, names.len());
-            text_at(text, font, pos2(area.min.x + c as f32 * pitch + w / 2.0, area.max.y + 16.0), Align2::CENTER_CENTER)
+            let (text, font) = foot(name);
+            text_at(text, font, pos2(area.min.x + c as f32 * pitch + w / 2.0, area.max.y + 4.0 + 2.0 * (BUTTON_H + 2.0) + 6.0), Align2::CENTER_CENTER)
         })
         .collect();
     let names = if feet && feet_names.iter().all(|r| r.width() < pitch) { feet_names } else { Vec::new() };
@@ -113,14 +129,19 @@ fn parts(rect: Rect, names: &[&str], size: impl Fn(&str, egui::FontId) -> egui::
         .then(|| text_at("dB", Tokens::ui(SCALE_FONT), pos2(rect.max.x - 6.0, area.max.y + 10.0), Align2::RIGHT_CENTER))
         .filter(|u| !names.iter().chain(scale.iter().map(|(_, r)| r)).any(|r| overlaps(*u, *r)));
     let readout = readout.map(|units| (Rect::from_min_max(pos2(rect.min.x + 4.0, rect.max.y - lufs_h), pos2(rect.max.x - 4.0, rect.max.y - 4.0)), units));
-    Parts { area, scale, unit, names, readout }
+    Parts { area, scale, unit, buttons, names, readout }
 }
 
-/// The text under a bar of a meter with `n` bars, and its font: an "S" under each bar of a stereo
-/// meter, the channel names under a 5.1 one.
-fn foot(name: &str, n: usize) -> (&str, egui::FontId) {
-    if n == 2 { ("S", Tokens::ui(10.0)) } else { (name, Tokens::ui(SCALE_FONT)) }
+/// The name under a bar, and its font.
+fn foot(name: &str) -> (&str, egui::FontId) {
+    (name, Tokens::ui(SCALE_FONT))
 }
+
+/// Room under the bars for the M and S buttons and the channel name.
+const FOOT_H: f32 = 54.0;
+const BUTTON_H: f32 = 14.0;
+const BUTTON_W: f32 = 18.0;
+const BUTTON_MIN_W: f32 = 6.0;
 
 /// The width of a bar and the distance from one bar to the next.
 fn bar_pitch(area: Rect, n: usize) -> (f32, f32) {
@@ -133,6 +154,28 @@ fn bar_pitch(area: Rect, n: usize) -> (f32, f32) {
 fn overlaps(a: Rect, b: Rect) -> bool {
     let i = a.intersect(b);
     i.width() > 0.0 && i.height() > 0.0
+}
+
+/// A small M or S toggle (the letter is left out when the button is too narrow for it).
+fn toggle(ui: &mut egui::Ui, rect: Rect, letter: Option<&str>, on: bool, on_color: egui::Color32, t: &Tokens, id: egui::Id) -> egui::Response {
+    match letter {
+        Some(l) => crate::widgets::letter_toggle(ui, rect, l, on, on_color, t, id),
+        None => {
+            let resp = ui.interact(rect, id, egui::Sense::click());
+            let fill = if on {
+                on_color
+            } else if resp.hovered() {
+                t.hover
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(rect, 1.0, fill);
+            if !on {
+                ui.painter().rect_stroke(rect, 1.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+            }
+            resp
+        }
+    }
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -174,11 +217,40 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     ui.painter().rect_filled(Rect::from_min_max(pos2(rect.min.x + 4.0, rect.min.y + 4.0), pos2(rect.max.x - 4.0, area.max.y + 4.0)), 0.0, t.meter_bg);
     let (w, pitch) = bar_pitch(area, names.len());
+    // listening: M and S under each channel (the bars keep showing the whole Mix; the ones not heard are dimmed)
+    let (muted, soloed) = app.session.previews.live.monitor();
+    let any_solo = (0..names.len()).any(|c| soloed >> c & 1 == 1);
+    let heard = |c: usize| muted >> c & 1 == 0 && (!any_solo || soloed >> c & 1 == 1);
     for (c, name) in names.iter().enumerate() {
         let r = Rect::from_min_size(pos2(area.min.x + c as f32 * pitch, area.min.y), vec2(w, area.height()));
         let m = st.get(c).copied().unwrap_or([-90.0; 2]);
         crate::widgets::meter_bar(ui.painter(), r, m[0], m[1], &t);
+        if !heard(c) {
+            ui.painter().rect_filled(r, 0.0, egui::Color32::from_black_alpha(140));
+        }
         app.auto.add(&format!("audioMeters.channel.{name}"), r, &format!("{name} {:.1} dB", m[0]));
+    }
+    let mut actions: Vec<(&str, serde_json::Value)> = Vec::new();
+    for (c, [mr, sr]) in parts.buttons.iter().enumerate() {
+        let name = names.get(c).copied().unwrap_or("");
+        let (is_muted, is_soloed) = (muted >> c & 1 == 1, soloed >> c & 1 == 1);
+        let letters = mr.width() >= 11.0;
+        let m_resp = toggle(ui, *mr, letters.then_some("M"), is_muted, super::mixer::MUTE_ON, &t, egui::Id::unique(("audioMeters.mute", c)));
+        let s_resp = toggle(ui, *sr, letters.then_some("S"), is_soloed, super::mixer::SOLO_ON, &t, egui::Id::unique(("audioMeters.solo", c)));
+        app.auto.add(&format!("audioMeters.mute.{name}"), *mr, &format!("Mute {name}"));
+        app.auto.add(&format!("audioMeters.solo.{name}"), *sr, &format!("Solo {name}"));
+        if m_resp.on_hover_text(format!("{} {name}", tl!("Mute"))).clicked() {
+            actions.push(("meters.setChannel", serde_json::json!({"channel": c, "mute": !is_muted})));
+        }
+        if s_resp.on_hover_text(format!("{} {name}", tl!("Solo"))).clicked() {
+            actions.push(("meters.setChannel", serde_json::json!({"channel": c, "solo": !is_soloed})));
+        }
+    }
+    let ctx = ui.ctx().clone();
+    for (cmd, p) in actions {
+        if let Err(e) = crate::menus::invoke(app, &ctx, cmd, p) {
+            app.ui.status = e;
+        }
     }
     for (db, r) in &parts.scale {
         ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, db.to_string(), Tokens::ui(SCALE_FONT), t.text_dim);
@@ -191,7 +263,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, "dB", Tokens::ui(SCALE_FONT), t.text_dim);
     }
     for (r, name) in parts.names.iter().zip(names) {
-        let (text, font) = foot(name, names.len());
+        let (text, font) = foot(name);
         ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font, t.text_dim);
     }
     if app.playback.playing {
@@ -289,6 +361,26 @@ mod tests {
         });
     }
 
+    /// Each bar has an M over an S under it, as wide as the bar up to a point; where the bars are too thin to press they are left
+    /// out, and so are they in a panel too short for a foot.
+    #[test]
+    fn buttons_sit_under_each_bar_and_go_where_there_is_no_room() {
+        with_text_size(|size| {
+            for names in [&STEREO[..], &SURROUND[..]] {
+                let p = parts(at(116.0, 400.0), names, size);
+                assert_eq!(p.buttons.len(), names.len());
+                for ([m, s], bar) in p.buttons.iter().zip(0..) {
+                    assert!(m.max.y < s.min.y && m.min.x == s.min.x && m.width() == s.width(), "M over S, as wide as each other");
+                    assert!(m.min.y >= p.area.max.y, "under the bar {bar}");
+                    assert!(m.width() <= BUTTON_W && m.width() >= BUTTON_MIN_W);
+                }
+                assert!(p.buttons.windows(2).all(|w| w[0][0].max.x <= w[1][0].min.x), "side by side, not overlapping");
+                assert!(parts(at(116.0, 89.0), names, size).buttons.is_empty(), "no foot in a short panel");
+            }
+            assert!(parts(at(30.0, 400.0), &SURROUND, size).buttons.is_empty(), "six bars in 30 points are too thin to press");
+        });
+    }
+
     /// At any size no text overlaps other text, the bars or the readout, and everything stays
     /// inside the panel.
     #[test]
@@ -299,7 +391,8 @@ mod tests {
                     for h in (10..=800).step_by(7) {
                         let rect = at(w as f32, h as f32);
                         let p = parts(rect, names, size);
-                        let mut texts: Vec<Rect> = p.scale.iter().map(|(_, r)| *r).chain(p.unit).chain(p.names.iter().copied()).collect();
+                        let mut texts: Vec<Rect> =
+                            p.scale.iter().map(|(_, r)| *r).chain(p.unit).chain(p.names.iter().copied()).chain(p.buttons.iter().flatten().copied()).collect();
                         if let Some((r, units)) = p.readout {
                             for (k, label) in ["M", "S", "I", "TP"].into_iter().enumerate() {
                                 let y = r.min.y + 8.0 + k as f32 * 14.0;

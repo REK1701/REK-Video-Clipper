@@ -41,7 +41,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_audio_dsp::AudioEffect;
@@ -82,6 +82,29 @@ pub struct LiveMix {
     /// Peak levels of the recording input (voice-over), per input channel.
     input_meter: Mutex<Vec<f32>>,
     project: Mutex<Option<Arc<Project>>>,
+    /// Audio Meters: the Mix's channels (bit c = channel c) muted and soloed for listening.
+    monitor: Monitor,
+}
+
+/// Which channels of the Mix are heard (Audio Meters ▸ M and S under each channel). Only what is played to the speakers
+/// follows it: the meters, the loudness readout and every export have the whole Mix.
+#[derive(Default)]
+struct Monitor {
+    muted: AtomicU32,
+    soloed: AtomicU32,
+    /// The channels that were audible in the block mixed last (bit set = heard), so that a change is faded in over one block
+    /// instead of clicking. All set when nothing is muted: the field holds the complement, so zero is "all heard".
+    silenced: AtomicU32,
+}
+
+impl Monitor {
+    /// The channels that are heard now, among the first `n`: muted ones never; with any solo, only soloed ones.
+    fn audible(&self, n: usize) -> u32 {
+        let (muted, soloed) = (self.muted.load(Ordering::Relaxed), self.soloed.load(Ordering::Relaxed));
+        let all = if n >= 32 { u32::MAX } else { (1u32 << n) - 1 };
+        let heard = if soloed & all != 0 { soloed } else { u32::MAX };
+        heard & !muted & all
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -157,6 +180,44 @@ impl LiveMix {
     /// Input peak levels since the last call (Audio Track Mixer ▸ Meter Input(s) Only).
     pub fn take_input_meter(&self) -> Vec<f32> {
         std::mem::take(&mut *lock(&self.input_meter))
+    }
+    /// Mute and solo channels of the Mix for listening (bit c of each mask is channel c). A muted channel is silent whatever else is
+    /// soloed; with any channel soloed, only the soloed ones are heard.
+    pub fn set_monitor(&self, muted: u32, soloed: u32) {
+        self.monitor.muted.store(muted, Ordering::Relaxed);
+        self.monitor.soloed.store(soloed, Ordering::Relaxed);
+    }
+    /// The (muted, soloed) channel masks of [`set_monitor`](Self::set_monitor).
+    pub fn monitor(&self) -> (u32, u32) {
+        (self.monitor.muted.load(Ordering::Relaxed), self.monitor.soloed.load(Ordering::Relaxed))
+    }
+    /// Whether the Mix is being listened to in part (a channel muted or soloed, or one that was is still fading back in), so rendered
+    /// audio previews, which hold the whole Mix, are bypassed.
+    pub fn monitor_active(&self) -> bool {
+        let (m, s) = self.monitor();
+        m != 0 || s != 0 || self.monitor.silenced.load(Ordering::Relaxed) != 0
+    }
+    /// Silence the channels of `mix` that are not heard (see [`set_monitor`](Self::set_monitor)). A channel whose state changed since
+    /// the last block is faded over this block.
+    pub fn apply_monitor(&self, mix: &mut filmcraft_frame::AudioBuffer) {
+        let n = mix.channels.len().min(32);
+        let heard = self.monitor.audible(n);
+        let all = if n >= 32 { u32::MAX } else { (1u32 << n) - 1 };
+        let before = !self.monitor.silenced.swap(!heard & all, Ordering::Relaxed) & all;
+        for (c, ch) in mix.channels.iter_mut().take(n).enumerate() {
+            let (was, is) = (before >> c & 1 == 1, heard >> c & 1 == 1);
+            match (was, is) {
+                (true, true) => {}
+                (false, false) => ch.fill(0.0),
+                _ => {
+                    let len = ch.len().max(1) as f32;
+                    for (i, x) in ch.iter_mut().enumerate() {
+                        let k = (i as f32 + 1.0) / len;
+                        *x *= if is { k } else { 1.0 - k };
+                    }
+                }
+            }
+        }
     }
     /// Publish the newest project snapshot (playback picks up edits made while it runs).
     pub fn publish_project(&self, p: Arc<Project>) {

@@ -1230,8 +1230,88 @@ fn spec(
     CommandSpec { id, label, menu, shortcut, params, enabled, run, journal }
 }
 
+// ------------------------------------------------------------------------------ Audio Meters: listening
+
+/// The channels of the Mix the Audio Meters show (2, or 6 for a 5.1 Mix) and their names.
+fn meter_channels(s: &Session) -> &'static [&'static str] {
+    let n = s.active_sequence().map_or(2, |q| filmcraft_render::mixer::width_of(q.settings.audio_master));
+    filmcraft_audio_dsp::channels::Layout::from_channels(n).names()
+}
+
+/// `channel`: an index, or a name (`L`, `R`, `C`, `LFE`, `Ls`, `Rs`) of the Mix.
+fn meter_channel(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
+    let names = meter_channels(s);
+    let found = match p.get("channel") {
+        Some(Value::Number(n)) => n.as_u64().map(|n| n as usize).filter(|n| *n < names.len()),
+        Some(Value::String(t)) => names.iter().position(|n| n.eq_ignore_ascii_case(t.trim())),
+        _ => return Err(bad(cmd, "need `channel` (an index or a name such as \"L\")")),
+    };
+    found.ok_or_else(|| bad(cmd, format!("the Mix has the channels {}", names.join(", "))))
+}
+
+fn meters_state(s: &Session) -> Value {
+    let names = meter_channels(s);
+    let (muted, soloed) = s.previews.live.monitor();
+    let any_solo = names.iter().enumerate().any(|(c, _)| soloed >> c & 1 == 1);
+    let channels: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .map(|(c, name)| {
+            let (m, so) = (muted >> c & 1 == 1, soloed >> c & 1 == 1);
+            json!({"index": c, "name": name, "muted": m, "soloed": so, "heard": !m && (so || !any_solo)})
+        })
+        .collect();
+    json!({"channels": channels})
+}
+
+/// Audio Meters ▸ M / S under a channel: mute or solo it for listening (the meters, the loudness readout and exports keep the
+/// whole Mix). `mute` / `solo` omitted: that one is left as it is.
+fn meters_set_channel(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "meters.setChannel";
+    let c = meter_channel(s, p, cmd)?;
+    let (mute, solo) = (bool_p(p, "mute"), bool_p(p, "solo"));
+    if mute.is_none() && solo.is_none() {
+        return Err(bad(cmd, "pass `mute` and / or `solo`"));
+    }
+    let (mut muted, mut soloed) = s.previews.live.monitor();
+    let bit = 1u32 << c;
+    let set = |mask: &mut u32, on: bool| *mask = if on { *mask | bit } else { *mask & !bit };
+    if let Some(on) = mute {
+        set(&mut muted, on);
+    }
+    if let Some(on) = solo {
+        set(&mut soloed, on);
+    }
+    s.previews.live.set_monitor(muted, soloed);
+    Ok(meters_state(s))
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
+        spec("meters.inspect", "Inspect Audio Meters Channels", &[], None, "{}", always, |s, _| Ok(meters_state(s)), false),
+        spec(
+            "meters.setChannel",
+            "Mute or Solo Audio Meters Channel",
+            &[],
+            None,
+            r#"{"channel":0|"L"|"R"|"C"|"LFE"|"Ls"|"Rs","mute":bool?,"solo":bool?}"#,
+            always,
+            meters_set_channel,
+            false,
+        ),
+        spec(
+            "meters.clearChannels",
+            "Unmute and Unsolo All Audio Meters Channels",
+            &[],
+            None,
+            "{}",
+            always,
+            |s, _| {
+                s.previews.live.set_monitor(0, 0);
+                Ok(meters_state(s))
+            },
+            false,
+        ),
         spec("mixer.inspect", "Inspect Audio Track Mixer", &[], None, r#"{"time":ticks?}"#, always, inspect, false),
         spec(
             "mixer.setStrip",

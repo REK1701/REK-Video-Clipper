@@ -1375,6 +1375,8 @@ mod media_test_util;
 #[cfg(test)]
 mod media_watch_tests;
 #[cfg(test)]
+mod meters_tests;
+#[cfg(test)]
 mod mixer_tests;
 #[cfg(test)]
 mod multicam_tests;
