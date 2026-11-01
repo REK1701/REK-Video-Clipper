@@ -37,6 +37,7 @@ pub mod multicam;
 pub mod narration;
 pub mod panels;
 pub mod paste_media;
+pub mod peak_cache;
 pub mod perf;
 pub mod presets;
 pub mod previews;
@@ -1391,6 +1392,8 @@ mod panels_tests;
 mod par_tests;
 #[cfg(test)]
 mod paste_media_tests;
+#[cfg(test)]
+mod peak_cache_tests;
 #[cfg(test)]
 mod place_items_tests;
 #[cfg(test)]

@@ -126,6 +126,7 @@ impl FilmcraftApp {
     /// render completes. Runs every frame, with or without the status bar.
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
+        crate::panels::timeline::settle_waveform_job(self);
         let running = self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned();
         // Play after rendering previews.
         if let Some((id, from)) = self.watched_render
@@ -173,13 +174,17 @@ impl FilmcraftApp {
             Tokens::ui(STATUS_TEXT),
             t.text,
         );
+        self.auto.add("status.job.progress", bar, &format!("{:.0}%{left}", f * 100.0));
+        // the waveforms are made in the background and cannot be called off: they come back the next time they are asked for
+        if job.label == crate::panels::timeline::WAVEFORM_JOB {
+            return;
+        }
         let resp = ui.interact(cancel, egui::Id::unique(("job-cancel", job.id)), egui::Sense::click());
         let c = if resp.hovered() { t.hot_text } else { t.text_dim };
         let k = 4.5;
         p.line_segment([cancel.center() - egui::vec2(k, k), cancel.center() + egui::vec2(k, k)], egui::Stroke::new(1.6, c));
         p.line_segment([cancel.center() + egui::vec2(-k, k), cancel.center() + egui::vec2(k, -k)], egui::Stroke::new(1.6, c));
         self.auto.add("status.job.cancel", cancel, &format!("Cancel {}", job.label));
-        self.auto.add("status.job.progress", bar, &format!("{:.0}%{left}", f * 100.0));
         if resp.on_hover_text(tl!("Cancel")).clicked() {
             job.progress.cancel.store(true, Ordering::Relaxed);
             self.watched_render = None;
@@ -289,7 +294,8 @@ const STATUS_JOB_W: f32 = 460.0;
 /// What the status bar says a background job is doing: renders by their own label, media jobs
 /// (proxies, scene detection, project manager) by theirs, anything else is an export.
 fn status_verb(label: &str) -> String {
-    const OWN: [&str; 6] = ["Rendering", "Create Proxies", "Scrub proxy", "Scene Edit Detection", "Project Manager", "Transcribing"];
+    const OWN: [&str; 7] =
+        ["Rendering", "Create Proxies", "Scrub proxy", "Scene Edit Detection", "Project Manager", "Transcribing", crate::panels::timeline::WAVEFORM_JOB];
     if OWN.iter().any(|p| label.starts_with(p)) { crate::i18n::t(label).to_string() } else { tl!("Exporting").to_string() }
 }
 
@@ -304,6 +310,7 @@ mod status_bar_tests {
         assert_eq!(status_verb("Scene Edit Detection (1 clip)"), "Scene Edit Detection (1 clip)");
         assert_eq!(status_verb("Rendering 2 preview segments"), "Rendering 2 preview segments");
         assert_eq!(status_verb("Transcribing (2 clips)"), "Transcribing (2 clips)");
+        assert_eq!(status_verb(crate::panels::timeline::WAVEFORM_JOB), "Building waveform cache");
         assert_eq!(status_verb("Main Edit.mp4"), "Exporting");
     }
 

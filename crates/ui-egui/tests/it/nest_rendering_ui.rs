@@ -149,3 +149,45 @@ fn the_waveform_of_a_nest_has_a_lane_for_each_channel_of_its_mix() {
     let combined = d.peaks_when(nested, |p| loudest(p) > 0.01);
     assert_eq!(combined.len(), panned[1].len());
 }
+
+/// The waveform of a nest is kept in the Media Cache, and its making is a job the status bar shows, finished when the waveform is.
+#[test]
+fn the_waveform_of_a_nest_is_cached_and_shown_as_a_job_in_the_status_bar() {
+    let data = std::env::temp_dir().join(format!("rek-nest-wave-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let mut d = Driver::new();
+    d.app().session.prefs_path = Some(data.join("preferences.json"));
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[1].clone();
+    d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+    let nested = d.exec("clip.nest", json!({"name": "Inner"}))["sequence"].as_u64().unwrap();
+    let made = d.peaks_when(nested, |p| !p.is_empty());
+    // a file in the Media Cache's Peaks folder
+    let peaks_dir = data.join("Media Cache").join("Peaks");
+    let t0 = std::time::Instant::now();
+    while std::fs::read_dir(&peaks_dir).map_or(0, |r| r.count()) == 0 && t0.elapsed().as_secs() < 120 {
+        d.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let names: Vec<_> = std::fs::read_dir(&peaks_dir).map(|r| r.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert_eq!(names.len(), 1, "one peak file, for the nest: {names:?}");
+    // the job: named for what it does, counted in audio, and over once nothing is waiting
+    let job = loop {
+        d.frames(1);
+        let job = d.app().session.jobs.iter().find(|j| j.label == "Building waveform cache").cloned().expect("the waveform job");
+        if job.progress.finished.load(std::sync::atomic::Ordering::Relaxed) || t0.elapsed().as_secs() > 120 {
+            break job;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let pending = d.app().tl.peaks_pending_keys();
+    assert!(job.progress.finished.load(std::sync::atomic::Ordering::Relaxed), "finished; still pending: {pending:?}");
+    assert!(job.result.lock().unwrap().is_some(), "the job list calls it over");
+    let (done, total) = (job.progress.done.load(std::sync::atomic::Ordering::Relaxed), job.progress.total.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(total > 0 && done == total, "{done} of {total}");
+    // forget the peaks in memory (a project opened again): they come back from the file
+    d.app().tl.reset_media_caches();
+    let again = d.peaks_when(nested, |p| !p.is_empty());
+    assert_eq!(again.len(), made.len());
+    assert!((loudest(&again) - loudest(&made)).abs() < 0.01, "the same peaks from disk");
+    let _ = std::fs::remove_dir_all(&data);
+}

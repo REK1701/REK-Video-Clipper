@@ -162,9 +162,24 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
     let (peaks, peaks_ch, keys, pending) = (app.tl.peaks.clone(), app.tl.peaks_ch.clone(), app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
     let project = app.session.project.clone();
     let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+    let cache = app.session.peak_cache();
+    let work = Work::start(app, (project.sequence(item).map_or(0.0, |q| q.duration().seconds()).max(0.0) * 1000.0) as u64);
     let run = move || {
         // a panic in the mix must not take the app down with it, nor leave the item pending for good
-        let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sequence_peaks(&project, item, &provider)));
+        let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (samples, bucket) = project.sequence(item).map_or((0, 1), |q| {
+                let sr = q.settings.sample_rate.max(1);
+                (q.duration().to_units_floor(sr as i64).max(0) as usize, ((256u64 * sr as u64) / 48_000).max(1) as usize)
+            });
+            let ckey = filmcraft_engine::peak_cache::sequence_key(&project, item, key, samples);
+            let lanes = cache.get_or_compute(Some(&ckey), samples.div_ceil(bucket), || {
+                let _slot = PeakSlot::take();
+                let sr = project.sequence(item).map_or(48_000, |q| q.settings.sample_rate.max(1)) as u64;
+                sequence_peaks(&project, item, &provider, &mut |samples| work.at(samples as u64 * 1000 / sr)).unwrap_or_default()
+            });
+            (!lanes.is_empty()).then_some(lanes)
+        }));
+        drop(work);
         if let Ok(Some(per_channel)) = mixed {
             // the lanes first, then the combined peaks the key vouches for
             let combined = combine_channels(&per_channel);
@@ -187,6 +202,7 @@ pub(super) fn sequence_peaks(
     project: &filmcraft_project::Project,
     item: ItemId,
     provider: &dyn filmcraft_render::SourceProvider,
+    seen: &mut dyn FnMut(usize),
 ) -> Option<Vec<Vec<(f32, f32)>>> {
     let seq = project.sequence(item)?;
     let sr = seq.settings.sample_rate.max(1);
@@ -209,6 +225,7 @@ pub(super) fn sequence_peaks(
             }
         }
         s += n;
+        seen(s);
     }
     // a sequence with nothing to mix still has one (silent) lane, so the clip has something to draw
     if lanes.is_empty() {
@@ -217,9 +234,115 @@ pub(super) fn sequence_peaks(
     Some(lanes)
 }
 
+/// What the status bar calls the job of making waveforms (see [`Work`]).
+pub(crate) const WAVEFORM_JOB: &str = "Building waveform cache";
+
+/// The one status-bar job all the waveforms being made count towards (its progress is milliseconds of audio read); a new one
+/// is started when the last has finished.
+fn waveform_progress(app: &mut FilmcraftApp) -> Arc<filmcraft_export::Progress> {
+    use std::sync::atomic::Ordering;
+    let running = |j: &filmcraft_engine::Job| j.label == WAVEFORM_JOB && !j.progress.finished.load(Ordering::Relaxed);
+    if let Some(j) = app.session.jobs.iter().rev().find(|j| running(j)) {
+        return j.progress.clone();
+    }
+    // the finished ones of earlier opens are not kept
+    app.session.jobs.retain(|j| j.label != WAVEFORM_JOB);
+    let id = app.session.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let job = filmcraft_engine::Job { id, label: WAVEFORM_JOB.into(), progress: Default::default(), result: Default::default() };
+    let progress = job.progress.clone();
+    app.session.jobs.push(job);
+    progress
+}
+
+/// Every frame: the waveform job is over once no waveform is waiting to be made.
+pub(crate) fn settle_waveform_job(app: &FilmcraftApp) {
+    use std::sync::atomic::Ordering;
+    if !app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return;
+    }
+    for j in app.session.jobs.iter().filter(|j| j.label == WAVEFORM_JOB) {
+        let total = j.progress.total.load(Ordering::Relaxed);
+        j.progress.done.fetch_max(total, Ordering::Relaxed);
+        j.progress.finished.store(true, Ordering::Relaxed);
+        // (the job list and the performance statistics call a job over when it has a result)
+        let mut result = j.result.lock().unwrap_or_else(|e| e.into_inner());
+        if result.is_none() {
+            let report = filmcraft_export::Report { path: String::new(), frames: 0, seconds: 0.0, bytes: 0, render_fps: 0.0, extra_files: Vec::new() };
+            *result = Some(Ok(report));
+        }
+    }
+}
+
+/// One waveform's share of the waveform job, in milliseconds of audio. It counts as all done when it is dropped, whether the
+/// peaks were read from disk, made, or lost to a failure.
+struct Work {
+    progress: Arc<filmcraft_export::Progress>,
+    ms: u64,
+    seen: std::sync::atomic::AtomicU64,
+}
+
+impl Work {
+    fn start(app: &mut FilmcraftApp, ms: u64) -> Self {
+        let progress = waveform_progress(app);
+        progress.total.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+        Work { progress, ms, seen: Default::default() }
+    }
+    /// `ms` of its audio have been read.
+    fn at(&self, ms: u64) {
+        use std::sync::atomic::Ordering;
+        let ms = ms.min(self.ms);
+        let before = self.seen.fetch_max(ms, Ordering::Relaxed);
+        if ms > before {
+            self.progress.done.fetch_add(ms - before, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        self.at(self.ms);
+    }
+}
+
+/// How many waveforms are decoded at once. Each one reads a whole recording, and the first open of a project with hours of
+/// footage would otherwise start all of them together, against playback and the interface.
+fn peak_slots() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| (n.get() / 4).clamp(2, 4))
+}
+
+/// A turn at decoding (see [`peak_slots`]); given back when dropped.
+struct PeakSlot;
+
+static PEAK_BUSY: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+impl PeakSlot {
+    fn take() -> Self {
+        let mut busy = PEAK_BUSY.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *busy >= peak_slots() {
+            busy = PEAK_BUSY.1.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+        *busy += 1;
+        PeakSlot
+    }
+}
+
+impl Drop for PeakSlot {
+    fn drop(&mut self) {
+        let mut busy = PEAK_BUSY.0.lock().unwrap_or_else(|e| e.into_inner());
+        *busy = busy.saturating_sub(1);
+        PEAK_BUSY.1.notify_one();
+    }
+}
+
 /// Min/max peaks (one per 256 samples at 48 kHz) of every channel of audio stream `stream` of
 /// `src`, `dur` long: one list per source channel.
+#[cfg(test)]
 pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<Vec<(f32, f32)>> {
+    source_peaks_with(src, stream, dur, &mut |_| {})
+}
+
+/// [`source_peaks`], telling `seen` how many samples (at 48 kHz) it has read after each stretch.
+fn source_peaks_with(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, seen: &mut dyn FnMut(usize)) -> Vec<Vec<(f32, f32)>> {
     let sr = 48_000u32;
     let total = dur.to_units_floor(sr as i64).max(0) as usize;
     let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
@@ -244,6 +367,7 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
             Err(_) => break,
         }
         s += n;
+        seen(s);
     }
     out
 }
@@ -294,8 +418,21 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize)
     let peaks_ch = app.tl.peaks_ch.clone();
     let pending = app.tl.peaks_pending.clone();
     let dur = src.info().duration;
+    let cache = app.session.peak_cache();
+    let work = Work::start(app, (dur.seconds().max(0.0) * 1000.0) as u64);
+    let file = app.session.project.resolve_media(item).and_then(|(_, m, _)| match &m.media {
+        filmcraft_project::MediaRef::File { path } => Some(path.clone()),
+        _ => None,
+    });
     let run = move || {
-        let per_channel = source_peaks(&*src, stream, dur);
+        // kept on disk: a long recording is decoded once, not on every open of the project
+        let key = file.and_then(|f| filmcraft_engine::peak_cache::media_key(&f, stream, dur.0));
+        let wanted = (dur.to_units_floor(48_000).max(0) as usize).div_ceil(256);
+        let per_channel = cache.get_or_compute(key.as_ref(), wanted, || {
+            let _slot = PeakSlot::take();
+            source_peaks_with(&*src, stream, dur, &mut |samples| work.at(samples as u64 * 1000 / 48_000))
+        });
+        drop(work);
         let out = combine_channels(&per_channel);
         peaks_ch.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(per_channel));
         peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));

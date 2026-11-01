@@ -57,8 +57,8 @@ pub use ruler::ruler_steps;
 use scrollbars::{vertical_scrollbar, zoom_scrollbar};
 pub(super) use snap::snap;
 pub use snap::{hit_json, locate};
-pub(crate) use waveforms::request_channel_peaks;
 use waveforms::track_channels;
+pub(crate) use waveforms::{WAVEFORM_JOB, request_channel_peaks, settle_waveform_job};
 #[cfg(test)]
 use waveforms::{source_peaks, waveform_display_gain};
 
@@ -137,6 +137,11 @@ pub struct TlState {
 }
 
 impl TlState {
+    /// The waveforms (item, audio stream) still waiting to be made.
+    pub fn peaks_pending_keys(&self) -> Vec<(u64, usize)> {
+        self.peaks_pending.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|k| (k.0.0, k.1)).collect()
+    }
+
     /// Forget cached waveform peaks: they are keyed by item id, and ids repeat across projects
     /// (opening another project would otherwise show the old project's waveforms). Peak jobs
     /// still running finish into the old maps and are dropped.
