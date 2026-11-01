@@ -419,11 +419,75 @@ fn accept_bin_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, bin: u64, actions
         return false;
     }
     ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
+    // (so the view behind it does not light up too)
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(bin_hover_id(), pass));
     if ui.input(|i| i.pointer.any_released()) {
         actions.push(("project.moveToBin".into(), json!({"items": items, "bin": bin})));
         crate::panels::clear_drag(ui);
     }
     true
+}
+
+/// The pass in which a drag last hovered a bin row or card.
+fn bin_hover_id() -> egui::Id {
+    egui::Id::unique("project-bin-drop-hover")
+}
+
+/// Items dragged from the Project panel (the selection when the dragged item is in it), by id.
+fn dragged_panel_items(app: &FilmcraftApp, ui: &egui::Ui) -> Vec<u64> {
+    let Some(item) = crate::panels::dragged_panel_item(ui) else { return Vec::new() };
+    let sel = &app.session.state.project_selection;
+    if sel.contains(&item) { sel.iter().map(|i| i.0).collect() } else { vec![item.0] }
+}
+
+/// Whether `child` (an item or a bin) is directly in `bin`.
+fn is_child_of(app: &FilmcraftApp, bin: BinId, child: u64) -> bool {
+    app.session.project.root.find_bin(bin).is_some_and(|b| {
+        b.children.iter().any(|c| match c {
+            BinEntry::Item(i) => i.0 == child,
+            BinEntry::Bin(x) => x.id.0 == child,
+        })
+    })
+}
+
+/// Items dropped anywhere over the view (the rows, the cards, the empty space) move into the bin it shows, so they can be taken
+/// out of a bin they are in (shown open in place, or in a panel of its own) into the one the view is looking at.
+fn accept_items_view_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, v: &View, actions: &mut Actions) {
+    let items = dragged_panel_items(app, ui);
+    if items.is_empty() || items.iter().all(|i| is_child_of(app, v.bin, *i)) || !ui.rect_contains_pointer(r) {
+        return;
+    }
+    let pass = ui.ctx().cumulative_pass_nr();
+    if ui.data(|d| d.get_temp::<u64>(bin_hover_id())) == Some(pass) {
+        return;
+    }
+    ui.painter().rect_stroke(r.shrink(1.0), 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
+    if ui.input(|i| i.pointer.any_released()) {
+        let bin = (v.bin != app.session.project.root.id).then_some(v.bin.0);
+        actions.push(("project.moveToBin".into(), json!({"items": items, "bin": bin})));
+        crate::panels::clear_drag(ui);
+    }
+}
+
+/// Items or a bin dropped on the "up one level" button move into the bin above the one the view shows.
+pub(crate) fn accept_up_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, v: &View, actions: &mut Actions) {
+    let root = &app.session.project.root;
+    let Some(parent) = crate::panels::project::parent_bin(root, v.bin) else { return };
+    let items = match crate::panels::dragged_bin(ui) {
+        Some(b) if b != v.bin.0 => vec![b],
+        Some(_) => return,
+        None => dragged_panel_items(app, ui),
+    };
+    if items.is_empty() || !ui.rect_contains_pointer(r) {
+        return;
+    }
+    ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
+    if ui.input(|i| i.pointer.any_released()) {
+        let bin = (parent != root.id).then_some(parent.0);
+        actions.push(("project.moveToBin".into(), json!({"items": items, "bin": bin})));
+        crate::panels::clear_drag(ui);
+    }
 }
 
 /// A bin dropped on empty space moves into the bin the view shows (out of the bin it was nested in).
@@ -623,6 +687,7 @@ fn empty_space(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bg: &egui::R
     app.auto.add(&format!("{}.empty", v.prefix), r.intersect(ui.clip_rect()), "Empty area");
     marquee(app, ui, v, bg, ui.max_rect().min, actions);
     accept_view_drop(app, ui, r, v, actions);
+    accept_items_view_drop(app, ui, ui.clip_rect(), v, actions);
     if bg.clicked() {
         app.ui.project_panel.selected_bin = None;
         actions.push(("project.select".into(), json!({"items": []})));

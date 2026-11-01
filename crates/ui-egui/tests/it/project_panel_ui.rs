@@ -1183,6 +1183,65 @@ fn escape_takes_back_a_media_browser_drag() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Whether `item` is directly in `bin` (None: the project's top level).
+fn in_bin(d: &mut Driver, bin: Option<u64>, item: u64) -> bool {
+    let root = &d.app().session.project.root;
+    let b = match bin {
+        Some(b) => root.find_bin(filmcraft_project::BinId(b)),
+        None => Some(root),
+    };
+    b.is_some_and(|b| b.children.iter().any(|c| matches!(c, filmcraft_project::BinEntry::Item(i) if i.0 == item)))
+}
+
+/// A clip in a bin the panel is looking at is taken out of it by dropping it on the "up one level" button.
+#[test]
+fn dragging_a_clip_onto_up_one_level_takes_it_out_of_the_bin() {
+    let mut d = Driver::demo();
+    let (bin, items) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let card = format!("project.item.{}", items[0]);
+    d.wait_for(&card);
+    assert!(in_bin(&mut d, Some(bin), items[0]));
+    d.ok("ui.drag", json!({"from": {"id": card}, "to": {"id": "project.up"}, "steps": 16}));
+    d.frames(4);
+    assert!(in_bin(&mut d, None, items[0]), "the clip is at the top level of the project");
+    assert!(!in_bin(&mut d, Some(bin), items[0]));
+}
+
+/// A clip dropped on the rows or empty space of a view moves into the bin that view shows: here the top level, from a bin opened
+/// in place below it.
+#[test]
+fn dragging_a_clip_out_of_an_open_bin_onto_the_project_moves_it_to_the_top_level() {
+    let mut d = Driver::demo();
+    let (bin, items) = d.footage();
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.wait_for(&format!("project.item.{}", items[0]));
+    // look at the top level again, with the bin expanded in the list
+    d.click("project.up");
+    d.frames(4);
+    d.app().ui.expanded_bins.push(bin);
+    d.frames(4);
+    let card = format!("project.item.{}", items[1]);
+    d.wait_for(&card);
+    assert!(in_bin(&mut d, Some(bin), items[1]));
+    // the list is full, with no empty space under it: the drop is on the row of an item at the top level
+    let top = d.exec("file.newBarsAndTone", json!({"seconds": 5.0}))["item"].as_u64().expect("the new item");
+    assert!(in_bin(&mut d, None, top));
+    d.frames(4);
+    let target = format!("project.item.{top}");
+    d.wait_for(&target);
+    // scrolled to the bottom, where the top-level item is in view with the last clip of the open bin above it
+    let at = d.rect(&card);
+    d.ok("ui.scroll", json!({"x": at[0] + at[2] / 2.0, "y": at[1] + at[3] / 2.0, "dx": 0.0, "dy": -3000.0}));
+    d.frames(4);
+    let last = items[items.len() - 1];
+    d.ok("ui.drag", json!({"from": {"id": format!("project.item.{last}")}, "to": {"id": target}, "steps": 16}));
+    d.frames(4);
+    assert!(in_bin(&mut d, None, last), "the clip is at the top level of the project");
+    assert!(!in_bin(&mut d, Some(bin), last));
+}
+
 /// A clip dragged onto the New Item button makes a sequence from it, as File ▸ New ▸ Sequence
 /// From Clip does (#2855): named after the clip, with its frame size and rate, the clip on the
 /// timeline and the sequence open. One of several selected items brings the whole selection.
