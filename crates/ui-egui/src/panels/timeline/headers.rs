@@ -259,6 +259,25 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
                     }
                 });
             }
+            if !video {
+                // the type of this track: a 5.1 sequence nested on a Stereo track only comes through as its stereo fold
+                let menu = ui.menu_button(tl!("Track Type"), |ui| {
+                    for (id, word, kind) in [
+                        ("mono", tl!("Mono"), filmcraft_project::AudioChannels::Mono),
+                        ("stereo", tl!("Stereo"), filmcraft_project::AudioChannels::Stereo),
+                        ("5.1", "5.1", filmcraft_project::AudioChannels::Surround51),
+                        ("adaptive", tl!("Adaptive"), filmcraft_project::AudioChannels::Adaptive),
+                    ] {
+                        let b = ui.add(egui::Button::new(word).selected(tr.channels == kind));
+                        app.auto.add(&format!("timeline.track.{label}.menu.trackType.{id}"), b.rect, word);
+                        if b.clicked() {
+                            actions.push(("mixer.setStrip".into(), json!({"strip": r.track.0, "channels": id})));
+                            ui.close();
+                        }
+                    }
+                });
+                app.auto.add(&format!("timeline.track.{label}.menu.trackType"), menu.response.rect, "Track Type");
+            }
             let add_many = ui.button(tl!("Add Tracks…"));
             app.auto.add(&format!("timeline.track.{label}.menu.addTracks"), add_many.rect, "Add Tracks…");
             if add_many.clicked() {

@@ -252,3 +252,23 @@ fn a_tracks_menu_adds_and_deletes_tracks() {
     header_menu(&mut d, "V1", "addTracks");
     assert!(d.rect("addTracks.ok")[2] > 0.0, "the Add Tracks dialog is open");
 }
+
+/// Right-click an audio track's header ▸ Track Type ▸ 5.1 changes the track to 5.1 (a 5.1 sequence nested on a Stereo track comes
+/// through as its stereo fold only), and the track says which it is.
+#[test]
+fn an_audio_tracks_type_is_changed_from_its_header_menu() {
+    let (mut d, _, _) = with_one_clip();
+    let kind = |d: &Driver| d.seq().audio_tracks[0].channels;
+    let before = kind(&d);
+    assert_ne!(before, filmcraft_project::AudioChannels::Surround51);
+    let name = d.rect("timeline.track.A1.name");
+    d.ok("ui.click", json!({"x": name[0] + 10.0, "y": name[1] + name[3] / 2.0, "button": "right"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "timeline.track.A1.menu.trackType"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "timeline.track.A1.menu.trackType.5.1"}));
+    d.frames(3);
+    assert_eq!(kind(&d), filmcraft_project::AudioChannels::Surround51);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(kind(&d), before, "one undo step");
+}

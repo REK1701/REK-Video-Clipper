@@ -19,8 +19,12 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
         settings.height = *height;
         settings.frame_rate = *rate;
     }
-    // the sequence's sound is the clip's: its master and track type, and a track for each audio clip
-    let sound = crate::commands::sequence_sound_for(&s.project, first);
+    // the sequence's sound is the clip's: its master and track type, and a track for each audio clip. A sequence nested in the new
+    // one plays on one track of its own Mix's kind: a 5.1 sequence on a 5.1 track, or only its stereo fold would come through.
+    let sound = crate::commands::sequence_sound_for(&s.project, first).or_else(|| match &pi.kind {
+        ItemKind::Sequence(q) => Some((crate::commands::default_track_type(q.settings.audio_master), 1)),
+        _ => None,
+    });
     let n_audio = sound.map_or(1, |(_, n)| n);
     let n0 = s.history.undo.len();
     let name = str_p(p, "name").map(str::to_string).or_else(|| crate::commands::sequence_name_from(&s.project, first)).unwrap_or_else(|| pi.name.clone());

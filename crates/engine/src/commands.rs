@@ -1299,13 +1299,17 @@ pub(crate) fn place_item(
             // What the clip is (Modify ▸ Audio Channels, else what the file is): as in Premiere it
             // only goes on a track of a type that takes it - a 5.1 clip never lands on a stereo
             // track - so a track of the right type is found or made.
-            let clip_format = p
-                .resolve_media(item)
-                .map(|(_, m, _)| {
-                    let n = m.info.audio().map_or(2, |a| a.channels) as u16;
-                    m.interpret.audio_channels.as_ref().map_or_else(|| filmcraft_project::AudioChannelMap::file_default(n).format, |a| a.format)
-                })
-                .unwrap_or_default();
+            let clip_format = match p.item(item).map(|i| &i.kind) {
+                // a nested sequence is its own Mix: 5.1 when that is (a 5.1 nest on a stereo track would only be its stereo fold)
+                Some(ItemKind::Sequence(nested)) => default_track_type(nested.settings.audio_master),
+                _ => p
+                    .resolve_media(item)
+                    .map(|(_, m, _)| {
+                        let n = m.info.audio().map_or(2, |a| a.channels) as u16;
+                        m.interpret.audio_channels.as_ref().map_or_else(|| filmcraft_project::AudioChannelMap::file_default(n).format, |a| a.format)
+                    })
+                    .unwrap_or_default(),
+            };
             a.link = if link.is_none() && specs.len() > 1 { Some(p.alloc_id()) } else { link };
             let mut used: Vec<TrackId> = Vec::new();
             let mut tracks_for: Vec<TrackId> = Vec::new();
