@@ -326,3 +326,59 @@ fn transcript_targets_name_what_would_be_transcribed_and_the_sequence_scope_igno
     let r = s.execute("transcript.targets", json!({"items": [item.0]})).unwrap();
     assert_eq!((r["scope"].clone(), r["items"][0]["words"].clone()), (json!("items"), json!(6)));
 }
+
+/// A nest is not media: Transcribe on it (or on a sequence made of nests) transcribes the media inside it, where the transcript belongs.
+#[test]
+fn a_nest_is_transcribed_as_the_media_inside_it() {
+    use filmcraft_project::TrackKind;
+    let (mut s, item, _) = session();
+    let v1: Vec<u64> = s.active_sequence().unwrap().tracks(TrackKind::Video)[0].items.iter().take(3).map(|c| c.id.0).collect();
+    s.execute("timeline.select", json!({"clips": v1})).unwrap();
+    let nest = ItemId(s.execute("sequence.makeSubsequence", json!({"name": "Nest"})).unwrap()["sequence"].as_u64().unwrap());
+    let inside: Vec<ItemId> = s.project.sequence(nest).unwrap().audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.item)).collect();
+    assert!(!inside.is_empty() && inside.contains(&item), "the nest has sound from the media");
+    let r = s.execute("transcript.targets", json!({"items": [nest.0]})).unwrap();
+    let got: Vec<u64> = r["items"].as_array().unwrap().iter().map(|t| t["item"].as_u64().unwrap()).collect();
+    assert!(got.contains(&item.0) && got.iter().all(|g| inside.iter().any(|i| i.0 == *g)), "the media in the nest, not the nest: {r}");
+    assert!(r["items"].as_array().unwrap().iter().all(|t| t["audio"] == true));
+    let r = s.execute("transcript.generate", json!({"items": [nest.0]})).unwrap();
+    assert!(!r["items"].as_array().unwrap().is_empty(), "{r}");
+    assert!(s.project.transcripts.contains_key(&item), "kept with the media");
+    // a nest inside a nest, and a sequence of nests as the sequence scope
+    let outer = ItemId(s.execute("file.newSequence", json!({"name": "Outer"})).unwrap()["sequence"].as_u64().unwrap());
+    s.execute("sequence.open", json!({"item": outer.0})).unwrap();
+    s.execute("timeline.place", json!({"item": nest.0, "seconds": 0.0})).unwrap();
+    assert!(s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).any(|i| i.item == nest), "placed as a nest");
+    let r = s.execute("transcript.targets", json!({"scope": "sequence"})).unwrap();
+    assert!(r["items"].as_array().unwrap().iter().any(|t| t["item"] == item.0), "{r}");
+}
+
+/// A long recording is read a minute at a time (one read of it all hit the audio buffer limit and was reported as "can not be read"),
+/// and the read can be stopped.
+#[test]
+fn a_long_recording_is_read_in_pieces_end_to_end_and_the_read_can_be_stopped() {
+    let (mut s, _, _) = session();
+    let secs = 150usize;
+    let samples: Vec<f32> = (0..16_000 * secs).map(|i| (i % 16_000) as f32 / 32_000.0).collect();
+    let wav = filmcraft_media::wav::write_wav16(&samples, 1, 16_000);
+    let loose = crate::commands::import_bytes(&mut s, "long.wav", Arc::from(wav), None).unwrap();
+    let src = crate::transcript::item_audio_source(&s, loose).expect("has audio");
+    let mut seen = Vec::new();
+    let all = crate::transcript::read_audio(&src, &mut |f| {
+        seen.push(f);
+        true
+    })
+    .unwrap();
+    assert_eq!(all.len(), 16_000 * secs);
+    assert_eq!(seen.len(), 3, "150 s is three reads of a minute at most: {seen:?}");
+    assert!(seen.windows(2).all(|w| w[0] < w[1]) && seen[0] == 0.0);
+    for at in [0usize, 59_999, 60_000, 60_001, 120_000, 16_000 * secs - 1] {
+        assert!((all[at] - samples[at]).abs() < 1e-3, "continuous at {at}: {} vs {}", all[at], samples[at]);
+    }
+    let mut n = 0;
+    let stopped = crate::transcript::read_audio(&src, &mut |_| {
+        n += 1;
+        n < 2
+    });
+    assert_eq!(stopped.unwrap_err(), "stopped");
+}

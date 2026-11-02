@@ -96,11 +96,32 @@ fn media_item(s: &Session, item: ItemId) -> Option<ItemId> {
     s.project.resolve_media(item).map(|(root, _, _)| root)
 }
 
+/// The media to transcribe for a project item: the media itself (subclips resolve to their parent); for a nested sequence the
+/// media of the enabled clips on its audio tracks, the nests inside it likewise (a transcript belongs to the media, so the
+/// words are there for every clip and every nest made of it).
+fn media_items(s: &Session, item: ItemId, depth: usize, out: &mut Vec<ItemId>) {
+    match s.project.sequence(item) {
+        Some(q) if depth < 8 => {
+            for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+                media_items(s, it.item, depth + 1, out);
+            }
+        }
+        Some(_) => {}
+        None => {
+            if let Some(m) = media_item(s, item)
+                && !out.contains(&m)
+            {
+                out.push(m);
+            }
+        }
+    }
+}
+
 fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-/// Items to transcribe: `items` / `item`; with `"scope": "sequence"` the media of the active sequence's enabled audio clips
+/// Items to transcribe (nests become the media inside them): `items` / `item`; with `"scope": "sequence"` the media of the active sequence's enabled audio clips
 /// (what is selected is left out of it); else the media of the clips selected on the Timeline, else the Project panel
 /// selection, else the media of the active sequence's enabled audio clips. Subclips resolve to their media; duplicates are
 /// removed.
@@ -125,11 +146,7 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     }
     let mut out = Vec::new();
     for i in raw {
-        if let Some(m) = media_item(s, i)
-            && !out.contains(&m)
-        {
-            out.push(m);
-        }
+        media_items(s, i, 0, &mut out);
     }
     out
 }
@@ -181,7 +198,7 @@ fn targets_json(s: &mut Session, p: &Value) -> Result<Value> {
 /// The audio of a media item, still to be read: its source and its length in 16 kHz samples (None: no audio).
 type AudioSource = (filmcraft_media::SharedSource, usize);
 
-fn item_audio_source(s: &Session, item: ItemId) -> Option<AudioSource> {
+pub(crate) fn item_audio_source(s: &Session, item: ItemId) -> Option<AudioSource> {
     let dur = match &s.project.item(item)?.kind {
         ItemKind::Media(m) => m.duration(),
         _ => return None,
@@ -194,10 +211,25 @@ fn item_audio_source(s: &Session, item: ItemId) -> Option<AudioSource> {
     Some((src, len))
 }
 
-/// Mono 16 kHz audio of an item (a long film takes seconds to read, so a job does this off the interface thread).
-fn read_audio((src, len): &AudioSource) -> Option<Vec<f32>> {
-    let buf = src.audio(0, *len, filmcraft_speech::SAMPLE_RATE).ok()?;
-    Some(filmcraft_speech::downmix(&buf.channels))
+/// Seconds of audio read per call: one read of a whole film is a buffer of channels x length at the file's own rate, which for
+/// a long recording is past the audio buffer limit (and gives no progress or way to stop while it reads).
+const READ_SECONDS: usize = 60;
+
+/// Mono 16 kHz audio of an item, read a minute at a time (a long film takes a while to read, so a job does this off the
+/// interface thread). `progress` gets the fraction read and says whether to go on (false: stopped).
+pub(crate) fn read_audio((src, len): &AudioSource, progress: &mut dyn FnMut(f32) -> bool) -> std::result::Result<Vec<f32>, String> {
+    let rate = filmcraft_speech::SAMPLE_RATE;
+    let chunk = READ_SECONDS * rate as usize;
+    let mut mono: Vec<f32> = Vec::with_capacity(*len);
+    while mono.len() < *len {
+        if !progress(mono.len() as f32 / (*len).max(1) as f32) {
+            return Err("stopped".into());
+        }
+        let n = chunk.min(*len - mono.len());
+        let buf = src.audio(mono.len() as i64, n, rate).map_err(|e| format!("the audio can not be read: {e}"))?;
+        mono.extend(filmcraft_speech::downmix(&buf.channels));
+    }
+    Ok(mono)
 }
 
 fn speech_err(e: SpeechError) -> EngineError {
@@ -279,7 +311,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut done: Vec<(ItemId, Transcript)> = Vec::new();
     for (item, name, audio) in work {
-        let audio = read_audio(&audio).ok_or_else(|| EngineError::Other(format!("{name}: the audio can not be read")))?;
+        let audio = read_audio(&audio, &mut |_| true).map_err(|e| EngineError::Other(format!("{name}: {e}")))?;
         let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
         tr.normalize();
         done.push((item, tr));
@@ -299,6 +331,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Progress units of one clip in a transcription job.
 const UNITS: u64 = 1000;
+/// The share of a clip's progress that reading its audio takes.
+const READ_SHARE: f32 = 0.1;
 
 /// Transcripts a background job is making; [`poll`] puts them into the project once the job is done.
 pub struct PendingTranscripts {
@@ -324,17 +358,20 @@ fn start_job(s: &mut Session, t: Arc<dyn Transcriber>, opts: Options, work: Vec<
         let mut err: Option<String> = None;
         for (k, (item, name, audio)) in work.into_iter().enumerate() {
             let base = k as u64 * UNITS;
-            *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("{name}: reading the audio");
-            if prog.cancel.load(Ordering::Relaxed) {
-                err = Some("stopped".into());
-                break;
-            }
-            let Some(audio) = read_audio(&audio) else {
-                err = Some(format!("{name}: the audio can not be read"));
-                break;
+            // reading the audio is the first tenth of a clip's progress, the speech-to-text the rest
+            let audio = match read_audio(&audio, &mut |f| {
+                prog.done.store(base + (f * READ_SHARE * UNITS as f32) as u64, Ordering::Relaxed);
+                *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("{name}: reading the audio ({:.0}%)", f * 100.0);
+                !prog.cancel.load(Ordering::Relaxed)
+            }) {
+                Ok(a) => a,
+                Err(e) => {
+                    err = Some(if e == "stopped" { e } else { format!("{name}: {e}") });
+                    break;
+                }
             };
             let r = t.transcribe(&audio, &opts, &mut |f, status| {
-                prog.done.store(base + (f.clamp(0.0, 1.0) * UNITS as f32) as u64, Ordering::Relaxed);
+                prog.done.store(base + ((READ_SHARE + (1.0 - READ_SHARE) * f.clamp(0.0, 1.0)) * UNITS as f32) as u64, Ordering::Relaxed);
                 *prog.status.lock().unwrap_or_else(PoisonError::into_inner) = format!("{name}: {status}");
                 !prog.cancel.load(Ordering::Relaxed)
             });
