@@ -4178,14 +4178,32 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
     Some((clips, markers))
 }
 
+/// The track a paste of copied `kind` tracks starts from in `q`: the one patched in the leftmost column of the track headers
+/// (the first track the clips can go to), else the lowest targeted video track or the top-most targeted audio track. `None` when
+/// neither is set for that kind: the clips then keep the track numbers they were copied from.
+pub(crate) fn paste_anchor(q: &filmcraft_project::Sequence, tg: &crate::Targeting, kind: TrackKind) -> Option<usize> {
+    let tracks = q.tracks(kind);
+    let patched = if kind == TrackKind::Video { tg.video_dest } else { tg.audio_dest };
+    patched
+        .and_then(|id| tracks.iter().position(|t| t.id == id))
+        // V1 is the bottom layer and A1 the top track: the first of each in the list is the lowest video, the top-most audio
+        .or_else(|| tracks.iter().position(|t| tg.targeted.contains(&t.id)))
+}
+
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of
 /// overwriting). Caption clipboards go to the caption track. Pasted clips get fresh ids, links
 /// and groups of their own, are selected, and the playhead moves to their end.
+///
+/// As in Premiere's older versions, where the clips land is decided by the track headers, not by where they were copied from: the
+/// lowest copied video track goes to the lowest targeted video track (or the patched one) and the copied tracks above it stay
+/// above it; the top-most copied audio track goes to the top-most targeted (or patched) audio track and the others stay below. Tracks
+/// the clips need beyond the ones the sequence has are added.
 fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
     }
     let at = s.playhead();
+    let tg = s.targeting();
     let clip = s.state.clipboard.clone();
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let end = s.edit_sequence(if insert { "Paste Insert" } else { "Paste" }, |q, ctx, st| {
@@ -4194,9 +4212,28 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
         // pasted clips get groups of their own, as their links: sharing the originals' group
         // would select (and so drag or delete) the originals with them
         let mut groups = std::collections::HashMap::new();
+        // the copied tracks, as offsets from the lowest video / top-most audio one, laid on the track the paste starts from
+        let lowest = |kind: TrackKind| clip.iter().filter(|c| c.0 == kind).map(|c| c.1).min();
+        let start_of = |q: &filmcraft_project::Sequence, kind: TrackKind| lowest(kind).zip(paste_anchor(q, &tg, kind));
+        let starts = [(TrackKind::Video, start_of(q, TrackKind::Video)), (TrackKind::Audio, start_of(q, TrackKind::Audio))];
         for (kind, ti, item) in clip {
+            let index = match starts.iter().find(|(k, _)| *k == kind).and_then(|(_, s)| *s) {
+                Some((copied, anchor)) => anchor + ti.saturating_sub(copied),
+                None => ti,
+            };
+            // tracks beyond the top video track (or the last audio track) are added, like the ones they were copied from
+            while q.tracks(kind).len() <= index && q.tracks(kind).len() < crate::sequence_tools::MAX_TRACKS {
+                let n = q.tracks(kind).len() + 1;
+                let template = q.tracks(kind).last().cloned();
+                let name = format!("{} {n}", if kind == TrackKind::Video { "Video" } else { "Audio" });
+                let mut t = filmcraft_project::Track::new(TrackId(ctx.alloc()), kind, name);
+                if let Some(last) = template {
+                    t.channels = last.channels;
+                }
+                q.tracks_mut(kind).push(t);
+            }
             let tracks = q.tracks(kind);
-            let Some(t) = tracks.get(ti).or(tracks.last()) else { continue };
+            let Some(t) = tracks.get(index).or(tracks.last()) else { continue };
             let mut it = item.clone();
             it.id = ClipId(ctx.alloc());
             it.start += at;

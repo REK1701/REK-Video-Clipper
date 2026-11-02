@@ -407,6 +407,12 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   mix (one per channel; Track Mixer and Audio Meters read them), the voice-over input level (Meter
   Input(s) Only) and the newest project snapshot, which the audio callback uses, so edits made
   during playback are heard.
+- **Paste goes by the track headers.** `edit.paste` / `edit.pasteInsert` put clips where the headers say, as Premiere's older
+  versions did, not on the track numbers they were copied from: the lowest copied video track starts on the video track patched in
+  the leftmost column (`timeline.setTargeting {track, sourcePatch}`), else the lowest targeted video track, and the copied tracks
+  above it stay above it; the top-most copied audio track starts on the patched, else the top-most targeted, audio track and the
+  others stay below it. Tracks the paste needs beyond the sequence's own are added (one undo step). With no track patched or
+  targeted for a kind, its clips keep their track numbers (`paste_anchor` in `commands.rs`).
 - **Listening to channels.** Audio Meters has an M and an S under each channel of the Mix (`meters.setChannel {channel, mute?, solo?}`,
   `meters.clearChannels`, `meters.inspect`). The choice is `LiveMix::set_monitor` (bit masks, not saved with the project, not an undo
   step). `PreviewStore::mix_layout`, the audio played to the speakers, silences the channels that are not heard before a 5.1 Mix

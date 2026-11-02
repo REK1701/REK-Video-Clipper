@@ -1395,6 +1395,8 @@ mod par_tests;
 #[cfg(test)]
 mod paste_media_tests;
 #[cfg(test)]
+mod paste_tracks_tests;
+#[cfg(test)]
 mod peak_cache_tests;
 #[cfg(test)]
 mod place_items_tests;

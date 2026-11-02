@@ -272,3 +272,21 @@ fn an_audio_tracks_type_is_changed_from_its_header_menu() {
     d.exec("edit.undo", json!({}));
     assert_eq!(kind(&d), before, "one undo step");
 }
+
+/// Clicking the leftmost highlight of a track makes it the track pasted clips start on: the clips copied from V1 land on V2.
+#[test]
+fn pasted_clips_land_on_the_track_whose_leftmost_highlight_is_clicked() {
+    let (mut d, _, _) = with_one_clip();
+    let first = d.seq().video_tracks[0].items[0].id;
+    d.exec("timeline.select", json!({"clips": [first.0]}));
+    d.exec("edit.copy", json!({}));
+    d.exec("playhead.set", json!({"seconds": 30.0}));
+    // V2's leftmost slot
+    d.ok("ui.click", json!({"id": "timeline.track.V2.sourcePatch"}));
+    d.frames(2);
+    d.exec("edit.paste", json!({}));
+    d.frames(2);
+    let q = d.seq();
+    let pasted = d.harness.state().session.state.selection[0];
+    assert_eq!(q.find_item(pasted).map(|(t, _)| t), Some(q.video_tracks[1].id), "pasted on V2, not on V1 where it was copied from");
+}
