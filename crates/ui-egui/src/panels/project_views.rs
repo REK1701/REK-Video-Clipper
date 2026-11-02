@@ -254,6 +254,24 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         actions.push(("source.open".into(), json!({"item": id.0})));
         ui.close();
     }
+    // a clip with sound can be transcribed where it is, without being on the Timeline; its transcript is shown in the Text panel
+    if matches!(kind, ItemKind::Media(_) | ItemKind::Subclip { .. }) {
+        let t = ui.button(tl!("Transcribe"));
+        app.auto.add("project.menu.transcribe", t.rect, "Transcribe");
+        if t.clicked() {
+            actions.push(("transcript.generate".into(), json!({"items": group})));
+            actions.push(("project.select".into(), json!({"items": group})));
+            actions.push(("rek.transcript.show".into(), json!({})));
+            ui.close();
+        }
+        let v = ui.button(tl!("Show Transcript"));
+        app.auto.add("project.menu.showTranscript", v.rect, "Show Transcript");
+        if v.clicked() {
+            actions.push(("project.select".into(), json!({"items": group})));
+            actions.push(("rek.transcript.show".into(), json!({})));
+            ui.close();
+        }
+    }
     if matches!(kind, ItemKind::Sequence(_)) && ui.button(tl!("Open in Timeline")).clicked() {
         actions.push(("sequence.open".into(), json!({"item": id.0})));
         ui.close();

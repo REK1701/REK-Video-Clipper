@@ -285,6 +285,8 @@ impl FilmcraftApp {
                 self.ui.timecode_selected = false;
             }
         }
+        // the Transcript tab follows what was picked last: the Project panel or the Source monitor, or the Timeline
+        panels::transcript_scope::track_focus(self);
         // the focused panel goes into the project file with the rest of what is open
         if self.session.state.focused_panel.as_deref() != Some(self.ui.focused.id().as_str()) {
             self.session.state.focused_panel = Some(self.ui.focused.id());

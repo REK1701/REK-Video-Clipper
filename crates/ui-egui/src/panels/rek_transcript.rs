@@ -1,5 +1,5 @@
-//! "Clip Transcript" tab of the Text panel: the transcript of the clip open in the Source monitor,
-//! as lines of words with timestamps. Click a word to park the Source playhead on it, drag across
+//! The transcript of one clip (the Transcript tab of the Text panel, clip scope: the clip picked in the Project panel or open in
+//! the Source monitor), as lines of words with timestamps. Click a word to park the Source playhead on it, drag across
 //! words to select a passage, and send it to the timeline (`rek.transcript.send`), which sets the
 //! Source In/Out to the passage and places it. The search box finds phrases and steps through them.
 
@@ -96,7 +96,7 @@ fn build_lines(painter: &egui::Painter, tr: &Transcript, avail: f32) -> Vec<(usi
     lines
 }
 
-fn pill(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: &str, go: bool, enabled: bool) -> bool {
+pub(super) fn pill(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: &str, go: bool, enabled: bool) -> bool {
     let t = app.tokens;
     let resp = ui.interact(r, egui::Id::unique(("rek-ct", id)), if enabled { Sense::click() } else { Sense::hover() });
     let fill = if !enabled {
@@ -114,19 +114,41 @@ fn pill(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: &st
     resp.clicked() && enabled
 }
 
+/// The transcript of the clip open in the Source monitor.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let Some(item) = app.session.state.source_item else {
         crate::dock::placeholder(ui, rect, &t, "Open a downloaded video in the Source monitor to see its transcript");
         return;
     };
+    show_for(app, ui, rect, item);
+}
+
+/// Make `root` the clip of the Source monitor (so a click on a word parks its playhead there) and put the playhead at `time`.
+fn park(app: &mut FilmcraftApp, root: filmcraft_project::ItemId, time: Tick) {
+    let open = app.session.state.source_item.and_then(|i| app.session.project.resolve_media(i)).map(|r| r.0);
+    if open != Some(root) {
+        let _ = app.session.execute("source.open", json!({"item": root.0}));
+    }
+    let _ = app.session.execute("source.setPlayhead", json!({"time": time.0}));
+}
+
+/// The transcript of clip `item`, as lines of words: click parks the Source playhead on a word (opening the clip in the Source
+/// monitor first when another is open), drag selects a passage, and the passage can be sent to the timeline.
+pub fn show_for(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, item: filmcraft_project::ItemId) {
+    let t = app.tokens;
     let project = app.session.project.clone();
     let Some(root) = project.resolve_media(item).map(|(id, _, _)| id) else {
-        crate::dock::placeholder(ui, rect, &t, "Open a video in the Source monitor to see its transcript");
+        crate::dock::placeholder(ui, rect, &t, "Pick a video or audio clip in the Project panel to see its transcript");
         return;
     };
     let Some(tr): Option<Arc<Transcript>> = project.transcripts.get(&root).cloned() else {
-        crate::dock::placeholder(ui, rect, &t, "This video has no transcript. Videos downloaded from YouTube get theirs from the captions.");
+        crate::dock::placeholder(
+            ui,
+            rect,
+            &t,
+            "This clip has no transcript yet. Press Transcribe above (videos downloaded from YouTube get theirs from the captions).",
+        );
         return;
     };
     if tr.words.is_empty() {
@@ -174,7 +196,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.rek.transcript.hit = h;
         let (a, _) = hits[h];
         app.rek.transcript.sel = Some(hits[h]);
-        let _ = app.session.execute("source.setPlayhead", json!({"time": tr.words[a].start.0}));
+        park(app, root, tr.words[a].start);
         // placed after the lines are known (below)
         app.rek.transcript.scroll_to_line = Some(a);
     }
@@ -226,8 +248,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.rek.transcript.lines = Some(LineCache { key, lines });
     }
     let lines: Vec<(usize, usize)> = app.rek.transcript.lines.as_ref().map(|c| c.lines.clone()).unwrap_or_default();
+    // the word the Source playhead is on, when this clip is the one open there
+    let on_source = app.session.state.source_item.and_then(|i| project.resolve_media(i)).map(|r| r.0) == Some(root);
     let playhead = app.session.state.source_playhead;
-    let cur_word = tr.words.partition_point(|w| w.end <= playhead).min(n - 1);
+    let cur_word = on_source.then(|| tr.words.partition_point(|w| w.end <= playhead).min(n - 1));
     let hit_of = |i: usize| hits.iter().any(|&(a, b)| i >= a && i <= b);
 
     let mut area = egui::ScrollArea::vertical().id_salt("rek-clip-transcript").auto_shrink([false, false]);
@@ -259,7 +283,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 } else if hit_of(i) {
                     painter.rect_filled(r, 4.0, t.go_fill.gamma_multiply(0.35));
                 }
-                if i == cur_word {
+                if Some(i) == cur_word {
                     painter.rect_stroke(r, 4.0, Stroke::new(1.5, t.go_fill), StrokeKind::Inside);
                 }
                 painter.galley(pos2(x + WORD_GAP / 2.0, y + (ROW_H - g.size().y) / 2.0), g, t.text);
@@ -274,6 +298,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let (pressed, down, released, pos, shift) =
         ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos(), i.modifiers.shift));
     let in_body = pos.is_some_and(|p| body.contains(p)) && ui.rect_contains_pointer(body);
+    let mut park_at: Option<Tick> = None;
     let st = &mut app.rek.transcript;
     if pressed && in_body {
         if let Some(w) = pos.and_then(over) {
@@ -285,7 +310,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 st.drag_anchor = Some(w);
                 st.sel = Some((w, w));
             }
-            let _ = app.session.execute("source.setPlayhead", json!({"time": tr.words[w].start.0}));
+            park_at = Some(tr.words[w].start);
         } else {
             st.drag_anchor = None;
         }
@@ -298,6 +323,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if released {
         st.drag_anchor = None;
     }
+    if let Some(at) = park_at {
+        park(app, root, at);
+    }
+    let st = &mut app.rek.transcript;
     if clear || (in_body && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
         st.sel = None;
     }
@@ -306,7 +335,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         send = Some("append");
     }
     if let (Some(mode), Some((a, b))) = (send, app.rek.transcript.sel) {
-        match app.session.execute("rek.transcript.send", json!({"from": a, "to": b, "mode": mode})) {
+        match app.session.execute("rek.transcript.send", json!({"item": root.0, "from": a, "to": b, "mode": mode})) {
             Ok(r) => {
                 let words = r["range"]["words"].as_u64().unwrap_or(0);
                 app.ui.status = if mode == "marks" {

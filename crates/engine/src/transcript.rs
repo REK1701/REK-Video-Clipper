@@ -100,11 +100,18 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-/// Items to transcribe: `items` / `item`, else the media of the clips selected on the Timeline, else the Project
-/// panel selection, else the media of the active sequence's enabled audio clips. Subclips resolve to their media;
-/// duplicates are removed.
+/// Items to transcribe: `items` / `item`; with `"scope": "sequence"` the media of the active sequence's enabled audio clips
+/// (what is selected is left out of it); else the media of the clips selected on the Timeline, else the Project panel
+/// selection, else the media of the active sequence's enabled audio clips. Subclips resolve to their media; duplicates are
+/// removed.
 fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
+    let sequence_audio = |s: &Session| -> Vec<ItemId> {
+        s.active_sequence().map(|q| q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect()).unwrap_or_default()
+    };
     let mut raw = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).unwrap_or_default();
+    if raw.is_empty() && str_p(p, "scope") == Some("sequence") {
+        raw = sequence_audio(s);
+    }
     if raw.is_empty()
         && let Some(q) = s.active_sequence()
     {
@@ -113,10 +120,8 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     if raw.is_empty() {
         raw = s.state.project_selection.clone();
     }
-    if raw.is_empty()
-        && let Some(q) = s.active_sequence()
-    {
-        raw = q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect();
+    if raw.is_empty() {
+        raw = sequence_audio(s);
     }
     let mut out = Vec::new();
     for i in raw {
@@ -127,6 +132,50 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
         }
     }
     out
+}
+
+/// What `transcript.targets` says about one clip that a Transcribe press would transcribe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetInfo {
+    pub item: ItemId,
+    pub name: String,
+    /// Has sound to transcribe.
+    pub audio: bool,
+    /// The words of the transcript it has already, if it has one.
+    pub words: Option<usize>,
+}
+
+/// The clips `transcript.generate` would transcribe for `p` (the same choice, so what is shown is what runs), with whether each has
+/// sound and a transcript already.
+pub fn describe_targets(s: &Session, p: &Value) -> Vec<TargetInfo> {
+    targets(s, p)
+        .into_iter()
+        .map(|item| TargetInfo {
+            item,
+            name: s.project.item(item).map(|i| i.name.clone()).unwrap_or_default(),
+            audio: item_audio_source(s, item).is_some(),
+            words: s.project.transcripts.get(&item).map(|t| t.words.len()),
+        })
+        .collect()
+}
+
+fn targets_json(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = describe_targets(s, p);
+    let scope = if str_p(p, "scope") == Some("sequence") {
+        "sequence"
+    } else if ids_p(p, "items").is_some() || u64_p(p, "item").is_some() {
+        "items"
+    } else if s.active_sequence().is_some_and(|q| s.state.selection.iter().any(|c| q.find_item(*c).is_some())) {
+        "timelineSelection"
+    } else if !s.state.project_selection.is_empty() {
+        "projectSelection"
+    } else {
+        "sequence"
+    };
+    Ok(json!({
+        "scope": scope,
+        "items": list.iter().map(|t| json!({"item": t.item.0, "name": t.name, "audio": t.audio, "words": t.words})).collect::<Vec<_>>(),
+    }))
 }
 
 /// The audio of a media item, still to be read: its source and its length in 16 kHz samples (None: no audio).
@@ -612,11 +661,12 @@ fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
 
 pub fn commands() -> Vec<CommandSpec> {
     vec![
+        spec("transcript.targets", "Inspect Transcription Targets", &[], r#"{"items":[id]?,"scope":"sequence"?}"#, always, targets_json, false),
         spec(
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"scope":"sequence"?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
             can_transcribe,
             generate,
             true,

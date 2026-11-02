@@ -466,7 +466,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             if open_in_source(app, item) {
                 app.rek.transcript.highlight(m.first_word, m.last_word);
                 let _ = app.session.execute("source.setPlayhead", json!({"seconds": m.s}));
-                app.ui.text_tab = "Clip Transcript".into();
+                app.ui.text_tab = "Transcript".into();
+                app.ui.transcript_scope.pick_clip();
             }
         }
         Some(Act::Add(item, m)) => {

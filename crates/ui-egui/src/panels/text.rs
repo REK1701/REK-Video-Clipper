@@ -16,7 +16,7 @@ use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
-const TABS: [&str; 5] = ["Clip Transcript", "AI Transcript Scanner", "Transcript", "Captions", "Graphics"];
+const TABS: [&str; 4] = ["Transcript", "AI Transcript Scanner", "Captions", "Graphics"];
 
 /// The width a tab label needs: 7 px per character, which the strip was laid out with for Latin
 /// text, or the label as drawn if that is wider (Japanese glyphs are about twice as wide, and a
@@ -30,6 +30,11 @@ fn tab_text_width(painter: &egui::Painter, label: &str) -> f32 {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     ui.painter().rect_filled(rect, 0.0, t.panel_bg);
+    // the Clip Transcript tab is part of Transcript now (a layout saved with the old name opens on the clip)
+    if app.ui.text_tab == "Clip Transcript" {
+        app.ui.text_tab = "Transcript".into();
+        app.ui.transcript_scope.pick_clip();
+    }
     // tabs
     let mut x = rect.min.x + 12.0;
     let mut row = 0.0f32;
@@ -63,10 +68,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 34.0 + row), rect.max);
     match app.ui.text_tab.as_str() {
         "Captions" => captions(app, ui, body),
-        "Clip Transcript" => crate::panels::rek_transcript::show(app, ui, body),
         // "AI Finder" is the tab's old name, in a layout saved before the rename
         "AI Transcript Scanner" | "AI Finder" => crate::panels::rek_ai::show(app, ui, body),
-        "Transcript" => transcript(app, ui, body),
+        "Transcript" => crate::panels::transcript_scope::show(app, ui, body),
         _ => graphics(app, ui, body),
     }
 }
@@ -579,7 +583,8 @@ fn reading_order(ui: &mut egui::Ui, text: &str, id: egui::Id) -> egui::Response 
     resp.on_hover_cursor(egui::CursorIcon::Text)
 }
 
-fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+/// The sequence's transcript (the Transcript tab with the sequence as its target).
+pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     if app.session.active_sequence().is_none() {
         crate::dock::placeholder(ui, rect, &t, tl!("Open a sequence to see its transcript"));
@@ -591,30 +596,14 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if words.is_empty() {
         let c = rect.center();
         icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 70.0), vec2(40.0, 40.0)), Icon::Captions, t.text_dim);
-        ui.painter().text(c - vec2(0.0, 30.0), Align2::CENTER_CENTER, tl!("Transcribe sequence"), Tokens::semibold(16.0), t.text);
+        ui.painter().text(c - vec2(0.0, 30.0), Align2::CENTER_CENTER, tl!("No transcript yet"), Tokens::semibold(16.0), t.text);
         let note = if filmcraft_speech_available(app) {
-            tl!("Speech-to-text turns the dialogue into editable text.")
+            tl!("Press Transcribe above to turn the sequence's dialogue into editable text.")
         } else {
             tl!("This build has no speech-to-text; import a transcript with transcript.set.")
         };
         ui.painter().text(c - vec2(0.0, 8.0), Align2::CENTER_CENTER, note, Tokens::ui(12.0), t.text_dim);
-        let r = Rect::from_center_size(c + vec2(0.0, 26.0), vec2(200.0, 26.0));
-        let resp = ui.interact(r, egui::Id::unique("text.transcript.generate"), Sense::click());
-        ui.painter().rect_filled(r, 13.0, if resp.hovered() { t.accent_hover } else { t.accent });
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, tl!("Transcribe"), Tokens::semibold(12.0), Color32::WHITE);
-        app.auto.add("text.transcript.generate", r, "Transcribe");
-        if resp.clicked() {
-            app.ui.transcript_note.clear();
-            actions.push(("transcript.generate".into(), json!({})));
-        }
-        // what the job is doing, or why nothing started: under the button, where it is seen
-        let (line, bad) = transcribe_line(app);
-        if !line.is_empty() {
-            // wrapped to the panel, which can be narrow
-            let color = if bad { t.hot_text } else { t.text };
-            let galley = ui.painter().layout(line, Tokens::ui(12.0), color, (rect.width() - 24.0).max(60.0));
-            ui.painter().galley(pos2(c.x - galley.size().x / 2.0, c.y + 50.0), galley, color);
-        }
+        // (the Transcribe button, and what the job is doing, are in the bar above: Transcript tab's target)
         run(app, ui, actions);
         return;
     }
@@ -804,23 +793,6 @@ fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
             app.ui.status = e;
         }
     }
-}
-
-/// The line under the Transcribe button: the running job's progress, why the last job or press failed, else nothing.
-/// The second value is whether it is a problem.
-fn transcribe_line(app: &FilmcraftApp) -> (String, bool) {
-    use std::sync::atomic::Ordering;
-    if let Some(j) = app.session.jobs.iter().rev().find(|j| j.label.starts_with("Transcribing")) {
-        let status = j.progress.status.lock().map(|s| s.clone()).unwrap_or_default();
-        if !j.progress.finished.load(Ordering::Relaxed) {
-            return (format!("{} {:.0}%", tl!("Transcribing…"), j.progress.fraction().clamp(0.0, 1.0) * 100.0), false);
-        }
-        let failed = j.result.lock().map(|r| matches!(r.as_ref(), Some(Err(e)) if e != "stopped")).unwrap_or(false);
-        if failed {
-            return (status, true);
-        }
-    }
-    (app.ui.transcript_note.clone(), true)
 }
 
 #[cfg(test)]

@@ -287,3 +287,42 @@ fn a_clip_selected_in_the_project_panel_is_transcribed_without_being_on_the_time
     s.execute("edit.undo", json!({})).unwrap();
     assert!(!s.project.transcripts.contains_key(&loose));
 }
+
+/// `transcript.targets` says what Transcribe would transcribe (the same choice), and `scope: "sequence"` is the sequence's audio
+/// whatever is selected.
+#[test]
+fn transcript_targets_name_what_would_be_transcribed_and_the_sequence_scope_ignores_selections() {
+    let (mut s, item, _) = session();
+    let q = s.active_sequence().unwrap();
+    let in_sequence: std::collections::BTreeSet<_> = q.audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.item)).collect();
+    let first_clip = q.audio_tracks[0].items[0].id;
+    // nothing selected: the sequence
+    let r = s.execute("transcript.targets", json!({})).unwrap();
+    assert_eq!(r["scope"], "sequence");
+    assert_eq!(r["items"].as_array().unwrap().len(), in_sequence.len());
+    assert!(r["items"][0]["words"].is_null(), "not transcribed yet");
+    assert_eq!(r["items"][0]["audio"], true);
+    // a clip picked in the Project panel
+    let samples = vec![0.1f32; 16_000];
+    let wav = filmcraft_media::wav::write_wav16(&samples, 1, 16_000);
+    let loose = crate::commands::import_bytes(&mut s, "loose.wav", Arc::from(wav), None).unwrap();
+    s.execute("project.select", json!({"items": [loose.0]})).unwrap();
+    let r = s.execute("transcript.targets", json!({})).unwrap();
+    assert_eq!(
+        (r["scope"].clone(), r["items"][0]["item"].clone(), r["items"][0]["name"].clone()),
+        (json!("projectSelection"), json!(loose.0), json!("loose.wav"))
+    );
+    // a clip selected on the Timeline wins over it
+    s.state.selection = vec![first_clip];
+    let r = s.execute("transcript.targets", json!({})).unwrap();
+    assert_eq!((r["scope"].clone(), r["items"][0]["item"].clone()), (json!("timelineSelection"), json!(item.0)));
+    // the sequence scope is the whole sequence's audio, not the selection
+    let r = s.execute("transcript.targets", json!({"scope": "sequence"})).unwrap();
+    assert_eq!(r["scope"], "sequence");
+    assert_eq!(r["items"].as_array().unwrap().len(), in_sequence.len());
+    let done = s.execute("transcript.generate", json!({"scope": "sequence"})).unwrap();
+    assert_eq!(done["items"].as_array().unwrap().len(), in_sequence.len(), "{done}");
+    // and a transcript shows as its word count
+    let r = s.execute("transcript.targets", json!({"items": [item.0]})).unwrap();
+    assert_eq!((r["scope"].clone(), r["items"][0]["words"].clone()), (json!("items"), json!(6)));
+}

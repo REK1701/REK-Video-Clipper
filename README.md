@@ -12,7 +12,7 @@ It is built on **FilmCraft** (MIT / Apache-2.0, pure-Rust egui editor). The Film
 | Folder | What it is |
 | --- | --- |
 | `apps/filmcraft` | the program (window title "REK Video Clipper") |
-| `crates/` | the editor. REK's own parts: `rek-clipper` (YouTube, captions, subtitles, local AI), `engine/src/rek.rs` (the `rek.*` commands), `ui-egui/src/panels/rek*.rs` and `titler.rs` (project dialogs, Clip Transcript, AI Transcript Scanner, CC button, Legacy Title Designer) |
+| `crates/` | the editor. REK's own parts: `rek-clipper` (YouTube, captions, subtitles, local AI), `engine/src/rek.rs` (the `rek.*` commands), `ui-egui/src/panels/rek*.rs` and `titler.rs` (project dialogs, the Transcript tab and its target bar (`transcript_scope.rs`: a clip, several clips or the sequence), AI Transcript Scanner, CC button, Legacy Title Designer) |
 | `Installer/` | everything the installer needs. `payload/tools` (ffmpeg, yt-dlp, llama-server), `LLM/` (the Gemma model, **not** bundled: the installer copies a `.gguf` found beside Setup.exe or in `LLM\` to `%APPDATA%\REK App Shared\LLM`) |
 | `tools/` | dev helpers: `agent-run.ps1` (build + run a test copy on control port 9877 without closing your open app), `fc-run.ps1` (rebuild and relaunch the main dev copy), `fcctl.mjs` (drive the app from the command line), `capped.ps1` (run builds capped to 8 cores) |
 | `_Archive - Tauri prototype (Oct 2026)` | the first version (Tauri + React). Reference only; safe to delete once nothing is needed from it |

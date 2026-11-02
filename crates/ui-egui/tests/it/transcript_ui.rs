@@ -125,7 +125,7 @@ fn transcript_tab_selects_and_extracts_words() {
     d.frames(2);
     d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
     d.frames(3);
-    assert_eq!(d.ids("text.transcript.generate"), vec!["text.transcript.generate".to_string()], "empty state offers Transcribe");
+    assert_eq!(d.ids("text.scope.transcribe"), vec!["text.scope.transcribe".to_string()], "the bar offers Transcribe");
 
     // bring a transcript for the first A1 clip's media (as an agent without a speech model would)
     let mut probe = Session::default();

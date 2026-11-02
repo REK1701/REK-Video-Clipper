@@ -58,6 +58,7 @@ pub mod timeline_hit;
 pub mod timeline_volume;
 pub mod titler;
 pub mod tools;
+pub mod transcript_scope;
 pub mod transform_handles;
 pub mod transition_controls;
 pub mod trim_monitor;

@@ -503,6 +503,9 @@ pub struct UiState {
     /// Text panel: caption search filter.
     #[serde(default)]
     pub caption_search: String,
+    /// Text panel ▸ Transcript: the target (a clip, several clips or the sequence) and the switch that pins it.
+    #[serde(default)]
+    pub transcript_scope: crate::panels::transcript_scope::ScopeState,
     /// Text panel ▸ Transcript: selected words of the sequence transcript (anchor, end; indices as
     /// `transcript.inspect` lists them).
     #[serde(default)]
@@ -995,7 +998,7 @@ fn shown() -> bool {
 }
 
 fn captions_tab() -> String {
-    "Clip Transcript".into()
+    "Transcript".into()
 }
 
 fn yes() -> bool {
@@ -1037,6 +1040,7 @@ impl Default for UiState {
             export: Default::default(),
             text_tab: captions_tab(),
             caption_search: String::new(),
+            transcript_scope: Default::default(),
             transcript_sel: None,
             transcript_search: String::new(),
             transcript_note: String::new(),

@@ -119,7 +119,13 @@ pub fn open_new_project(app: &mut FilmcraftApp) {
 pub fn show_text_tab(app: &mut FilmcraftApp, tab: &str) {
     app.ui.mode = crate::state::Mode::Edit;
     app.show_panel(crate::dock::PanelKind::Text);
-    app.ui.text_tab = tab.into();
+    // the Clip Transcript tab is the Transcript tab looking at a clip
+    if tab == "Clip Transcript" {
+        app.ui.transcript_scope.pick_clip();
+        app.ui.text_tab = "Transcript".into();
+    } else {
+        app.ui.text_tab = tab.into();
+    }
 }
 
 /// Bring up the YouTube downloader panel (tabbed beside Project).
