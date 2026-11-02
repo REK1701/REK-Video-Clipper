@@ -266,3 +266,24 @@ fn the_model_chosen_in_settings_gives_way_to_one_that_is_here() {
     // a model asked for by name is used as asked, here or not
     assert_eq!(pick_model(Some("whisper-tiny"), "whisper-small", here(&["whisper-small"])), "whisper-tiny");
 }
+
+/// A clip picked in the Project panel that is not on the Timeline at all is transcribed (with no clip selected on the Timeline): the
+/// transcript is kept with the clip, so it is there when the clip is edited in.
+#[test]
+fn a_clip_selected_in_the_project_panel_is_transcribed_without_being_on_the_timeline() {
+    let (mut s, _, _) = session();
+    let samples = vec![0.1f32; 16_000 * 2];
+    let wav = filmcraft_media::wav::write_wav16(&samples, 1, 16_000);
+    let loose = crate::commands::import_bytes(&mut s, "loose.wav", Arc::from(wav), None).unwrap();
+    assert!(!s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).any(|i| i.item == loose), "not on the Timeline");
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    s.execute("project.select", json!({"items": [loose.0]})).unwrap();
+    assert!(s.state.selection.is_empty());
+    let r = s.execute("transcript.generate", json!({})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["items"][0]["item"], loose.0);
+    assert!(s.project.transcripts.contains_key(&loose));
+    // one undo step takes it away again
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.project.transcripts.contains_key(&loose));
+}
