@@ -732,3 +732,56 @@ fn alt_dragging_an_edge_trims_only_that_side_of_a_link() {
         }
     }
 }
+
+/// Dragging a clip's Out edge scrubs the Program monitor through the clip: while the button is down it shows the frame at the
+/// moving edge (the clip's last frame, as the trim will leave it), and the playhead's own frame again after the drop.
+#[test]
+fn dragging_an_edge_shows_the_frame_at_that_edge_in_the_program_monitor() {
+    use filmcraft_ui_egui::panels::timeline::Drag;
+    let mut d = Driver::demo();
+    let last = d.app().session.active_sequence().expect("sequence").video_tracks[0].items.last().expect("a clip on V1").id.0;
+    let rate = d.app().session.sequence_rate();
+    let (_, x1, y) = d.edges(last);
+    let (_, e0) = d.span(last);
+    let playhead_frame = rate.frame_at(d.app().session.playhead());
+    let (from, to) = (pos2(x1 - 3.0, y), pos2(x1 - 120.0, y));
+    let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
+    push(&mut d, egui::Event::PointerMoved(from));
+    d.frames(1);
+    push(&mut d, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    d.frames(1);
+    let mut times = Vec::new();
+    for i in 1..=20 {
+        push(&mut d, egui::Event::PointerMoved(from + (to - from) * (i as f32 / 20.0)));
+        d.frames(2);
+        let Some(Drag::Trim { delta, .. }) = d.app().tl.drag.clone() else { continue };
+        if delta != filmcraft_time::Tick::ZERO {
+            // the frame the monitor is asked for is the clip's new last frame
+            let want = filmcraft_time::Tick(e0 + delta.0) - rate.frame_duration();
+            let at = d.app().tl.drag_preview.as_ref().and_then(|p| p.time()).expect("a preview of the drag");
+            assert_eq!(at, want, "the monitor follows the edge");
+            times.push(at);
+        }
+    }
+    assert!(times.len() > 5);
+    assert!(times.windows(2).all(|w| w[1] <= w[0]), "dragging the Out earlier scrubs back through the clip");
+    // and the picture it draws is the drag's: a frame of the project as the trim leaves it
+    let started = std::time::Instant::now();
+    let mut tagged = false;
+    while !tagged && started.elapsed().as_secs() < 60 {
+        d.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tagged = d.app().program_picture().is_some_and(|k| k.revision >> 62 == 1);
+    }
+    assert!(tagged, "the monitor draws the drag's frame");
+    push(&mut d, egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    // (the last picture of the drag stays up as a stand-in until the playhead's frame is drawn)
+    let started = std::time::Instant::now();
+    let mut back = false;
+    while !back && started.elapsed().as_secs() < 60 {
+        d.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        back = d.app().program_picture().is_some_and(|k| k.revision >> 62 == 0 && k.frame.abs_diff(playhead_frame) <= 6);
+    }
+    assert!(back, "after the drop the monitor is the playhead's frame of the project again");
+}

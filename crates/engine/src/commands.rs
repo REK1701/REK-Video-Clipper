@@ -733,6 +733,71 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
 }
 
+/// What a trim drag shows before it is let go: the project as it will be once `clip`'s `edge` has moved by `delta` (as
+/// `timeline.trim` applies it, clamped the same way), and the time of the frame at that edge: the clip's new first frame
+/// for its In, its new last frame for its Out. `None` for a locked clip or a trim that cannot be made.
+pub fn trim_preview(
+    s: &Session,
+    clip: ClipId,
+    edge: Edge,
+    mode: TrimMode,
+    delta: Tick,
+    linked: bool,
+) -> Option<(std::sync::Arc<filmcraft_project::Project>, Tick)> {
+    let seq_id = s.state.active_sequence?;
+    let rate = s.sequence_rate();
+    let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
+    let mut project = (*s.project).clone();
+    let mut next = project.next_id;
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: rate.frame_duration() };
+    let q = project.sequence_mut(seq_id)?;
+    if q.find_item(clip).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| tr.locked)) {
+        return None;
+    }
+    let dd = clamp_trim_linked(q, &clips, edge, mode, delta, &ctx).ok()?;
+    if mode == TrimMode::Ripple {
+        let mut group = vec![clip];
+        group.extend(clips.iter().copied().filter(|o| *o != clip));
+        group.retain(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked)));
+        edit::ripple_trim_group(q, &group, edge, dd, &mut ctx).ok()?;
+    } else {
+        for c in &clips {
+            match edit::trim(q, *c, edge, mode, dd, &mut ctx) {
+                Err(edit::EditError::Locked) => continue,
+                Err(_) => return None,
+                Ok(_) => {}
+            }
+        }
+    }
+    let (_, it) = q.find_item(clip)?;
+    let at = match edge {
+        Edge::In => it.start,
+        Edge::Out => (it.end() - rate.frame_duration()).max(it.start),
+    };
+    Some((std::sync::Arc::new(project), at))
+}
+
+/// [`trim_preview`] for a roll of the cut between `left` and `right` by `delta`: the project once it is made, and the time of the
+/// frame after the moved cut (the first frame of `right`).
+pub fn roll_preview(s: &Session, left: ClipId, right: ClipId, delta: Tick) -> Option<(std::sync::Arc<filmcraft_project::Project>, Tick)> {
+    let seq_id = s.state.active_sequence?;
+    let rate = s.sequence_rate();
+    let mut project = (*s.project).clone();
+    let mut next = project.next_id;
+    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
+    let starts = |id: ItemId| crate::media_start(&s.project, id);
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: rate.frame_duration() };
+    let q = project.sequence_mut(seq_id)?;
+    let pairs = linked_roll_pairs(q, left, right, s.state.linked_selection);
+    for (l, r) in pairs {
+        edit::roll(q, l, r, delta, &mut ctx).ok()?;
+    }
+    let at = q.find_item(right)?.1.start;
+    Some((std::sync::Arc::new(project), at))
+}
+
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
 fn with_links_p(s: &Session, p: &Value, clip: ClipId) -> Vec<ClipId> {
     if bool_p(p, "linked").unwrap_or(true) { with_links(s, &[clip]) } else { vec![clip] }

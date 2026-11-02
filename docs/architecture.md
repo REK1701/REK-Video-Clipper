@@ -407,6 +407,11 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   mix (one per channel; Track Mixer and Audio Meters read them), the voice-over input level (Meter
   Input(s) Only) and the newest project snapshot, which the audio callback uses, so edits made
   during playback are heard.
+- **Trim drags scrub the Program monitor.** While a clip's In or Out is dragged on the Timeline (Selection or Ripple tool), or a cut with
+  the Rolling tool, the Program monitor shows the frame at the moving edge as the edit will leave it: `commands::trim_preview` /
+  `roll_preview` return the project after the trim (clamped as `timeline.trim` clamps it) and the time of the clip's new first (In) or
+  last (Out) frame, `trim_monitor::drag_preview` caches them while the drag stands still, and the monitor requests that project's
+  frame under a revision of its own (bit 62 set). Nothing is written to the project until the button is let go.
 - **Paste goes by the track headers.** `edit.paste` / `edit.pasteInsert` put clips where the headers say, as Premiere's older
   versions did, not on the track numbers they were copied from: the lowest copied video track starts on the video track patched in
   the leftmost column (`timeline.setTargeting {track, sourcePatch}`), else the lowest targeted video track, and the copied tracks

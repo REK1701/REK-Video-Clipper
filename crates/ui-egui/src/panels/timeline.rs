@@ -113,6 +113,8 @@ pub struct TlState {
     pub layout: Option<Layout>,
     /// Snap indicator x (screen) this frame.
     snap_x: Option<f32>,
+    /// A trim or roll being dragged, as the Program monitor shows it (see `trim_monitor::drag_preview`).
+    pub drag_preview: Option<crate::panels::trim_monitor::DragPreview>,
     pub peaks: Arc<Mutex<HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     /// The same peaks per channel (one list of (min, max) per source channel), for the lanes.
     pub peaks_ch: Arc<Mutex<HashMap<PeakKey, Arc<Vec<Vec<(f32, f32)>>>>>>,

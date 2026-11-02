@@ -189,9 +189,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         // frame pixels per screen pixel along the axis that needs the most of them
         let screen_scale = (pic.width() * ppp / frame_size.0.max(1) as f32).max(pic.height() * ppp / frame_size.1.max(1) as f32).min(1.0);
         let scale = quantize_scale(res.scale().min(screen_scale.max(1.0 / 32.0)));
+        // dragging a clip's In or Out (or a cut) on the Timeline shows the frame at the moving edge, as the edit will leave it
+        let preview = if which == Which::Program { crate::panels::trim_monitor::drag_preview(app) } else { None };
+        let time = preview.as_ref().map_or(time, |p| p.1);
         let frame = rate.frame_at(time);
-        let rev = match target {
-            Target::Item(i) => app.item_revision(i),
+        let rev = match (&preview, target) {
+            (Some(p), _) => p.2,
+            (None, Target::Item(i)) => app.item_revision(i),
             _ => app.session.revision,
         };
         let size_key = (scale * 1000.0) as u32;
@@ -217,7 +221,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
         let draft = crate::frames::draft_playback(playing, scale, app.session.prefs.playback.draft_decode);
         let key = FrameKey { target, frame, size: size_key, revision: rev, draft };
-        let project = app.session.project.clone();
+        let project = preview.as_ref().map_or_else(|| app.session.project.clone(), |p| p.0.clone());
         if playing {
             let preroll = which == Which::Program && app.playback.preroll.is_some();
             let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };

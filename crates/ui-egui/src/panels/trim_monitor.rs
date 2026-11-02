@@ -18,6 +18,7 @@ use filmcraft_edit::Edge;
 use filmcraft_project::{ClipId, ItemKind, Sequence, Track, TrackId};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
@@ -29,6 +30,54 @@ use crate::theme::Tokens;
 /// Ripple edit points are red, roll / regular trims yellow (as in Premiere's timeline).
 pub const RIPPLE_RED: Color32 = Color32::from_rgb(0xe5, 0x3e, 0x3e);
 pub const ROLL_YELLOW: Color32 = Color32::from_rgb(0xf2, 0xc4, 0x3d);
+
+/// A trim or roll being dragged on the Timeline, as the Program monitor shows it: the project as the drag will leave it and the
+/// frame at the edge that moves, so dragging an edge scrubs through the clip's frames as in Premiere.
+#[derive(Clone)]
+pub struct DragPreview {
+    /// What the drag is (kind, clips, edge, size, mode) and the project revision it was made from.
+    key: (u8, u64, u64, i64, bool, bool, u64),
+    shown: Option<(Arc<filmcraft_project::Project>, Tick, u64)>,
+}
+
+impl DragPreview {
+    /// The time of the frame the monitor shows for the drag (None when the drag cannot be previewed).
+    pub fn time(&self) -> Option<Tick> {
+        self.shown.as_ref().map(|s| s.1)
+    }
+}
+
+/// The Program monitor's picture during a trim or roll drag: (the project after it, the time of the frame at the moving edge, a
+/// revision of its own for the frame cache); `None` when no such drag is under way (or it cannot be made, as for a locked clip).
+/// Made again only when the drag moves.
+pub fn drag_preview(app: &mut FilmcraftApp) -> Option<(Arc<filmcraft_project::Project>, Tick, u64)> {
+    use crate::panels::timeline::Drag;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let rev = app.session.revision;
+    let key = match &app.tl.drag {
+        Some(Drag::Trim { clip, edge, mode, delta, linked, .. }) if *delta != Tick::ZERO => {
+            (0u8, clip.0, u64::from(*edge == Edge::Out), delta.0, *mode == filmcraft_edit::TrimMode::Ripple, *linked, rev)
+        }
+        Some(Drag::Roll { left, right, delta, .. }) if *delta != Tick::ZERO => (1u8, left.0, right.0, delta.0, false, true, rev),
+        _ => {
+            app.tl.drag_preview = None;
+            return None;
+        }
+    };
+    if app.tl.drag_preview.as_ref().is_none_or(|p| p.key != key) {
+        let made = match &app.tl.drag {
+            Some(Drag::Trim { clip, edge, mode, delta, linked, .. }) => {
+                filmcraft_engine::commands::trim_preview(&app.session, *clip, *edge, *mode, *delta, *linked)
+            }
+            Some(Drag::Roll { left, right, delta, .. }) => filmcraft_engine::commands::roll_preview(&app.session, *left, *right, *delta),
+            _ => None,
+        };
+        // (its own range of revisions: a frame of the project as it is must not be taken for one of the drag's)
+        let shown = made.map(|(project, at)| (project, at, (1 << 62) | NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        app.tl.drag_preview = Some(DragPreview { key, shown });
+    }
+    app.tl.drag_preview.as_ref().and_then(|p| p.shown.clone())
+}
 
 /// True when J/K/L/Space should drive trim mode instead of normal playback.
 pub fn trim_mode(app: &FilmcraftApp) -> bool {
