@@ -240,6 +240,11 @@ fn new_project_window(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.label(RichText::new(tl!("The project is a self-contained folder:")).color(t.text_dim).size(12.0));
             ui.label(RichText::new("    Project Files   •   Master Videos   •   Finished Videos").color(t.text).size(12.0));
             ui.label(RichText::new(tl!("You can move or archive the whole folder to another drive and open it again later.")).color(t.text_dim).size(12.0));
+            ui.label(
+                RichText::new(tl!("A folder you made first is used as it is: the folders that are already there are kept and only the missing ones are made."))
+                    .color(t.text_dim)
+                    .size(12.0),
+            );
             if !app.rek.new_error.is_empty() {
                 ui.add_space(4.0);
                 ui.colored_label(t.danger, &app.rek.new_error);
@@ -266,11 +271,16 @@ fn new_project_window(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if create {
         let params = json!({ "name": app.rek.new_name.trim(), "parent": app.rek.new_parent.trim() });
         match app.session.execute("rek.project.new", params) {
-            Ok(_) => {
+            Ok(r) => {
                 app.rek.new_open = false;
                 app.rek.new_error.clear();
                 app.ui.mode = crate::state::Mode::Edit;
-                app.ui.status = tl!("REK project created. Use File ▸ Import From ▸ YouTube… to download a video.").into();
+                let used: Vec<&str> = r["existing"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+                app.ui.status = if used.is_empty() {
+                    tl!("REK project created. Use File ▸ Import From ▸ YouTube… to download a video.").into()
+                } else {
+                    format!("{} {}", tl!("REK project created using the folders already there:"), used.join(", "))
+                };
             }
             Err(e) => app.rek.new_error = e.to_string(),
         }

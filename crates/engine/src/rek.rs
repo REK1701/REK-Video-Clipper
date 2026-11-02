@@ -43,12 +43,17 @@ fn need_root(s: &Session, cmd: &str) -> Result<PathBuf> {
 fn project_new(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("rek.project.new", "need `name`"))?.to_string();
     let parent = str_p(p, "parent").ok_or_else(|| bad("rek.project.new", "need `parent` (the folder the project folder goes in)"))?;
-    let (root, file) = projectfs::create_folders(Path::new(parent), &name).map_err(other)?;
+    // folders that are already there (made first for the project) are used as they are; only the missing ones are made
+    let projectfs::Created { root, file, existing } = projectfs::create_project_folders(Path::new(parent), &name).map_err(other)?;
     s.execute("file.newProject", json!({ "name": name }))?;
     s.execute("file.saveAs", json!({ "path": file.to_string_lossy() }))?;
-    Ok(
-        json!({ "root": root.to_string_lossy(), "file": file.to_string_lossy(), "masterVideos": projectfs::master_dir(&root).to_string_lossy(), "finishedVideos": projectfs::finished_dir(&root).to_string_lossy() }),
-    )
+    Ok(json!({
+        "root": root.to_string_lossy(),
+        "file": file.to_string_lossy(),
+        "masterVideos": projectfs::master_dir(&root).to_string_lossy(),
+        "finishedVideos": projectfs::finished_dir(&root).to_string_lossy(),
+        "existing": existing,
+    }))
 }
 
 fn project_info(s: &mut Session, _: &Value) -> Result<Value> {
@@ -591,6 +596,24 @@ pub fn commands() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder made first for the project, with the project's folders and a video already in it, is used as it is.
+    #[test]
+    fn a_new_project_uses_the_folders_that_are_already_there() {
+        let dir = std::env::temp_dir().join(format!("rek-newproj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mine = dir.join("Sermon");
+        std::fs::create_dir_all(mine.join("Master Videos")).unwrap();
+        std::fs::write(mine.join("Master Videos").join("cam1.mp4"), b"x").unwrap();
+        std::fs::create_dir_all(mine.join("Finished Videos")).unwrap();
+        let mut s = Session::default();
+        let r = s.execute("rek.project.new", json!({ "name": "Sermon", "parent": dir.to_string_lossy() })).unwrap();
+        assert_eq!(r["existing"], json!(["Master Videos", "Finished Videos"]));
+        assert_eq!(std::path::Path::new(r["root"].as_str().unwrap()), mine);
+        assert!(mine.join("Project Files").is_dir() && mine.join("Master Videos").join("cam1.mp4").exists());
+        assert!(s.path.as_deref().is_some_and(|p| p.ends_with("Sermon.fcproj")), "the project was saved in it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn new_project_makes_the_folders_and_saves_inside_project_files() {
