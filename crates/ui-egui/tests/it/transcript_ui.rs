@@ -152,3 +152,41 @@ fn transcript_tab_selects_and_extracts_words() {
     assert_eq!(left, ["Hello", "there", "friend."]);
     assert_eq!(d.ids("text.transcript.word.").len(), 3);
 }
+
+/// Captions from a transcript are one labelled button where the transcript is and one where the empty caption track is (they were an
+/// icon among icons, and a track added to be filled stayed empty).
+#[test]
+fn captions_can_be_made_from_the_transcript_where_the_transcript_and_the_caption_track_are() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    // a sequence with no transcript and no caption track: the Captions tab offers to transcribe and make them
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    assert_eq!(d.ids("text.captions.generate").len(), 1, "offered with nothing yet");
+    d.ok("engine.execute", json!({"command": "captions.newTrack", "params": {"name": "Subtitle"}}));
+    d.frames(3);
+    assert_eq!(d.ids("text.captions.generate").len(), 1, "offered on the empty track");
+
+    let mut probe = Session::default();
+    probe.execute("file.openDemoProject", json!({})).unwrap();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words: Vec<Value> = ["Hello", "there", "friend."]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": tk(0.5 + i as f64 * 0.5), "end": tk(0.9 + i as f64 * 0.5), "speaker": 0}))
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(4);
+    assert_eq!(d.ids("text.transcript.createCaptions").len(), 1, "a labelled button in the transcript");
+    d.ok("ui.click", json!({"id": "text.transcript.createCaptions"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.clip_dialog.as_ref().map(|c| c.command.clone()), Some("transcript.createCaptions".to_string()));
+    d.ok("engine.execute", json!({"command": "transcript.createCaptions", "params": {"maxChars": 42}}));
+    d.frames(2);
+    let q = d.harness.state().session.active_sequence().unwrap();
+    let t = q.caption_tracks.iter().find(|t| t.name == "Subtitle").unwrap();
+    assert!(!t.captions.is_empty(), "they landed on the track that was added");
+}

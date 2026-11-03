@@ -60,6 +60,32 @@ fn ticks(t: f64) -> Tick {
 /// The sequence transcript: words of every transcribed clip on the audio tracks, in sequence
 /// time order (see the module docs for the rules).
 pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord> {
+    sequence_words_in(seq, transcripts, &|_| None)
+}
+
+/// [`sequence_words`] for a sequence that has nested sequences on its audio tracks: `nests` gives the sequence an item is (None:
+/// media). The words of a nest are its own sequence transcript, over the part of it the clip plays, and are placed like the
+/// words of a media clip (so a nest of the transcribed media reads, and is edited, as the media would). `clip` is the clip
+/// that is heard; `item` and `index` are the media and word the text comes from.
+pub fn sequence_words_in<'a>(seq: &Sequence, transcripts: &Transcripts, nests: &dyn Fn(ItemId) -> Option<&'a Sequence>) -> Vec<SeqWord> {
+    words_at_depth(seq, transcripts, nests, 0)
+}
+
+/// How deep nests are followed (a nest of a nest of ...; the same limit as the audio mix).
+const MAX_NEST_DEPTH: usize = 8;
+
+/// A word of a clip before it is placed on the timeline: its times are in the clip's source time.
+struct SourceWord {
+    text: String,
+    start: Tick,
+    end: Tick,
+    item: ItemId,
+    index: usize,
+    speaker: Option<String>,
+    confidence: f32,
+}
+
+fn words_at_depth<'a>(seq: &Sequence, transcripts: &Transcripts, nests: &dyn Fn(ItemId) -> Option<&'a Sequence>, depth: usize) -> Vec<SeqWord> {
     let mut out: Vec<SeqWord> = Vec::new();
     // timeline ranges already served by a higher track's transcribed clips
     let mut claimed: Vec<TimeRange> = Vec::new();
@@ -69,27 +95,63 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord>
             if !it.enabled || it.reverse || it.frame_hold.is_some() || it.speed <= 0.0 {
                 continue;
             }
-            let Some(tr) = transcripts.get(&it.item) else { continue };
-            mine.push(it.range());
             let speed = it.speed;
             let media_end = it.source_in + ticks(it.duration.0 as f64 * speed);
+            let in_clip = TimeRange::from_bounds(it.source_in, media_end.max(it.source_in));
+            let source: Vec<SourceWord> = match nests(it.item) {
+                Some(inner) if depth < MAX_NEST_DEPTH => words_at_depth(inner, transcripts, nests, depth + 1)
+                    .into_iter()
+                    .filter(|w| in_clip.contains(Tick(w.start.0 + (w.end.0 - w.start.0) / 2)))
+                    .map(|w| SourceWord {
+                        text: w.text,
+                        start: w.start,
+                        end: w.end,
+                        item: w.item,
+                        index: w.index,
+                        speaker: w.speaker,
+                        confidence: w.confidence,
+                    })
+                    .collect(),
+                Some(_) => Vec::new(),
+                None => {
+                    let Some(tr) = transcripts.get(&it.item) else { continue };
+                    tr.words_in(in_clip)
+                        .into_iter()
+                        .map(|wi| {
+                            let w = &tr.words[wi];
+                            SourceWord {
+                                text: w.text.clone(),
+                                start: w.start,
+                                end: w.end,
+                                item: it.item,
+                                index: wi,
+                                speaker: tr.speaker_name(w),
+                                confidence: w.confidence,
+                            }
+                        })
+                        .collect()
+                }
+            };
+            if source.is_empty() && nests(it.item).is_some() {
+                continue;
+            }
+            mine.push(it.range());
             let to_tl = |m: Tick| it.start + ticks((m - it.source_in).0 as f64 / speed);
-            for wi in tr.words_in(TimeRange::from_bounds(it.source_in, media_end.max(it.source_in))) {
-                let w = &tr.words[wi];
+            for w in source {
                 let (a, b) = (to_tl(w.start), to_tl(w.end.max(w.start)));
                 let mid = Tick(a.0 + (b.0 - a.0) / 2);
                 if mid < it.start || mid >= it.end() || claimed.iter().any(|r| r.contains(mid)) {
                     continue;
                 }
                 out.push(SeqWord {
-                    text: w.text.clone(),
+                    text: w.text,
                     start: a.max(it.start),
                     end: b.min(it.end()).max(a.max(it.start)),
                     clip: it.id,
-                    item: it.item,
-                    index: wi,
+                    item: w.item,
+                    index: w.index,
                     track: ti,
-                    speaker: tr.speaker_name(w),
+                    speaker: w.speaker,
                     confidence: w.confidence,
                 });
             }

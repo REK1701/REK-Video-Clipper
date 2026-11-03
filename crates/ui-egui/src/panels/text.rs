@@ -116,6 +116,11 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 actions.push((cmd.into(), json!({})));
             }
         }
+        let (label, enabled, cmd, params) = captions_button(app);
+        let r = Rect::from_center_size(c + vec2(0.0, 26.0 + 2.0 * 34.0), vec2(240.0, 26.0));
+        if super::rek_transcript::pill(ui, app, r, "text.captions.generate", label, false, enabled) {
+            actions.push((cmd.into(), params));
+        }
         run(app, ui, actions);
         return;
     }
@@ -304,12 +309,20 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if shown == 0 {
             ui.label(
                 egui::RichText::new(if q.is_empty() {
-                    tl!("No captions on this track. Press + to add one at the playhead.")
+                    tl!("No captions on this track. Press + to add one at the playhead, or make them from the transcript.")
                 } else {
                     tl!("No matching captions.")
                 })
                 .color(t.text_faint),
             );
+            if q.is_empty() && track.captions.is_empty() {
+                let (label, enabled, cmd, params) = captions_button(app);
+                let r = Rect::from_min_size(ui.cursor().min + vec2(0.0, 8.0), vec2(230.0, 24.0));
+                ui.allocate_rect(r, Sense::hover());
+                if super::rek_transcript::pill(ui, app, r, "text.captions.generate", label, true, enabled) {
+                    actions.push((cmd.into(), params));
+                }
+            }
         }
     });
     run(app, ui, actions);
@@ -583,6 +596,31 @@ fn reading_order(ui: &mut egui::Ui, text: &str, id: egui::Id) -> egui::Response 
     resp.on_hover_cursor(egui::CursorIcon::Text)
 }
 
+/// What a "Generate captions from the transcript" button does: make the captions when the sequence has a transcript (the
+/// dialog asks how), else transcribe it first and make them when the words are in. The label says which; `false`: cannot be done.
+fn captions_button(app: &mut FilmcraftApp) -> (&'static str, bool, &'static str, Value) {
+    let words = !app.transcript_cache.content(&app.session).words.is_empty();
+    if words {
+        (tl!("Generate captions from transcript"), true, "transcript.createCaptions", json!({}))
+    } else {
+        let speech = app.session.transcriber.is_some() || filmcraft_speech_available(app);
+        // (the dialog's starting values: 42 characters, 3 seconds at least, 2 frames apart, one line)
+        let then = json!({"maxChars": 42, "minSeconds": 3.0, "gapFrames": 2, "lines": 1});
+        (tl!("Transcribe, then make captions"), speech, "transcript.generate", json!({"scope": "sequence", "thenCaptions": then}))
+    }
+}
+
+/// The caption track the captions of a transcript go to: the first one there is that has none yet (named as the Timeline names it),
+/// else a new one.
+fn captions_destination(app: &FilmcraftApp) -> String {
+    let q = app.session.active_sequence();
+    let empty = q.and_then(|q| q.caption_tracks.iter().enumerate().find(|(_, t)| t.captions.is_empty() && !t.is_scene_labels()));
+    match empty {
+        Some((i, t)) => format!("{} C{} · {}", tl!("to"), i + 1, t.name),
+        None => tl!("to a new track").to_string(),
+    }
+}
+
 /// The sequence's transcript (the Transcript tab with the sequence as its target).
 pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
@@ -619,11 +657,10 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
     let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
     let mut x = bar.min.x + sw + 10.0;
     let range = sel.map(|(a, b)| json!({"from": a.min(b), "to": a.max(b)}));
-    let tools: [(Icon, &str, &str, bool, &str, Value); 4] = [
+    let tools: [(Icon, &str, &str, bool, &str, Value); 3] = [
         (Icon::Razor, "text.transcript.extract", tl!("Extract selected text"), sel.is_some(), "transcript.extract", range.clone().unwrap_or_default()),
         (Icon::Trash, "text.transcript.lift", tl!("Lift selected text"), sel.is_some(), "transcript.lift", range.unwrap_or_default()),
         (Icon::Link, "text.transcript.removeFillers", tl!("Remove filler words"), true, "transcript.removeFillers", json!({})),
-        (Icon::Captions, "text.transcript.createCaptions", tl!("Create captions"), true, "transcript.createCaptions", json!({})),
     ];
     for (icon, id, label, enabled, cmd, params) in tools {
         let r = Rect::from_min_size(pos2(x, bar.min.y), vec2(24.0, 24.0));
@@ -639,8 +676,17 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
         x += 28.0;
     }
 
+    // ---- the captions of the transcript, in words (it was an icon among icons, and nobody found it)
+    let cap_row = Rect::from_min_size(pos2(bar.min.x, bar.max.y + 4.0), vec2(bar.width(), 24.0));
+    let dest = captions_destination(app);
+    let btn = Rect::from_min_size(cap_row.min, vec2(190.0f32.min(cap_row.width()), 24.0));
+    if super::rek_transcript::pill(ui, app, btn, "text.transcript.createCaptions", tl!("Create captions…"), false, true) {
+        actions.push(("transcript.createCaptions".into(), json!({})));
+    }
+    ui.painter().text(pos2(btn.max.x + 8.0, cap_row.center().y), Align2::LEFT_CENTER, dest, Tokens::ui(12.0), t.text_dim);
+
     // ---- paragraphs of words
-    let list = Rect::from_min_max(pos2(rect.min.x + 6.0, bar.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
+    let list = Rect::from_min_max(pos2(rect.min.x + 6.0, cap_row.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
     ui.painter().rect_filled(list, 3.0, t.app_bg);
     let ph = app.session.playhead();
     let current = filmcraft_edit::transcript::word_at(words, ph);

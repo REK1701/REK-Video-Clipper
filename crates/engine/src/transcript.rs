@@ -58,7 +58,7 @@ pub fn speech_available() -> bool {
 /// The words of the active sequence's transcript.
 pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
     match s.active_sequence() {
-        Some(q) => tx::sequence_words(q, &s.project.transcripts),
+        Some(q) => tx::sequence_words_in(q, &s.project.transcripts, &|i| s.project.sequence(i)),
         None => Vec::new(),
     }
 }
@@ -291,6 +291,11 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
     };
+    // `thenCaptions` (an object of `transcript.createCaptions` parameters, or true): make the captions of the sequence once the words are in
+    let then = p
+        .get("thenCaptions")
+        .filter(|v| !v.is_null() && **v != json!(false))
+        .map(|v| (s.state.active_sequence, if v.is_object() { v.clone() } else { json!({}) }));
     let mut work: Vec<(ItemId, String, AudioSource)> = Vec::new();
     let mut skipped = Vec::new();
     for item in items {
@@ -307,7 +312,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     // The app asks for a background job (`background`), so the window stays alive and shows progress; scripts and
     // agents get the result in the reply.
     if bool_p(p, "background").unwrap_or(false) && !cfg!(target_arch = "wasm32") {
-        return start_job(s, t, opts, work, skipped);
+        return start_job(s, t, opts, work, skipped, then);
     }
     let mut done: Vec<(ItemId, Transcript)> = Vec::new();
     for (item, name, audio) in work {
@@ -326,7 +331,11 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"items": report, "skipped": skipped}))
+    let captions = match then {
+        Some((_, cp)) => Some(create_captions(s, &cp)?),
+        None => None,
+    };
+    Ok(json!({"items": report, "skipped": skipped, "captions": captions}))
 }
 
 /// Progress units of one clip in a transcription job.
@@ -337,12 +346,21 @@ const READ_SHARE: f32 = 0.1;
 /// Transcripts a background job is making; [`poll`] puts them into the project once the job is done.
 pub struct PendingTranscripts {
     pub job: u64,
+    /// Captions to make from the sequence that was open (and its `transcript.createCaptions` parameters) when the words are in.
+    then: Option<(Option<ItemId>, Value)>,
     results: Arc<Mutex<Option<Vec<(ItemId, Transcript)>>>>,
 }
 
 /// Transcribe `work` (item, name, audio) in a background job that `jobs.list` and the status bar show, and that
 /// the cancel button stops. The transcripts go into the project, as one undo step, when it is done.
-fn start_job(s: &mut Session, t: Arc<dyn Transcriber>, opts: Options, work: Vec<(ItemId, String, AudioSource)>, skipped: Vec<u64>) -> Result<Value> {
+fn start_job(
+    s: &mut Session,
+    t: Arc<dyn Transcriber>,
+    opts: Options,
+    work: Vec<(ItemId, String, AudioSource)>,
+    skipped: Vec<u64>,
+    then: Option<(Option<ItemId>, Value)>,
+) -> Result<Value> {
     use std::sync::atomic::Ordering;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let n = work.len();
@@ -413,7 +431,7 @@ fn start_job(s: &mut Session, t: Arc<dyn Transcriber>, opts: Options, work: Vec<
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.transcript_jobs.push(PendingTranscripts { job: id, results });
+    s.transcript_jobs.push(PendingTranscripts { job: id, then, results });
     std::thread::Builder::new().name("filmcraft-transcribe".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     Ok(json!({"job": id, "items": items, "skipped": skipped, "background": true}))
 }
@@ -445,7 +463,18 @@ pub fn poll(s: &mut Session) {
         });
         match r {
             Ok(()) => s.toast(format!("Transcribed {words} words")),
-            Err(e) => s.error_toast("transcript.generate", format!("Transcribe: {e}")),
+            Err(e) => {
+                s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+                continue;
+            }
+        }
+        // the captions asked for with it, if the sequence is still the one that was open
+        if let Some((seq, cp)) = pj.then.filter(|(seq, _)| *seq == s.state.active_sequence) {
+            let _ = seq;
+            match create_captions(s, &cp) {
+                Ok(r) => s.toast(format!("Created {} captions", r["captions"])),
+                Err(e) => s.error_toast("transcript.createCaptions", format!("Create captions: {e}")),
+            }
         }
     }
 }
@@ -652,15 +681,35 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
     let format = str_p(p, "format").and_then(CaptionFormat::from_name).unwrap_or_default();
     let name = str_p(p, "name").unwrap_or("Transcript").to_string();
     let n = blocks.len();
-    let tid = s.edit_sequence("Create Captions", |q, ctx, st| {
+    // The captions go on the track asked for (`track`), else the one a caption is selected on, else the first caption track
+    // there is that has no captions yet (the one just added to be filled); a track that already has captions is never added to
+    // or replaced: those, and no track at all, get a new track.
+    let asked = u64_p(p, "track").map(TrackId);
+    let target = s.active_sequence().and_then(|q| {
+        let empty = |t: &&CaptionTrack| t.captions.is_empty() && !t.is_scene_labels();
+        let chosen = asked
+            .and_then(|id| q.caption_tracks.iter().find(|t| t.id == id))
+            .or_else(|| s.state.caption_selection.first().and_then(|c| q.caption_tracks.iter().find(|t| t.caption(*c).is_some())));
+        match chosen {
+            Some(t) => Some(t).filter(empty),
+            None => q.caption_tracks.iter().find(empty),
+        }
+        .map(|t| t.id)
+    });
+    let (tid, created) = s.edit_sequence("Create Captions", |q, ctx, st| {
+        let captions = tx::blocks_to_captions(&blocks, ctx);
+        st.caption_selection.clear();
+        if let Some(t) = target.and_then(|id| q.caption_tracks.iter_mut().find(|t| t.id == id)) {
+            t.captions = captions;
+            return Ok((t.id, false));
+        }
         let tid = TrackId(ctx.alloc());
         let mut t = CaptionTrack::new(tid, name, format);
-        t.captions = tx::blocks_to_captions(&blocks, ctx);
+        t.captions = captions;
         q.caption_tracks.insert(0, t);
-        st.caption_selection.clear();
-        Ok(tid)
+        Ok((tid, true))
     })?;
-    Ok(json!({"track": tid.0, "captions": n}))
+    Ok(json!({"track": tid.0, "captions": n, "created": created}))
 }
 
 fn models(_: &mut Session, _: &Value) -> Result<Value> {
@@ -703,7 +752,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"scope":"sequence"?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"scope":"sequence"?,"thenCaptions":true|{track:n?,..}?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
             can_transcribe,
             generate,
             true,
@@ -748,7 +797,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.createCaptions",
             "Create Captions from Transcript…",
             &["Sequence", "Transcript"],
-            r#"{"maxChars":n?,"lines":1|2?,"minSeconds":f?,"maxSeconds":f?,"gapFrames":n?,"format":str?,"name":str?}"#,
+            r#"{"track":n?,"maxChars":n?,"lines":1|2?,"minSeconds":f?,"maxSeconds":f?,"gapFrames":n?,"format":str?,"name":str?}"#,
             has_transcript,
             create_captions,
             true,

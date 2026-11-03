@@ -382,3 +382,67 @@ fn a_long_recording_is_read_in_pieces_end_to_end_and_the_read_can_be_stopped() {
     });
     assert_eq!(stopped.unwrap_err(), "stopped");
 }
+
+/// The captions made from a transcript go on the caption track that was added to be filled, not on a track of their own; a track
+/// that already has captions is left as it is and the next ones get a new track.
+#[test]
+fn captions_from_the_transcript_land_on_the_empty_caption_track() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let mine = s.execute("captions.newTrack", json!({"name": "Subtitle"})).unwrap()["track"].as_u64().unwrap();
+    let tracks = |s: &Session| s.active_sequence().unwrap().caption_tracks.len();
+    let before = tracks(&s);
+    let r = s.execute("transcript.createCaptions", json!({})).unwrap();
+    assert_eq!((r["track"].as_u64(), r["created"].clone()), (Some(mine), json!(false)), "{r}");
+    assert_eq!(tracks(&s), before, "no track was added");
+    let q = s.active_sequence().unwrap();
+    let t = q.caption_tracks.iter().find(|t| t.id.0 == mine).unwrap();
+    assert!(!t.captions.is_empty() && t.name == "Subtitle");
+    let n = t.captions.len();
+    // it has captions now: the next go on a new track and these stay
+    let r = s.execute("transcript.createCaptions", json!({"track": mine})).unwrap();
+    assert_eq!(r["created"], true, "{r}");
+    assert_eq!(tracks(&s), before + 1);
+    assert_eq!(s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == mine).unwrap().captions.len(), n);
+}
+
+/// Transcribe and make the captions in one go, for a sequence nobody has transcribed yet: in the job, and straight.
+#[test]
+fn transcribing_can_make_the_captions_once_the_words_are_in() {
+    let (mut s, item, _) = session();
+    let mine = s.execute("captions.newTrack", json!({})).unwrap()["track"].as_u64().unwrap();
+    let r = s.execute("transcript.generate", json!({"scope": "sequence", "background": true, "thenCaptions": {"maxChars": 42}})).unwrap();
+    assert_eq!(r["background"], true, "{r}");
+    assert!(s.active_sequence().unwrap().caption_tracks.iter().all(|t| t.captions.is_empty()), "not before the words are in");
+    apply_jobs(&mut s);
+    assert!(s.project.transcripts.contains_key(&item));
+    let t = s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == mine).unwrap();
+    assert!(!t.captions.is_empty(), "the captions are on the track");
+    // straight
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let r = s.execute("transcript.generate", json!({"scope": "sequence", "thenCaptions": true})).unwrap();
+    assert!(r["captions"]["captions"].as_u64().unwrap() > 0, "{r}");
+}
+
+/// A sequence made of nests has the words of the media inside them: it reads, and makes captions, as the nest does.
+#[test]
+fn a_sequence_of_nests_has_the_transcript_of_the_media_in_them() {
+    use filmcraft_project::TrackKind;
+    let (mut s, item, _) = session();
+    let v1: Vec<u64> = s.active_sequence().unwrap().tracks(TrackKind::Video)[0].items.iter().take(3).map(|c| c.id.0).collect();
+    s.execute("timeline.select", json!({"clips": v1})).unwrap();
+    let nest = ItemId(s.execute("sequence.makeSubsequence", json!({"name": "Nest"})).unwrap()["sequence"].as_u64().unwrap());
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("sequence.open", json!({"item": nest.0})).unwrap();
+    let inner = words(&mut s);
+    assert!(!inner.is_empty(), "the nest itself has words");
+    let outer = ItemId(s.execute("file.newSequence", json!({"name": "Outer"})).unwrap()["sequence"].as_u64().unwrap());
+    s.execute("sequence.open", json!({"item": outer.0})).unwrap();
+    s.execute("timeline.place", json!({"item": nest.0, "seconds": 0.0})).unwrap();
+    assert!(s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).any(|i| i.item == nest), "placed as a nest");
+    assert_eq!(words(&mut s), inner, "the same words, heard through the nest");
+    s.execute("captions.newTrack", json!({})).unwrap();
+    let r = s.execute("transcript.createCaptions", json!({})).unwrap();
+    assert!(r["captions"].as_u64().unwrap() > 0 && r["created"] == false, "{r}");
+}
