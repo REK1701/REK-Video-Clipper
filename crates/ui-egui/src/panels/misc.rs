@@ -129,6 +129,41 @@ pub const MARKER_FILTER: [filmcraft_project::Label; 7] = {
 
 /// A marker's Label menu. An explicit program target keeps panel focus and clip/project
 /// selections from routing colour changes to another item (#1143).
+/// The menu of a range's ruler (the Source and Program monitors' scrub bars, the Timeline's time ruler): Go to In / Out and Clear In /
+/// Out / In and Out, as in Premiere. `target` is `"program"` or `"source"`; `prefix` names the buttons for automation. A clear that has
+/// nothing to clear is greyed.
+pub(crate) fn in_out_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &str, prefix: &str) {
+    let (has_in, has_out) = if target == "source" {
+        let v = app.session.state.source_item.and_then(|i| filmcraft_engine::clip_ops::source_view(&app.session, i));
+        v.map_or((false, false), |v| (v.mark_in.is_some(), v.mark_out.is_some()))
+    } else {
+        app.session.active_sequence().map_or((false, false), |q| (q.mark_in.is_some(), q.mark_out.is_some()))
+    };
+    let ctx = ui.ctx().clone();
+    for (label, cmd, enabled) in [
+        ("Go to In", "markers.goToIn", has_in),
+        ("Go to Out", "markers.goToOut", has_out),
+        ("", "", true),
+        ("Clear In", "markers.clearIn", has_in),
+        ("Clear Out", "markers.clearOut", has_out),
+        ("Clear In and Out", "markers.clearInOut", has_in || has_out),
+    ] {
+        if cmd.is_empty() {
+            ui.separator();
+            continue;
+        }
+        let label = crate::i18n::t(label);
+        let r = ui.add_enabled(enabled, egui::Button::new(label));
+        app.auto.add(&format!("{prefix}.{cmd}"), r.rect, label);
+        if r.clicked() {
+            if let Err(e) = crate::menus::invoke(app, &ctx, cmd, serde_json::json!({"target": target})) {
+                app.ui.status = e;
+            }
+            ui.close();
+        }
+    }
+}
+
 pub(crate) fn marker_label_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, marker: &filmcraft_project::Marker, prefix: &str) {
     let label = crate::i18n::t("Label");
     let menu = ui.menu_button(label, |ui| {

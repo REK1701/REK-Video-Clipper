@@ -873,6 +873,13 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             ctx.data_mut(|d| d.insert_temp::<Option<EditPointTarget>>(edit_point_menu_id, None));
         }
     }
+    // on the ruler (the time and meters section above the tracks), the range menu: Clear In / Out / In and Out; a marker on it keeps its own
+    let ruler_menu_id = egui::Id::unique("timeline.rulerMenu.open");
+    if resp.secondary_clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        ctx.data_mut(|d| d.insert_temp(ruler_menu_id, layout.ruler.contains(p)));
+    }
     // on a marker of the ruler, the marker menu instead (right-clicking a marker selects it first)
     let marker_menu_id = egui::Id::unique("timeline.markerMenu.target");
     if resp.secondary_clicked()
@@ -916,6 +923,10 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             ui.set_min_width(220.0);
             if let Some(marker) = ctx.data(|d| d.get_temp::<Option<MarkerId>>(marker_menu_id)).flatten() {
                 marker_menu(app, &ctx, ui, marker);
+                return;
+            }
+            if ctx.data(|d| d.get_temp::<bool>(ruler_menu_id)).unwrap_or(false) {
+                crate::panels::misc::in_out_menu(app, ui, "program", "timeline.rulerMenu");
                 return;
             }
             if let Some(target) = ctx.data(|d| d.get_temp::<Option<EditPointTarget>>(edit_point_menu_id)).flatten() {

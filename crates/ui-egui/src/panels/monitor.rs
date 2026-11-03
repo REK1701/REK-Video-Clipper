@@ -857,6 +857,12 @@ fn mini_timeline(
     let resp = ui.interact(bar, egui::Id::unique((which as u8, "scrub")), Sense::click_and_drag());
     app.auto.add(if which == Which::Program { "program.scrubBar" } else { "source.scrubBar" }, bar, "scrub bar");
     let interaction = crate::panels::source_range::interact(app, ui, bar, which, shown);
+    // right-click: Go to In / Out, Clear In / Out / In and Out (the menu is the same wherever the pointer is on the bar)
+    // (a zone over the whole bar: the marked range's handles sit on the bar and would take a right-click of their own)
+    ui.interact(bar, egui::Id::unique((which as u8, "scrub-menu")), Sense::hover()).container_context_menu(|ui| {
+        let (target, prefix) = if which == Which::Program { ("program", "program.scrubMenu") } else { ("source", "source.scrubMenu") };
+        crate::panels::misc::in_out_menu(app, ui, target, prefix);
+    });
     let p = ui.painter();
     // ticks: minor 3.5 pt high, major 8 pt, on whole frames chosen as on the Timeline's ruler (minor
     // at least 12 pt apart, major at least 110 pt), so they spread out and fill in as the ruler zooms

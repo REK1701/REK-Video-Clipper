@@ -849,8 +849,11 @@ fn markers_panel_label_refreshes_the_colour_filter_in_both_themes() {
 fn timeline_clip_label_is_disabled_without_a_selected_clip() {
     let mut d = Driver::demo();
     d.exec("markers.clearAll", json!({}));
+    let first = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    // (the ruler has its own menu now: open the clip menu on a clip, then let go of the selection under it)
+    d.ok("ui.click", json!({"id":format!("timeline.clip.{}",first.0),"fx":0.5,"button":"right"}));
+    d.frames(3);
     d.exec("timeline.select", json!({"clips":[]}));
-    d.ok("ui.click", json!({"id":"timeline.ruler","fx":0.8,"fy":0.5,"button":"right"}));
     d.frames(3);
     let enabled = |d: &mut Driver| {
         let elements = d.ok("ui.elements", json!({"prefix":"timeline.clipMenu.edit.label"}));

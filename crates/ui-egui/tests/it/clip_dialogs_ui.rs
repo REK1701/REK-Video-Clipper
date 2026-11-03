@@ -565,3 +565,67 @@ fn create_captions_dialog_starts_at_premieres_values_and_makes_the_track() {
     let n = q.caption_tracks.first().map_or(0, |t| t.captions.len());
     assert!(n > 1, "12 characters a line splits eight words into several captions: {n}");
 }
+
+/// Right-clicking the range's ruler (the Program monitor's scrub bar, the Timeline's time ruler) offers Clear In / Out / In and Out, as in
+/// Premiere; each takes the marks off with one undo step.
+#[test]
+fn right_clicking_a_ruler_clears_the_in_and_out_marks() {
+    // (the Program bar is right-clicked inside the marked range, where the range's own handles sit)
+    for (bar, prefix, fx) in [("program.scrubBar", "program.scrubMenu", 0.03), ("timeline.ruler", "timeline.rulerMenu", 0.6)] {
+        let mut d = Driver::new();
+        let marks = |d: &mut Driver| {
+            let q = d.app().session.active_sequence().unwrap();
+            (q.mark_in.is_some(), q.mark_out.is_some())
+        };
+        d.exec("markers.clearInOut", json!({"target": "program"}));
+        d.exec("markers.markIn", json!({"target": "program", "time": 0}));
+        d.exec("markers.markOut", json!({"target": "program", "time": filmcraft_time::Tick::from_seconds_f64(3.0).0}));
+        assert_eq!(marks(&mut d), (true, true));
+        let history = d.app().session.history.undo.len();
+        // clear just the In
+        d.ok("ui.click", json!({"id": bar, "button": "right", "fx": fx}));
+        d.frames(3);
+        assert!(d.has(&format!("{prefix}.markers.clearIn")), "{bar}: the menu is there");
+        d.click(&format!("{prefix}.markers.clearIn"));
+        assert_eq!(marks(&mut d), (false, true), "{bar}");
+        // both
+        d.ok("ui.click", json!({"id": bar, "button": "right", "fx": fx}));
+        d.frames(3);
+        d.click(&format!("{prefix}.markers.clearInOut"));
+        assert_eq!(marks(&mut d), (false, false), "{bar}");
+        assert_eq!(d.app().session.history.undo.len(), history + 2, "one undo step each");
+        d.exec("edit.undo", json!({}));
+        assert_eq!(marks(&mut d), (false, true), "{bar}: undo brings the Out back");
+    }
+}
+
+/// The same menu on the Source monitor's scrub bar clears the clip's In and Out.
+#[test]
+fn right_clicking_the_source_ruler_clears_the_clips_in_and_out() {
+    let mut d = Driver::new();
+    let item = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].item;
+    d.exec("source.open", json!({"item": item.0}));
+    d.frames(3);
+    let marks = |d: &mut Driver| {
+        let v = filmcraft_engine::clip_ops::source_view(&d.app().session, item).unwrap();
+        (v.mark_in.is_some(), v.mark_out.is_some())
+    };
+    d.exec("markers.clearInOut", json!({"target": "source"}));
+    assert_eq!(marks(&mut d), (false, false));
+    d.exec(
+        "project.setMarks",
+        json!({"item": item.0, "in": filmcraft_time::Tick::from_seconds_f64(0.5).0, "out": filmcraft_time::Tick::from_seconds_f64(1.5).0}),
+    );
+    d.frames(3);
+    assert_eq!(marks(&mut d), (true, true));
+    d.ok("ui.click", json!({"id": "source.scrubBar", "button": "right", "fx": 0.85}));
+    d.frames(3);
+    assert!(d.has("source.scrubMenu.markers.clearOut"));
+    d.click("source.scrubMenu.markers.clearOut");
+    assert_eq!(marks(&mut d), (true, false));
+    d.frames(10);
+    d.ok("ui.click", json!({"id": "source.scrubBar", "button": "right", "fx": 0.7}));
+    d.frames(3);
+    d.click("source.scrubMenu.markers.clearInOut");
+    assert_eq!(marks(&mut d), (false, false));
+}
