@@ -364,6 +364,10 @@ pub struct EditorState {
     /// Selected captions (caption tracks / Captions panel).
     #[serde(default)]
     pub caption_selection: Vec<ClipId>,
+    /// The audio track the transcript is of (what Transcribe transcribes, what the Transcript tab reads, what captions are made
+    /// from); none: every audio track. Ignored when the active sequence has no such track.
+    #[serde(default)]
+    pub transcript_track: Option<TrackId>,
     /// Selected transitions (clicked in the Timeline): Effect Controls shows one, Delete removes
     /// them. Selecting clips clears it and selecting transitions clears the clip selection.
     #[serde(default)]

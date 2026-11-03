@@ -190,3 +190,28 @@ fn captions_can_be_made_from_the_transcript_where_the_transcript_and_the_caption
     let t = q.caption_tracks.iter().find(|t| t.name == "Subtitle").unwrap();
     assert!(!t.captions.is_empty(), "they landed on the track that was added");
 }
+
+/// "Transcribe from track": the picker is in the Captions tab and the Transcript tab, and the choice is the same in both.
+#[test]
+fn the_track_to_transcribe_is_chosen_from_a_dropdown_in_both_tabs() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    assert_eq!(d.ids("text.captions.transcribeTrack").len(), 1, "with no caption track");
+    d.ok("engine.execute", json!({"command": "captions.newTrack", "params": {}}));
+    d.frames(3);
+    assert_eq!(d.ids("text.captions.transcribeTrack").len(), 1, "on the empty track");
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    assert_eq!(d.ids("text.transcript.track").len(), 1, "in the Transcript tab");
+    let a2 = d.harness.state().session.active_sequence().unwrap().audio_tracks[1].id;
+    d.ok("engine.execute", json!({"command": "transcript.setTrack", "params": {"track": a2.0}}));
+    d.frames(3);
+    let r = d.ok("engine.execute", json!({"command": "transcript.targets", "params": {"scope": "sequence"}}));
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "{r}");
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    assert_eq!(d.ids("text.captions.transcribeTrack").len(), 1);
+}

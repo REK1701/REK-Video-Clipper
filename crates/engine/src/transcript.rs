@@ -58,7 +58,7 @@ pub fn speech_available() -> bool {
 /// The words of the active sequence's transcript.
 pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
     match s.active_sequence() {
-        Some(q) => tx::sequence_words_in(q, &s.project.transcripts, &|i| s.project.sequence(i)),
+        Some(q) => tx::track_words_in(q, &s.project.transcripts, &|i| s.project.sequence(i), chosen_track(s, &Value::Null)),
         None => Vec::new(),
     }
 }
@@ -89,6 +89,18 @@ fn can_download(_: &Session) -> std::result::Result<(), String> {
     } else {
         Err("model downloads are not available in this build (built without the `speech-download` feature)".into())
     }
+}
+
+/// The audio track (its index in the active sequence) the transcript is of: `track` in `p` (an id; null: all), else the one chosen
+/// with `transcript.setTrack`. None: every audio track.
+pub fn chosen_track(s: &Session, p: &Value) -> Option<usize> {
+    let q = s.active_sequence()?;
+    let id = match p.get("track") {
+        Some(Value::Null) => return None,
+        Some(v) => TrackId(v.as_u64()?),
+        None => s.state.transcript_track?,
+    };
+    q.audio_tracks.iter().position(|t| t.id == id)
 }
 
 /// The media item behind a project item (subclips resolve to their parent).
@@ -127,7 +139,19 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
 /// removed.
 fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let sequence_audio = |s: &Session| -> Vec<ItemId> {
-        s.active_sequence().map(|q| q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect()).unwrap_or_default()
+        let only = chosen_track(s, p);
+        s.active_sequence()
+            .map(|q| {
+                q.audio_tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| only.is_none_or(|o| o == *i))
+                    .flat_map(|(_, t)| t.items.iter())
+                    .filter(|it| it.enabled)
+                    .map(|it| it.item)
+                    .collect()
+            })
+            .unwrap_or_default()
     };
     let mut raw = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).unwrap_or_default();
     if raw.is_empty() && str_p(p, "scope") == Some("sequence") {
@@ -191,6 +215,7 @@ fn targets_json(s: &mut Session, p: &Value) -> Result<Value> {
     };
     Ok(json!({
         "scope": scope,
+        "track": chosen_track(s, p).and_then(|i| s.active_sequence().map(|q| q.audio_tracks[i].id.0)),
         "items": list.iter().map(|t| json!({"item": t.item.0, "name": t.name, "audio": t.audio, "words": t.words})).collect::<Vec<_>>(),
     }))
 }
@@ -269,6 +294,23 @@ pub(crate) fn pick_model(asked: Option<&str>, setting: &str, installed: impl Fn(
         .find(|m| installed(m))
         .unwrap_or(setting)
         .to_string()
+}
+
+/// Choose the audio track the transcript is of (`track`: its id; null or none: every audio track).
+fn set_track(s: &mut Session, p: &Value) -> Result<Value> {
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let track = match p.get("track").filter(|v| !v.is_null()) {
+        Some(v) => {
+            let id = TrackId(v.as_u64().ok_or_else(|| bad("transcript.setTrack", "`track` is a track id"))?);
+            if !q.audio_tracks.iter().any(|t| t.id == id) {
+                return Err(bad("transcript.setTrack", "the sequence has no audio track with that id"));
+            }
+            Some(id)
+        }
+        None => None,
+    };
+    s.state.transcript_track = track;
+    Ok(json!({"track": track.map(|t| t.0)}))
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -748,11 +790,12 @@ fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         spec("transcript.targets", "Inspect Transcription Targets", &[], r#"{"items":[id]?,"scope":"sequence"?}"#, always, targets_json, false),
+        spec("transcript.setTrack", "Choose the Track to Transcribe", &["Sequence", "Transcript"], r#"{"track":id|null}"#, has_seq, set_track, false),
         spec(
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"scope":"sequence"?,"thenCaptions":true|{track:n?,..}?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"scope":"sequence"?,"track":id|null?,"thenCaptions":true|{track:n?,..}?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
             can_transcribe,
             generate,
             true,

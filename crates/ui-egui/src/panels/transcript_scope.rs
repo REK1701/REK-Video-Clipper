@@ -240,7 +240,13 @@ fn target_line(app: &FilmcraftApp, tgt: &Target, infos: &[filmcraft_engine::tran
             if app.session.active_sequence().is_none() {
                 return (tl!("Open a sequence to see its transcript").to_string(), true);
             }
-            let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map_or("", |i| i.name.as_str());
+            let mut name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map_or(String::new(), |i| i.name.clone());
+            // (when the transcript is of one audio track, which)
+            if let Some(i) = filmcraft_engine::transcript::chosen_track(&app.session, &serde_json::Value::Null)
+                && let Some(t) = app.session.active_sequence().and_then(|q| q.audio_tracks.get(i))
+            {
+                name = format!("{name} ({} A{} · {})", tl!("track"), i + 1, t.name);
+            }
             let done = infos.iter().filter(|i| i.words.is_some()).count();
             let n = infos.len();
             if n == 0 {

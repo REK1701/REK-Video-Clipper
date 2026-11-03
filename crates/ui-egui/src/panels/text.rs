@@ -117,7 +117,8 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
         let (label, enabled, cmd, params) = captions_button(app);
-        let r = Rect::from_center_size(c + vec2(0.0, 26.0 + 2.0 * 34.0), vec2(240.0, 26.0));
+        track_picker(app, ui, Rect::from_center_size(c + vec2(0.0, 26.0 + 2.0 * 34.0 + 6.0), vec2(308.0, 24.0)), "text.captions.transcribeTrack", &mut actions);
+        let r = Rect::from_center_size(c + vec2(0.0, 26.0 + 3.0 * 34.0 + 6.0), vec2(240.0, 26.0));
         if super::rek_transcript::pill(ui, app, r, "text.captions.generate", label, false, enabled) {
             actions.push((cmd.into(), params));
         }
@@ -317,8 +318,10 @@ fn captions(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             );
             if q.is_empty() && track.captions.is_empty() {
                 let (label, enabled, cmd, params) = captions_button(app);
-                let r = Rect::from_min_size(ui.cursor().min + vec2(0.0, 8.0), vec2(230.0, 24.0));
-                ui.allocate_rect(r, Sense::hover());
+                let row = Rect::from_min_size(ui.cursor().min + vec2(0.0, 8.0), vec2(list.width() - 20.0, 24.0));
+                track_picker(app, ui, row, "text.captions.transcribeTrack", &mut actions);
+                let r = Rect::from_min_size(row.min + vec2(0.0, 32.0), vec2(230.0, 24.0));
+                ui.allocate_rect(row.union(r), Sense::hover());
                 if super::rek_transcript::pill(ui, app, r, "text.captions.generate", label, true, enabled) {
                     actions.push((cmd.into(), params));
                 }
@@ -596,6 +599,32 @@ fn reading_order(ui: &mut egui::Ui, text: &str, id: egui::Id) -> egui::Response 
     resp.on_hover_cursor(egui::CursorIcon::Text)
 }
 
+/// "Transcribe from track [ ▾ ]": which audio track of the sequence the transcript is of (what Transcribe transcribes, what the
+/// Transcript tab reads, what captions are made from), or all of them. `id` names it for automation; the choice is the session's,
+/// so it is the same wherever it is made.
+fn track_picker(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect, id: &str, actions: &mut Vec<(String, Value)>) {
+    let t = app.tokens;
+    let Some(q) = app.session.active_sequence() else { return };
+    let tracks: Vec<(u64, String)> = q.audio_tracks.iter().enumerate().map(|(i, tr)| (tr.id.0, format!("A{} · {}", i + 1, tr.name))).collect();
+    let chosen = filmcraft_engine::transcript::chosen_track(&app.session, &Value::Null);
+    let label = chosen.and_then(|i| tracks.get(i)).map_or_else(|| tl!("All audio tracks").to_string(), |(_, n)| n.clone());
+    ui.painter().text(pos2(row.min.x, row.center().y), Align2::LEFT_CENTER, tl!("Transcribe from track"), Tokens::ui(12.0), t.text_dim);
+    let lw = 138.0;
+    let picker = Rect::from_min_max(pos2((row.min.x + lw).min(row.max.x - 60.0), row.min.y), pos2(row.max.x.min(row.min.x + lw + 170.0), row.max.y));
+    let resp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::unique(("transcript-track-picker", id)));
+    app.auto.add(id, picker, "Transcribe from track");
+    egui::Popup::menu(&resp).show(|ui| {
+        if ui.selectable_label(chosen.is_none(), tl!("All audio tracks")).clicked() {
+            actions.push(("transcript.setTrack".into(), json!({"track": null})));
+        }
+        for (i, (tid, name)) in tracks.iter().enumerate() {
+            if ui.selectable_label(chosen == Some(i), name).clicked() {
+                actions.push(("transcript.setTrack".into(), json!({"track": tid})));
+            }
+        }
+    });
+}
+
 /// What a "Generate captions from the transcript" button does: make the captions when the sequence has a transcript (the
 /// dialog asks how), else transcribe it first and make them when the words are in. The label says which; `false`: cannot be done.
 fn captions_button(app: &mut FilmcraftApp) -> (&'static str, bool, &'static str, Value) {
@@ -629,6 +658,8 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
         return;
     }
     let mut actions: Vec<(String, Value)> = Vec::new();
+    track_picker(app, ui, Rect::from_min_size(rect.min + vec2(10.0, 2.0), vec2(rect.width() - 20.0, 24.0)), "text.transcript.track", &mut actions);
+    let rect = Rect::from_min_max(rect.min + vec2(0.0, 30.0), rect.max);
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
     if words.is_empty() {

@@ -19,6 +19,8 @@ pub(crate) struct TranscriptCache {
     // A weak key neither retains a closed project nor allows an allocation address to be reused.
     project: Weak<Project>,
     view: Option<ItemId>,
+    /// The audio track it is of (`None`: all).
+    track: Option<usize>,
     content: Arc<Content>,
     query: Option<String>,
     highlights: Arc<Vec<bool>>,
@@ -28,12 +30,14 @@ impl TranscriptCache {
     pub fn content(&mut self, session: &Session) -> Arc<Content> {
         let view = session.state.active_sequence;
         let project = Arc::downgrade(&session.project);
-        if !self.project.ptr_eq(&project) || self.view != view {
+        let track = filmcraft_engine::transcript::chosen_track(session, &serde_json::Value::Null);
+        if !self.project.ptr_eq(&project) || self.view != view || self.track != track {
             let words = filmcraft_engine::transcript::sequence_words(session);
             let paragraphs = paragraphs(&words, Tick::from_seconds_f64(1.5));
             self.content = Arc::new(Content { words, paragraphs });
             self.project = project;
             self.view = view;
+            self.track = track;
             self.query = None;
         }
         self.content.clone()

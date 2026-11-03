@@ -446,3 +446,43 @@ fn a_sequence_of_nests_has_the_transcript_of_the_media_in_them() {
     let r = s.execute("transcript.createCaptions", json!({})).unwrap();
     assert!(r["captions"].as_u64().unwrap() > 0 && r["created"] == false, "{r}");
 }
+
+/// Transcribing, reading and captioning can be limited to one audio track: the other tracks' media is not transcribed, and what plays
+/// over it on a track above does not take its words.
+#[test]
+fn the_transcript_can_be_of_one_audio_track() {
+    let (mut s, item, _) = session();
+    let (a1, a2, other) = {
+        let q = s.active_sequence().unwrap();
+        (q.audio_tracks[0].id, q.audio_tracks[1].id, q.audio_tracks[1].items[0].clone())
+    };
+    assert_ne!(other.item, item, "the second track has other media");
+    let ids = |s: &mut Session, p: serde_json::Value| -> Vec<u64> {
+        s.execute("transcript.targets", p).unwrap()["items"].as_array().unwrap().iter().map(|t| t["item"].as_u64().unwrap()).collect()
+    };
+    let all = ids(&mut s, json!({"scope": "sequence"}));
+    assert!(all.contains(&item.0) && all.contains(&other.item.0));
+    assert!(s.execute("transcript.setTrack", json!({"track": 99_999})).is_err(), "a track of this sequence");
+    s.execute("transcript.setTrack", json!({"track": a2.0})).unwrap();
+    assert_eq!(ids(&mut s, json!({"scope": "sequence"})), [other.item.0], "only the media on that track");
+    assert_eq!(s.execute("transcript.targets", json!({})).unwrap()["track"], a2.0);
+    s.execute("transcript.setTrack", json!({"track": a1.0})).unwrap();
+    assert!(!ids(&mut s, json!({"scope": "sequence"})).contains(&other.item.0));
+    s.execute("transcript.setTrack", json!({"track": null})).unwrap();
+    assert_eq!(ids(&mut s, json!({"scope": "sequence"})), all);
+
+    // words of both tracks at the same time: the one above takes them unless the one below is the track chosen
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let at = |x: f64| (other.source_in + Tick::from_seconds_f64(x)).0;
+    let ws = json!([{"text": "Below", "start": at(0.2), "end": at(0.5), "speaker": 0}, {"text": "voice", "start": at(0.6), "end": at(0.9), "speaker": 0}]);
+    s.execute("transcript.set", json!({"item": other.item.0, "transcript": {"language": "en", "words": ws}})).unwrap();
+    assert!(!words(&mut s).contains(&"Below".to_string()), "heard under the first track's words: {:?}", words(&mut s));
+    s.execute("transcript.setTrack", json!({"track": a2.0})).unwrap();
+    assert_eq!(words(&mut s), ["Below", "voice"]);
+    s.execute("captions.newTrack", json!({})).unwrap();
+    s.execute("transcript.createCaptions", json!({})).unwrap();
+    let text: Vec<String> = s.active_sequence().unwrap().caption_tracks.iter().flat_map(|t| t.captions.iter().map(|c| c.text.clone())).collect();
+    assert_eq!(text.join(" "), "Below voice", "captions from that track alone");
+    s.execute("transcript.setTrack", json!({"track": a1.0})).unwrap();
+    assert!(!words(&mut s).contains(&"Below".to_string()));
+}

@@ -68,7 +68,13 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord>
 /// words of a media clip (so a nest of the transcribed media reads, and is edited, as the media would). `clip` is the clip
 /// that is heard; `item` and `index` are the media and word the text comes from.
 pub fn sequence_words_in<'a>(seq: &Sequence, transcripts: &Transcripts, nests: &dyn Fn(ItemId) -> Option<&'a Sequence>) -> Vec<SeqWord> {
-    words_at_depth(seq, transcripts, nests, 0)
+    words_at_depth(seq, transcripts, nests, None, 0)
+}
+
+/// [`sequence_words_in`] of one audio track (its index; None: all of them): what the other tracks have is left out, and does not
+/// take the words of this one by playing over them.
+pub fn track_words_in<'a>(seq: &Sequence, transcripts: &Transcripts, nests: &dyn Fn(ItemId) -> Option<&'a Sequence>, only: Option<usize>) -> Vec<SeqWord> {
+    words_at_depth(seq, transcripts, nests, only, 0)
 }
 
 /// How deep nests are followed (a nest of a nest of ...; the same limit as the audio mix).
@@ -85,11 +91,20 @@ struct SourceWord {
     confidence: f32,
 }
 
-fn words_at_depth<'a>(seq: &Sequence, transcripts: &Transcripts, nests: &dyn Fn(ItemId) -> Option<&'a Sequence>, depth: usize) -> Vec<SeqWord> {
+fn words_at_depth<'a>(
+    seq: &Sequence,
+    transcripts: &Transcripts,
+    nests: &dyn Fn(ItemId) -> Option<&'a Sequence>,
+    only: Option<usize>,
+    depth: usize,
+) -> Vec<SeqWord> {
     let mut out: Vec<SeqWord> = Vec::new();
     // timeline ranges already served by a higher track's transcribed clips
     let mut claimed: Vec<TimeRange> = Vec::new();
     for (ti, track) in seq.audio_tracks.iter().enumerate() {
+        if only.is_some_and(|o| o != ti) {
+            continue;
+        }
         let mut mine = Vec::new();
         for it in &track.items {
             if !it.enabled || it.reverse || it.frame_hold.is_some() || it.speed <= 0.0 {
@@ -99,7 +114,7 @@ fn words_at_depth<'a>(seq: &Sequence, transcripts: &Transcripts, nests: &dyn Fn(
             let media_end = it.source_in + ticks(it.duration.0 as f64 * speed);
             let in_clip = TimeRange::from_bounds(it.source_in, media_end.max(it.source_in));
             let source: Vec<SourceWord> = match nests(it.item) {
-                Some(inner) if depth < MAX_NEST_DEPTH => words_at_depth(inner, transcripts, nests, depth + 1)
+                Some(inner) if depth < MAX_NEST_DEPTH => words_at_depth(inner, transcripts, nests, None, depth + 1)
                     .into_iter()
                     .filter(|w| in_clip.contains(Tick(w.start.0 + (w.end.0 - w.start.0) / 2)))
                     .map(|w| SourceWord {
