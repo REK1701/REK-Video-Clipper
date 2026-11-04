@@ -930,6 +930,15 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec(
+            "transcript.applyText",
+            "Apply Edited Text",
+            &[],
+            r#"{"text":str (the whole transcript as text; only the words that differ are changed)}"#,
+            has_transcript,
+            crate::transcript_text::apply_text,
+            true,
+        ),
+        spec(
             "transcript.replaceText",
             "Replace Text…",
             &["Sequence", "Transcript"],

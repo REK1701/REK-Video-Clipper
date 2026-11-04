@@ -566,3 +566,52 @@ fn words_are_corrected_one_at_a_time_and_by_find_and_replace() {
     s.execute("transcript.replaceText", json!({"find": "Hello", "replace": "Hi", "captions": false, "matchCase": true})).unwrap();
     assert!(caption_text(&s).contains("Hello") && words(&mut s)[0] == "Hi");
 }
+
+/// Editing the transcript as text: only what differs changes, with the timing of the untouched words kept.
+#[test]
+fn the_transcript_is_edited_as_text() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = s.project.transcripts[&item].clone();
+    let text = |s: &mut Session| words(s).join(" ");
+    assert_eq!(text(&mut s), "Hello um world. Second speaker here.");
+    // no change: nothing is edited, nothing is undoable
+    let depth = s.history.undo.len();
+    let r = s.execute("transcript.applyText", json!({"text": "Hello um world.\n\nSecond  speaker\nhere."})).unwrap();
+    assert_eq!(r["changed"], 0, "white space is not a change: {r}");
+    assert_eq!(s.history.undo.len(), depth);
+    // one word corrected, one removed, one typed in, in one undo step
+    let r = s.execute("transcript.applyText", json!({"text": "Hello world. Second speaker names here."})).unwrap();
+    assert_eq!((r["replaced"].as_u64(), r["removed"].as_u64(), r["added"].as_u64()), (Some(0), Some(1), Some(1)), "{r}");
+    assert_eq!(text(&mut s), "Hello world. Second speaker names here.");
+    assert_eq!(s.history.undo.len(), depth + 1, "one undo step");
+    // the words nobody touched keep their time and speaker
+    let t = &s.project.transcripts[&item];
+    let hello = |t: &filmcraft_project::Transcript, w: &str| t.words.iter().find(|x| x.text == w).cloned().unwrap();
+    assert_eq!((hello(t, "Hello").start, hello(t, "Hello").end), (before.words[0].start, before.words[0].end));
+    assert_eq!(hello(t, "Second").speaker, Some(1));
+    // the word typed in sits between "speaker" and "here.", in time, and has a speaker
+    let (names, a, b) = (hello(t, "names"), hello(t, "speaker"), hello(t, "here."));
+    assert!(a.end <= names.start && names.end <= b.start + Tick(1) && names.start < names.end, "{a:?} {names:?} {b:?}");
+    assert_eq!(names.speaker, Some(1));
+    assert!(t.check().is_ok(), "{:?}", t.check());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.transcripts[&item], before);
+    // a word replaced by two: they share its time; the whole text replaced from the start and the end
+    s.execute("transcript.applyText", json!({"text": "Well hello. Hello um world. Second speaker here, friends and neighbours"})).unwrap();
+    let t = s.project.transcripts[&item].clone();
+    assert_eq!(t.text(), "Well hello. Hello um world. Second speaker here, friends and neighbours");
+    assert!(t.check().is_ok(), "{:?}", t.check());
+    assert!(t.words[0].start < t.words[2].start, "typed in at the start, before the first word");
+    assert_eq!(t.words.last().unwrap().end, before.words.last().unwrap().end, "four words in the time of one: the last ends where it ended");
+    // typed in after the last word: after it, in time
+    s.execute("transcript.applyText", json!({"text": "Well hello. Hello um world. Second speaker here, friends and neighbours amen"})).unwrap();
+    let t = s.project.transcripts[&item].clone();
+    let (prev, last) = (&t.words[t.words.len() - 2], t.words.last().unwrap());
+    assert_eq!(last.text, "amen");
+    assert!(prev.end <= last.start && last.start < last.end && t.check().is_ok(), "{prev:?} {last:?}");
+    // an empty text deletes the words (the transcript stays, with none)
+    let r = s.execute("transcript.applyText", json!({"text": ""})).unwrap();
+    assert_eq!(r["removed"], 12, "{r}");
+    assert!(s.project.transcripts[&item].words.is_empty());
+}

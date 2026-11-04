@@ -676,6 +676,11 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
         run(app, ui, actions);
         return;
     }
+    if app.ui.transcript_edit_text.is_some() {
+        edit_text(app, ui, rect, &mut actions);
+        run(app, ui, actions);
+        return;
+    }
     let sel = app.ui.transcript_sel.filter(|(a, b)| *a < words.len() && *b < words.len());
     let (sa, sb) = sel.map(|(a, b)| (a.min(b), a.max(b))).unzip();
 
@@ -746,13 +751,23 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
     // ---- paragraphs of words
     // ---- delete the transcripts of the media shown (undoable): one file's, or every file of a nest
     let del_row = Rect::from_min_size(pos2(bar.min.x, rep_row.max.y + 4.0), vec2(bar.width(), 24.0));
-    let del = Rect::from_min_size(del_row.min, vec2(160.0f32.min(del_row.width()), 24.0));
+    // Edit text: the transcript as one block of text to type in, like a document (nothing changes until Done)
+    let edit_btn = Rect::from_min_size(del_row.min, vec2(110.0f32.min(del_row.width()), 24.0));
+    if super::rek_transcript::pill(ui, app, edit_btn, "text.transcript.edit", tl!("Edit text"), false, true) {
+        let text = content.paragraphs.iter().map(|pr| pr.clone().map(|i| words[i].text.as_str()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(
+            "
+
+",
+        );
+        app.ui.transcript_edit_text = Some(text);
+        app.ui.transcript_sel = None;
+    }
+    let del = Rect::from_min_size(pos2(edit_btn.max.x + 8.0, del_row.min.y), vec2(160.0f32.min((del_row.width() - 118.0).max(60.0)), 24.0));
     if super::rek_transcript::pill(ui, app, del, "text.transcript.delete", tl!("Delete transcript"), false, true) {
         let mut items: Vec<u64> = words.iter().map(|w| w.item.0).collect();
         items.sort_unstable();
         items.dedup();
         app.ui.transcript_sel = None;
-        app.ui.transcript_edit = None;
         actions.push(("transcript.delete".into(), json!({"items": items})));
     }
 
@@ -777,40 +792,6 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
                     let w = &words[i];
                     let in_sel = sa.is_some_and(|a| i >= a) && sb.is_some_and(|b| i <= b);
                     let hit = highlights.get(i).copied().unwrap_or(false);
-                    if app.ui.transcript_edit.as_ref().is_some_and(|(at, _)| *at == i) {
-                        let width = (w.text.chars().count() as f32 * 8.0 + 24.0).max(60.0);
-                        let (mut buf, mut done) = (app.ui.transcript_edit.take().map(|e| e.1).unwrap_or_default(), None);
-                        let id = egui::Id::unique(("transcript-word-edit", i));
-                        let r = crate::widgets::accessible_name(
-                            ui.add(egui::TextEdit::singleline(&mut buf).id(id).desired_width(width).font(Tokens::ui(13.0))),
-                            tl!("Correct word"),
-                        );
-                        app.auto.add("text.transcript.edit", r.rect, "Correct word");
-                        // the whole word is selected once the field has focus, so typing replaces it
-                        let fresh = ui.data_mut(|d| d.remove_temp::<bool>(id.with("fresh"))).is_none() && r.has_focus();
-                        if fresh {
-                            let mut st = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(buf.chars().count()),
-                            )));
-                            st.store(ui.ctx(), id);
-                            ui.data_mut(|d| d.insert_temp(id.with("fresh"), true));
-                        }
-                        if r.lost_focus() {
-                            let cancelled = ui.input(|inp| inp.key_pressed(egui::Key::Escape));
-                            crate::widgets::consume_commit_keys(ui);
-                            done = Some(!cancelled);
-                        } else if !r.has_focus() {
-                            r.request_focus();
-                        }
-                        match done {
-                            Some(true) => actions.push(("transcript.editWord".into(), json!({"item": w.item.0, "index": w.index, "text": buf}))),
-                            Some(false) => {}
-                            None => app.ui.transcript_edit = Some((i, buf)),
-                        }
-                        continue;
-                    }
                     let mut text = egui::RichText::new(&w.text).size(13.0).color(if Some(i) == current { t.hot_text } else { t.text });
                     if in_sel {
                         text = text.background_color(t.row_selected);
@@ -819,10 +800,6 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
                     }
                     let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
                     app.auto.add(&format!("text.transcript.word.{i}"), resp.rect, &w.text);
-                    // double-click corrects the word
-                    if resp.double_clicked() {
-                        app.ui.transcript_edit = Some((i, w.text.clone()));
-                    }
                     if resp.clicked() {
                         let shift = ui.input(|inp| inp.modifiers.shift);
                         app.ui.transcript_sel = Some(match (shift, sel) {
@@ -838,6 +815,62 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
         }
     });
     run(app, ui, actions);
+}
+
+/// Edit mode of the Transcript tab: the whole transcript as one block of text, to change like a document. Done
+/// applies it (`transcript.applyText`: only the words that differ change, the others keep their time), Cancel
+/// leaves the transcript as it was. Nothing is edited by an accident: the words are plain text until Edit text.
+fn edit_text(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<(String, Value)>) {
+    let t = app.tokens;
+    let bar = Rect::from_min_size(rect.min + vec2(10.0, 2.0), vec2(rect.width() - 20.0, 24.0));
+    let (done_r, cancel_r) = (Rect::from_min_size(bar.min, vec2(80.0, 24.0)), Rect::from_min_size(pos2(bar.min.x + 88.0, bar.min.y), vec2(80.0, 24.0)));
+    let mut finish: Option<bool> = None;
+    if super::rek_transcript::pill(ui, app, done_r, "text.transcript.editDone", tl!("Done"), true, true) {
+        finish = Some(true);
+    }
+    if super::rek_transcript::pill(ui, app, cancel_r, "text.transcript.editCancel", tl!("Cancel"), false, true) {
+        finish = Some(false);
+    }
+    ui.painter().text(
+        pos2(cancel_r.max.x + 12.0, bar.center().y),
+        Align2::LEFT_CENTER,
+        tl!("Editing: the changes apply when you press Done."),
+        Tokens::ui(12.0),
+        t.text_dim,
+    );
+    let list = Rect::from_min_max(pos2(rect.min.x + 6.0, bar.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
+    ui.painter().rect_filled(list, 3.0, t.app_bg);
+    let mut buf = app.ui.transcript_edit_text.take().unwrap_or_default();
+    let id = egui::Id::unique("transcript-text-editor");
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(6.0)).id_salt("transcript-editor"));
+    egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("transcript-editor-scroll").show(&mut child, |ui| {
+        let r = ui.add(
+            egui::TextEdit::multiline(&mut buf)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .desired_width(f32::INFINITY)
+                .desired_rows(24)
+                .lock_focus(true)
+                .font(Tokens::ui(13.0))
+                .text_color(t.text),
+        );
+        let r = crate::widgets::accessible_name(r, tl!("Transcript text"));
+        app.auto.add("text.transcript.editor", r.rect, "Transcript text");
+        // the cursor is in the text when Edit text is pressed
+        if ui.data_mut(|d| d.get_temp::<bool>(id.with("focused")).is_none()) {
+            r.request_focus();
+            ui.data_mut(|d| d.insert_temp(id.with("focused"), true));
+        }
+    });
+    match finish {
+        Some(apply) => {
+            child.data_mut(|d| d.remove_temp::<bool>(id.with("focused")));
+            if apply {
+                actions.push(("transcript.applyText".into(), json!({"text": buf})));
+            }
+        }
+        None => app.ui.transcript_edit_text = Some(buf),
+    }
 }
 
 fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {

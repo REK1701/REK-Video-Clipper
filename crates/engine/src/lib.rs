@@ -59,6 +59,7 @@ pub mod shortcuts;
 pub mod source_monitor;
 pub mod sync;
 pub mod transcript;
+mod transcript_text;
 pub mod trim;
 pub mod voiceover;
 

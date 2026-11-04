@@ -521,9 +521,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
-    /// Text panel ▸ Transcript: the word being corrected (its index in the sequence transcript, the text so far).
+    /// Text panel ▸ Transcript ▸ Edit text: the text being edited (Some while editing; applied by Done).
     #[serde(skip)]
-    pub transcript_edit: Option<(usize, String)>,
+    pub transcript_edit_text: Option<String>,
     /// Text panel ▸ Transcript: Find and Replace (the two fields).
     #[serde(default)]
     pub transcript_find: String,
@@ -1059,7 +1059,7 @@ impl Default for UiState {
             transcript_scope: Default::default(),
             transcript_sel: None,
             transcript_search: String::new(),
-            transcript_edit: None,
+            transcript_edit_text: None,
             transcript_find: String::new(),
             transcript_replace: String::new(),
             transcript_note: String::new(),

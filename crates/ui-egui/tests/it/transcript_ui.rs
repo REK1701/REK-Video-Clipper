@@ -234,37 +234,49 @@ fn four_words(d: &mut Driver) -> (u64, Vec<&'static str>) {
     (a.item.0, words.to_vec())
 }
 
-/// Start correcting word `i`, as a double-click on it does (the headless window cannot give egui a
-/// double-click: the control channel's click puts each press in a frame of its own).
-fn start_correcting(d: &mut Driver, i: usize, text: &str) {
-    d.harness.state_mut().ui.transcript_edit = Some((i, text.to_string()));
-    d.frames(3);
-}
-
 fn texts(d: &mut Driver) -> Vec<String> {
     let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
     r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str().map(str::to_string)).collect()
 }
 
-/// Correct a word (a double-click starts it): type, Enter: that word is corrected in the transcript (one undo step); Escape leaves it.
+/// Edit text: the transcript becomes one block of text to type in, like a document. Nothing is edited until
+/// Done; Cancel leaves the words as they were; what is typed arrives whole, letter after letter.
 #[test]
-fn a_word_is_corrected_in_place() {
+fn the_transcript_is_edited_like_a_document_in_edit_mode() {
     let mut d = Driver::demo();
     four_words(&mut d);
-    start_correcting(&mut d, 2, "there");
-    assert_eq!(d.ids("text.transcript.edit"), ["text.transcript.edit"], "the word became a field");
-    d.ok("ui.type", json!({"text": "their"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
+    // not editing: no text area, so nothing can be typed into the words by accident
+    assert!(d.ids("text.transcript.editor").is_empty());
+    d.ok("ui.click", json!({"id": "text.transcript.edit"}));
     d.frames(3);
-    assert_eq!(texts(&mut d), ["Hello", "um", "their", "friend."]);
-    assert!(d.ids("text.transcript.edit").is_empty(), "the field closed");
-    start_correcting(&mut d, 0, "Hello");
-    d.ok("ui.type", json!({"text": "Oops"}));
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(3);
-    assert_eq!(texts(&mut d)[0], "Hello", "Escape leaves the word as it was");
-    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(d.ids("text.transcript.editor"), ["text.transcript.editor"], "the text area is there");
+    assert_eq!(d.harness.state().ui.transcript_edit_text.as_deref(), Some("Hello um there friend."));
+    assert!(d.ids("text.transcript.word.").is_empty(), "the words are text now");
+    // the cursor is in the text: letters typed one at a time are all kept (a bug once kept only the last)
+    for letter in ["X", "Y", "Z"] {
+        d.ok("ui.type", json!({"text": letter}));
+        d.frames(2);
+    }
+    let typed = d.harness.state().ui.transcript_edit_text.clone().unwrap();
+    assert!(typed.contains("XYZ"), "all three letters stay: {typed:?}");
+    // the transcript is untouched until Done
     assert_eq!(texts(&mut d), ["Hello", "um", "there", "friend."]);
+    d.ok("ui.click", json!({"id": "text.transcript.editCancel"}));
+    d.frames(3);
+    assert!(d.harness.state().ui.transcript_edit_text.is_none());
+    assert_eq!(texts(&mut d), ["Hello", "um", "there", "friend."], "Cancel changes nothing");
+    assert_eq!(d.ids("text.transcript.word.").len(), 4, "the words are back");
+    // edit for real: a corrected word, a deleted one, a new one
+    d.ok("ui.click", json!({"id": "text.transcript.edit"}));
+    d.frames(3);
+    d.harness.state_mut().ui.transcript_edit_text = Some("Hello there their my friend.".into());
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.transcript.editDone"}));
+    d.frames(3);
+    assert_eq!(texts(&mut d), ["Hello", "there", "their", "my", "friend."]);
+    assert!(d.harness.state().ui.transcript_edit_text.is_none(), "Done leaves edit mode");
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(texts(&mut d), ["Hello", "um", "there", "friend."], "one undo step");
 }
 
 /// Find and Replace over the words; Delete transcript removes them (and the tab says there is none).
