@@ -132,7 +132,7 @@ pub const MARKER_FILTER: [filmcraft_project::Label; 7] = {
 /// The menu of a range's ruler (the Source and Program monitors' scrub bars, the Timeline's time ruler): Go to In / Out and Clear In /
 /// Out / In and Out, as in Premiere. `target` is `"program"` or `"source"`; `prefix` names the buttons for automation. A clear that has
 /// nothing to clear is greyed.
-pub(crate) fn in_out_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &str, prefix: &str) {
+pub(crate) fn in_out_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &str, prefix: &str, full: bool) {
     let (has_in, has_out) = if target == "source" {
         let v = app.session.state.source_item.and_then(|i| filmcraft_engine::clip_ops::source_view(&app.session, i));
         v.map_or((false, false), |v| (v.mark_in.is_some(), v.mark_out.is_some()))
@@ -140,14 +140,30 @@ pub(crate) fn in_out_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &st
         app.session.active_sequence().map_or((false, false), |q| (q.mark_in.is_some(), q.mark_out.is_some()))
     };
     let ctx = ui.ctx().clone();
-    for (label, cmd, enabled) in [
+    // the Timeline's ruler also marks and adds a marker at the playhead (upstream 11-3, #1535)
+    let marks = |on: bool, list: &[(&'static str, &'static str)]| -> Vec<(&'static str, &'static str, bool)> {
+        list.iter().filter(|_| on).map(|(label, cmd)| (*label, *cmd, app.session.is_enabled(cmd))).collect()
+    };
+    let mut items: Vec<(&str, &str, bool)> = marks(
+        full,
+        &[("Mark In", "markers.markIn"), ("Mark Out", "markers.markOut"), ("Mark Clip", "markers.markClip"), ("Mark Selection", "markers.markSelection")],
+    );
+    if full {
+        items.push(("", "", true));
+    }
+    items.extend([
         ("Go to In", "markers.goToIn", has_in),
         ("Go to Out", "markers.goToOut", has_out),
         ("", "", true),
         ("Clear In", "markers.clearIn", has_in),
         ("Clear Out", "markers.clearOut", has_out),
         ("Clear In and Out", "markers.clearInOut", has_in || has_out),
-    ] {
+    ]);
+    if full {
+        items.push(("", "", true));
+        items.extend(marks(true, &[("Add Marker", "markers.add")]));
+    }
+    for (label, cmd, enabled) in items {
         if cmd.is_empty() {
             ui.separator();
             continue;

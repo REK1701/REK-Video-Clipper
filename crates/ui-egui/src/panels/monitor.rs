@@ -861,7 +861,7 @@ fn mini_timeline(
     // (a zone over the whole bar: the marked range's handles sit on the bar and would take a right-click of their own)
     ui.interact(bar, egui::Id::unique((which as u8, "scrub-menu")), Sense::hover()).container_context_menu(|ui| {
         let (target, prefix) = if which == Which::Program { ("program", "program.scrubMenu") } else { ("source", "source.scrubMenu") };
-        crate::panels::misc::in_out_menu(app, ui, target, prefix);
+        crate::panels::misc::in_out_menu(app, ui, target, prefix, false);
     });
     let p = ui.painter();
     // ticks: minor 3.5 pt high, major 8 pt, on whole frames chosen as on the Timeline's ruler (minor

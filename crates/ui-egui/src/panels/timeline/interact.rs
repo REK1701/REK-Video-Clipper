@@ -168,6 +168,40 @@ fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<TrackId> {
     Some(tid)
 }
 
+/// The rows a Project drop fills, with their automation ids (`timeline.dropPreview.V1`, `A2`, …): the picture from the video
+/// destination up, the sound from the audio destination down (one track per audio clip the item places), as `timeline.place`
+/// lays them out. `dest` is where the drop sends each stream (a track id, or `"new"`: a track the drop adds, drawn in
+/// `new_track`'s band for its first lane only). `(vlanes, alanes)` is how many video and audio tracks it fills
+/// ([`filmcraft_engine::Session::placement_lanes`]).
+fn drop_preview_bands(
+    seq: &Sequence,
+    layout: &Layout,
+    (vlanes, alanes): (usize, usize),
+    dest: (&Value, &Value),
+    new_track: Option<(TrackKind, Rect)>,
+) -> Vec<(Rect, String)> {
+    let mut bands = Vec::new();
+    for (kind, dest, lanes, letter) in [(TrackKind::Video, dest.0, vlanes, 'V'), (TrackKind::Audio, dest.1, alanes, 'A')] {
+        let tracks = seq.tracks(kind);
+        // the first track of the kind the drop fills; None: a new one
+        let first = dest.as_u64().and_then(|id| tracks.iter().position(|t| t.id.0 == id));
+        if first.is_none() && dest.as_u64().is_some() {
+            continue;
+        }
+        for lane in 0..lanes {
+            let band = match first {
+                Some(i) => i.checked_add(lane).and_then(|i| layout.rows.iter().find(|r| r.kind == kind && r.index == i)).map(|r| r.rect),
+                None => new_track.filter(|(k, _)| *k == kind && lane == 0).map(|(_, band)| band),
+            };
+            if let Some(band) = band {
+                let n = first.map_or(tracks.len(), |i| i.saturating_add(lane)).saturating_add(1);
+                bands.push((band, format!("timeline.dropPreview.{letter}{n}")));
+            }
+        }
+    }
+    bands
+}
+
 /// The track a dropped clip's other stream goes on: the one of the same number (`same`, counted from
 /// the first track) when it is free over the stretch the clip covers, else the next free one (on
 /// down, then back from the first), else `"new"`. A locked track, or one the clip would cover, is not
@@ -931,7 +965,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                 return;
             }
             if ctx.data(|d| d.get_temp::<bool>(ruler_menu_id)).unwrap_or(false) {
-                crate::panels::misc::in_out_menu(app, ui, "program", "timeline.rulerMenu");
+                crate::panels::misc::in_out_menu(app, ui, "program", "timeline.rulerMenu", true);
                 return;
             }
             if let Some(target) = ctx.data(|d| d.get_temp::<Option<EditPointTarget>>(edit_point_menu_id)).flatten() {
@@ -1030,14 +1064,6 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                 carries && source.is_none_or(|s| if *kind == TrackKind::Video { s.video } else { s.audio })
             },
         );
-        if let Some(band) = row.as_ref().map(|r| r.rect).or(new_track.map(|(_, band)| band)) {
-            let r = Rect::from_min_max(pos2(layout.x_of(t), band.min.y + 1.0), pos2(layout.x_of(t + dur), band.max.y - 1.0));
-            ui.painter().rect_filled(r, 3.0, Color32::from_white_alpha(40));
-            ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
-            if mods.command {
-                ui.painter().text(r.left_top() + vec2(4.0, -2.0), Align2::LEFT_BOTTOM, tl!("Insert"), Tokens::ui(10.0), Color32::WHITE);
-            }
-        }
         // the clip's other stream goes on the track of the same number when that is free where it lands,
         // else the next free one, else a new one: it never covers what is already there
         let (audio_for, video_for) = (
@@ -1053,6 +1079,21 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             (None, Some((TrackKind::Audio, _))) => Some((video_for(seq.audio_tracks.len()), json!("new"))),
             (None, None) => None,
         };
+        // upstream #1887: a preview on every track the drop fills (the picture and its sound), not only the one under the pointer,
+        // so what is shown is what lands
+        if let Some((vt, at)) = &target {
+            let range = source.map_or(filmcraft_time::TimeRange::new(Tick::ZERO, dur), |s| s.range);
+            let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
+            for (k, (band, id)) in drop_preview_bands(seq, layout, lanes, (vt, at), new_track).iter().enumerate() {
+                let r = Rect::from_min_max(pos2(layout.x_of(t), band.min.y + 1.0), pos2(layout.x_of(t + dur), band.max.y - 1.0));
+                ui.painter().rect_filled(r, 3.0, Color32::from_white_alpha(40));
+                ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+                app.auto.add(id, r, "tracks");
+                if mods.command && k == 0 {
+                    ui.painter().text(r.left_top() + vec2(4.0, -2.0), Align2::LEFT_BOTTOM, tl!("Insert"), Tokens::ui(10.0), Color32::WHITE);
+                }
+            }
+        }
         if released && let Some((vt, at)) = target {
             // dragging one of several selected project items places them all, back to back, as one edit
             let items = match source {

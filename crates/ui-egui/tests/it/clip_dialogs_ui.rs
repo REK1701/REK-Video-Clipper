@@ -647,3 +647,30 @@ fn a_clips_menu_replaces_it_with_the_clip_selected_in_the_bin() {
     let now = d.app().session.active_sequence().unwrap().find_item(clip).map(|(_, it)| it.item);
     assert_eq!(now, Some(other), "the clip is now the one from the bin");
 }
+
+/// The Timeline ruler's menu also marks In / Out and adds a marker at the playhead (the monitors' bars keep the shorter menu).
+#[test]
+fn the_timeline_rulers_menu_marks_in_out_and_adds_a_marker_at_the_playhead() {
+    let mut d = Driver::new();
+    d.exec("markers.clearAll", json!({}));
+    d.exec("markers.clearInOut", json!({"target": "program"}));
+    d.exec("playhead.set", json!({"frame": 35}));
+    let playhead = d.app().session.playhead();
+    d.ok("ui.click", json!({"id": "timeline.ruler", "button": "right", "fx": 0.6}));
+    d.frames(3);
+    for cmd in ["markers.markIn", "markers.markOut", "markers.markClip", "markers.markSelection", "markers.add", "markers.clearInOut"] {
+        assert!(d.has(&format!("timeline.rulerMenu.{cmd}")), "{cmd} is in the ruler menu");
+    }
+    d.click("timeline.rulerMenu.markers.markIn");
+    assert_eq!(d.app().session.active_sequence().unwrap().mark_in, Some(playhead), "Mark In puts the In at the playhead");
+    d.ok("ui.click", json!({"id": "timeline.ruler", "button": "right", "fx": 0.6}));
+    d.frames(3);
+    d.click("timeline.rulerMenu.markers.add");
+    let markers = &d.app().session.active_sequence().unwrap().markers;
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].start, playhead);
+    // the program monitor's bar offers no marking entries
+    d.ok("ui.click", json!({"id": "program.scrubBar", "button": "right", "fx": 0.6}));
+    d.frames(3);
+    assert!(d.has("program.scrubMenu.markers.clearIn") && !d.has("program.scrubMenu.markers.markIn"));
+}
