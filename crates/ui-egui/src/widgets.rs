@@ -106,7 +106,7 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
 /// consuming the key, and a panel in its own OS window then forwards what its widgets left over to
 /// the application's shortcuts: Enter would also run Sequence ▸ Render Effects In to Out, so typing
 /// a time into the Program monitor and pressing Enter started rendering previews.
-fn consume_commit_keys(ui: &Ui) {
+pub(crate) fn consume_commit_keys(ui: &Ui) {
     ui.input_mut(|i| {
         i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
         i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);

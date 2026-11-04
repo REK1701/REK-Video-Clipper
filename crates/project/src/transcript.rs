@@ -123,6 +123,79 @@ impl Transcript {
         }
     }
 
+    /// Replace `find` with `replacement` in the words. One word to find (no spaces) matches the whole
+    /// word, punctuation aside ("Lexi" in "Lexi's" does not, "Lexi," does), or any part of a word when
+    /// `whole_word` is false. Several words match that run of words and are replaced by the
+    /// replacement's words (none removes them), which share the time the old ones had; the
+    /// punctuation at the ends of the run stays where it was. Replaced words count as corrected
+    /// (confidence 1). Returns how many places were replaced.
+    pub fn replace_words(&mut self, find: &str, replacement: &str, match_case: bool, whole_word: bool) -> usize {
+        let fold = |s: &str| if match_case { s.to_string() } else { s.to_lowercase() };
+        let needle: Vec<String> = find.split_whitespace().map(fold).collect();
+        if needle.is_empty() {
+            return 0;
+        }
+        let new_words: Vec<&str> = replacement.split_whitespace().collect();
+        let core = |w: &Word| fold(w.text.trim_matches(|c: char| !c.is_alphanumeric()));
+        let mut count = 0;
+        if needle.len() == 1 && !whole_word {
+            // any part of any word
+            let find = fold(find.trim());
+            for w in &mut self.words {
+                let hay = fold(&w.text);
+                // positions in `hay` are valid for `w.text` only when lower-casing kept the length
+                if hay.len() != w.text.len() || !hay.contains(&find) {
+                    continue;
+                }
+                let mut out = String::new();
+                let mut rest = 0;
+                while let Some(at) = hay[rest..].find(&find) {
+                    out.push_str(&w.text[rest..rest + at]);
+                    out.push_str(replacement.trim());
+                    rest += at + find.len();
+                    count += 1;
+                }
+                out.push_str(&w.text[rest..]);
+                w.text = out;
+                w.confidence = 1.0;
+            }
+            self.words.retain(|w| !w.text.trim().is_empty());
+            return count;
+        }
+        let mut out: Vec<Word> = Vec::with_capacity(self.words.len());
+        let mut i = 0;
+        while i < self.words.len() {
+            let n = needle.len();
+            if i + n <= self.words.len() && (0..n).all(|k| core(&self.words[i + k]) == needle[k]) {
+                let (first, last) = (&self.words[i], &self.words[i + n - 1]);
+                let lead: String = first.text.chars().take_while(|c| !c.is_alphanumeric()).collect();
+                let trail: String = last.text.chars().rev().take_while(|c| !c.is_alphanumeric()).collect::<Vec<_>>().into_iter().rev().collect();
+                let (start, end) = (first.start, last.end.max(first.start));
+                let span = i128::from(end.0) - i128::from(start.0);
+                let k = new_words.len();
+                for (j, text) in new_words.iter().enumerate() {
+                    let at = |m: usize| crate::Tick(start.0 + (span * m as i128 / k as i128) as i64);
+                    let mut t = String::new();
+                    if j == 0 {
+                        t.push_str(&lead);
+                    }
+                    t.push_str(text);
+                    if j == k - 1 {
+                        t.push_str(&trail);
+                    }
+                    out.push(Word { text: t, start: at(j), end: at(j + 1), speaker: first.speaker, confidence: 1.0 });
+                }
+                count += 1;
+                i += n;
+            } else {
+                out.push(self.words[i].clone());
+                i += 1;
+            }
+        }
+        self.words = out;
+        count
+    }
+
     /// Validate the invariants [`Transcript::normalize`] establishes.
     pub fn check(&self) -> Result<(), String> {
         for (i, w) in self.words.iter().enumerate() {
@@ -206,5 +279,40 @@ mod tests {
         assert_eq!(t.words[0].normalized(), "um");
         assert_eq!(t.words[1].normalized(), "don't");
         assert_eq!(t.text(), "Um, Don't! go");
+    }
+
+    fn spoken(text: &str) -> Transcript {
+        let mut t = Transcript::default();
+        for (i, w) in text.split_whitespace().enumerate() {
+            t.words.push(Word::new(w, crate::Tick(i as i64 * 1000), crate::Tick(i as i64 * 1000 + 900)));
+        }
+        t
+    }
+
+    #[test]
+    fn a_word_is_replaced_whole_with_its_punctuation_kept() {
+        let mut t = spoken("Then Lyric, said Lyrical things.");
+        assert_eq!(t.replace_words("lyric", "Lyra", false, true), 1, "only the whole word");
+        assert_eq!(t.text(), "Then Lyra, said Lyrical things.");
+        assert_eq!(t.replace_words("lyric", "Lyra", true, true), 0, "case matters when asked");
+        // inside words too
+        assert_eq!(t.replace_words("ical", "ic", true, false), 1);
+        assert_eq!(t.text(), "Then Lyra, said Lyric things.");
+        assert!(t.words.iter().filter(|w| w.text.starts_with("Lyr")).all(|w| w.confidence == 1.0 || w.text == "Lyric"));
+    }
+
+    #[test]
+    fn a_phrase_is_replaced_by_other_words_sharing_its_time() {
+        let mut t = spoken("so Nebuchadnezzar the king, said");
+        assert_eq!(t.replace_words("the king", "his majesty the king", false, true), 1);
+        assert_eq!(t.text(), "so Nebuchadnezzar his majesty the king, said");
+        let words: Vec<_> = t.words.iter().map(|w| (w.start.0, w.end.0)).collect();
+        // the two old words (2000..3900) became four words filling the same time, in order
+        assert_eq!((words[2].0, words[5].1), (2000, 3900), "{words:?}");
+        assert!(words.windows(2).all(|w| w[0].1 <= w[1].0));
+        // none removes the words
+        assert_eq!(t.replace_words("his majesty", "", false, true), 1);
+        assert_eq!(t.text(), "so Nebuchadnezzar the king, said");
+        assert_eq!(t.replace_words("", "x", false, true), 0);
     }
 }

@@ -2,10 +2,12 @@
 //! vocabulary entry is a string of "printable" stand-in characters, one per byte, using the
 //! GPT-2 byte↔unicode table; special tokens are listed separately as added tokens).
 //!
-//! Only decoding is needed (Whisper produces tokens; we never encode text), so the BPE merges are
-//! not used.
+//! Decoding is what transcription needs. Encoding is used only for the prompt that tells the model
+//! the names and terms to expect ([`Tokenizer::prompt_tokens`]), so the BPE merges are read lazily,
+//! the first time a prompt is given.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use crate::SpeechError;
 
@@ -28,6 +30,115 @@ pub struct Tokenizer {
     pub timestamp_begin: u32,
     /// Language tokens (`"en"` → id), multilingual models only.
     pub languages: Vec<(String, u32)>,
+    /// `<|startofprev|>`: what precedes a prompt.
+    pub start_of_prev: Option<u32>,
+    /// The tokenizer file, kept for the encoder.
+    json: String,
+    encoder: OnceLock<Option<Encoder>>,
+}
+
+/// Byte-pair encoding: the merge ranks and the vocabulary by its stand-in-character spelling.
+struct Encoder {
+    ranks: HashMap<(String, String), usize>,
+    ids: HashMap<String, u32>,
+    byte_to_char: [char; 256],
+}
+
+/// GPT-2's byte → printable character table.
+fn byte_to_unicode() -> [char; 256] {
+    let mut table = ['\0'; 256];
+    let printable: Vec<u32> = (b'!' as u32..=b'~' as u32).chain(0xA1..=0xAC).chain(0xAE..=0xFF).collect();
+    let mut extra = 0;
+    for b in 0..256u32 {
+        let c = if printable.contains(&b) {
+            b
+        } else {
+            extra += 1;
+            255 + extra
+        };
+        table[b as usize] = char::from_u32(c).unwrap_or('?');
+    }
+    table
+}
+
+impl Encoder {
+    fn new(v: &serde_json::Value) -> Option<Self> {
+        let vocab = v["model"]["vocab"].as_object()?;
+        let ids = vocab.iter().filter_map(|(k, id)| Some((k.clone(), u32::try_from(id.as_u64()?).ok()?))).collect();
+        let mut ranks = HashMap::new();
+        for (rank, m) in v["model"]["merges"].as_array()?.iter().enumerate() {
+            let pair = match m {
+                serde_json::Value::String(s) => s.split_once(' ').map(|(a, b)| (a.to_string(), b.to_string())),
+                serde_json::Value::Array(a) => Some((a.first()?.as_str()?.to_string(), a.get(1)?.as_str()?.to_string())),
+                _ => None,
+            };
+            if let Some(p) = pair {
+                ranks.entry(p).or_insert(rank);
+            }
+        }
+        Some(Self { ranks, ids, byte_to_char: byte_to_unicode() })
+    }
+
+    /// The ids of one pre-tokenised piece: its bytes merged, lowest rank first, as far as they go.
+    fn piece(&self, text: &str, out: &mut Vec<u32>) {
+        let mut parts: Vec<String> = text.bytes().map(|b| self.byte_to_char[b as usize].to_string()).collect();
+        loop {
+            let best = parts.windows(2).enumerate().filter_map(|(i, w)| self.ranks.get(&(w[0].clone(), w[1].clone())).map(|r| (*r, i))).min();
+            let Some((_, i)) = best else { break };
+            let merged = format!("{}{}", parts[i], parts[i + 1]);
+            parts.splice(i..=i + 1, [merged]);
+        }
+        out.extend(parts.iter().filter_map(|p| self.ids.get(p).copied()));
+    }
+}
+
+/// Split text as GPT-2's pattern does: contractions, runs of letters, of digits and of other
+/// symbols (each with the space before it), and runs of white space.
+fn pretokenize(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let class = |c: char| {
+        if c.is_alphabetic() {
+            1
+        } else if c.is_numeric() {
+            2
+        } else if c.is_whitespace() {
+            0
+        } else {
+            3
+        }
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        if chars[i] == '\'' {
+            let rest: String = chars[i + 1..].iter().take(2).collect::<String>().to_lowercase();
+            if let Some(n) = ["ll", "re", "ve", "s", "t", "m", "d"].iter().find(|c| rest.starts_with(**c)).map(|c| c.len()) {
+                out.push(chars[i..i + 1 + n].iter().collect());
+                i += 1 + n;
+                continue;
+            }
+        }
+        if chars[i] == ' ' && i + 1 < chars.len() && class(chars[i + 1]) != 0 {
+            i += 1;
+        }
+        if class(chars[i]) == 0 {
+            // white space: all of it, but a space that belongs to the next word stays for it
+            while i < chars.len() && class(chars[i]) == 0 {
+                i += 1;
+            }
+            if i < chars.len() && chars[i - 1] == ' ' && i - start > 1 {
+                i -= 1;
+            }
+        } else {
+            let k = class(chars[i]);
+            while i < chars.len() && class(chars[i]) == k {
+                i += 1;
+            }
+        }
+        out.push(chars[start..i].iter().collect());
+    }
+    out
 }
 
 /// GPT-2's byte → printable character table, inverted.
@@ -88,10 +199,26 @@ impl Tokenizer {
             no_speech: get("<|nospeech|>").or_else(|| get("<|nocaptions|>")),
             timestamp_begin: need("<|0.00|>")?,
             languages,
+            start_of_prev: get("<|startofprev|>"),
+            json: json.to_string(),
+            encoder: OnceLock::new(),
             bytes,
             special,
             special_by_id,
         })
+    }
+
+    /// The ids of `text` as it would follow a space, at most the last `max` of them (the tail of a
+    /// prompt is what counts); empty when the tokenizer file has no merges.
+    pub fn encode(&self, text: &str, max: usize) -> Vec<u32> {
+        let enc = self.encoder.get_or_init(|| serde_json::from_str::<serde_json::Value>(&self.json).ok().and_then(|v| Encoder::new(&v)));
+        let Some(enc) = enc else { return Vec::new() };
+        let mut ids = Vec::new();
+        for piece in pretokenize(&format!(" {}", text.trim())) {
+            enc.piece(&piece, &mut ids);
+        }
+        let from = ids.len().saturating_sub(max);
+        ids.split_off(from)
     }
 
     pub fn multilingual(&self) -> bool {
@@ -185,5 +312,36 @@ mod tests {
             Ok(_) => panic!("huge sparse vocabulary was accepted"),
         };
         assert!(error.to_string().contains("vocab id is too large"));
+    }
+
+    #[test]
+    fn text_is_split_like_the_gpt2_pattern() {
+        assert_eq!(pretokenize(" Hello, world's 42!"), [" Hello", ",", " world", "'s", " 42", "!"]);
+        assert_eq!(pretokenize("a  b"), ["a", " ", " b"]);
+        assert_eq!(pretokenize("Shadrach, Meshach"), ["Shadrach", ",", " Meshach"]);
+        assert!(pretokenize("").is_empty());
+    }
+
+    /// A made-up tokenizer: single-byte tokens and one merge, "h" + "e".
+    fn tiny() -> Tokenizer {
+        let json = r#"{"model":{"vocab":{"Ġ":3,"h":0,"e":1,"he":2,"l":4,"o":5},"merges":["h e"]},
+            "added_tokens":[{"id":10,"content":"<|startoftranscript|>"},{"id":11,"content":"<|endoftext|>"},{"id":12,"content":"<|transcribe|>"},
+            {"id":13,"content":"<|notimestamps|>"},{"id":14,"content":"<|0.00|>"},{"id":15,"content":"<|startofprev|>"}]}"#;
+        Tokenizer::from_json(json).expect("tokenizer")
+    }
+
+    #[test]
+    fn a_prompt_is_encoded_with_its_merges() {
+        let t = tiny();
+        assert_eq!(t.start_of_prev, Some(15));
+        // " hello": the space, "he" merged, then l, l, o
+        assert_eq!(t.encode("hello", 100), [3, 2, 4, 4, 5]);
+        // surrounding space is dropped and only the last `max` tokens are kept
+        assert_eq!(t.encode("  hello ", 100), [3, 2, 4, 4, 5]);
+        assert_eq!(t.encode("hello", 2), [4, 5]);
+        // what the vocabulary lacks is left out, not a failure
+        assert_eq!(t.encode("hex", 100), [3, 2]);
+        assert!(t.encode("", 100).is_empty() || t.encode("", 100) == [3]);
+        assert_eq!(t.decode(&t.encode("hello", 100)).trim(), "hello");
     }
 }

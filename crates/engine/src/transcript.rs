@@ -332,6 +332,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         },
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
+        // names and terms: the parameter, else Settings ▸ Media Analysis & Transcription
+        prompt: Some(str_p(p, "vocabulary").map_or_else(|| ma.vocabulary.clone(), str::to_string)).filter(|v| !v.trim().is_empty()),
     };
     // `thenCaptions` (an object of `transcript.createCaptions` parameters, or true): make the captions of the sequence once the words are in
     let then = p
@@ -555,6 +557,114 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"deleted": n}))
+}
+
+/// `transcript.editWord`: correct one word of a media item's transcript (an edit of the Text panel's
+/// Transcript). Several words typed in its place share its time; nothing typed removes it. The words stay
+/// where they are heard, so the captions made from them are made again by Create Captions.
+fn edit_word(s: &mut Session, p: &Value) -> Result<Value> {
+    let item = u64_p(p, "item")
+        .map(ItemId)
+        .and_then(|i| media_item(s, i))
+        .ok_or_else(|| bad("transcript.editWord", "`item` must be a media item with a transcript"))?;
+    let index = u64_p(p, "index").ok_or_else(|| bad("transcript.editWord", "`index` is required"))? as usize;
+    let text = str_p(p, "text").ok_or_else(|| bad("transcript.editWord", "`text` is required"))?.to_string();
+    let t = s.project.transcripts.get(&item).ok_or_else(|| bad("transcript.editWord", "the item has no transcript"))?;
+    let old = t.words.get(index).ok_or_else(|| bad("transcript.editWord", format!("the transcript has {} words", t.words.len())))?.clone();
+    let new_words: Vec<&str> = text.split_whitespace().collect();
+    s.edit("Edit Transcript Word", |pr, _| {
+        if let Some(t) = pr.transcripts.get_mut(&item).map(Arc::make_mut) {
+            let span = i128::from(old.end.0) - i128::from(old.start.0);
+            let k = new_words.len();
+            let parts: Vec<filmcraft_project::Word> = new_words
+                .iter()
+                .enumerate()
+                .map(|(j, w)| {
+                    let at = |m: usize| Tick(old.start.0 + (span * m as i128 / k as i128) as i64);
+                    filmcraft_project::Word { text: (*w).to_string(), start: at(j), end: at(j + 1), speaker: old.speaker, confidence: 1.0 }
+                })
+                .collect();
+            t.words.splice(index..=index, parts);
+        }
+        Ok(())
+    })?;
+    Ok(json!({"item": item.0, "index": index, "words": new_words.len()}))
+}
+
+/// Replace `find` in `text`, as whole words unless `whole_word` is false; returns the new text and the
+/// number of replacements.
+fn replace_in_text(text: &str, find: &str, replacement: &str, match_case: bool, whole_word: bool) -> (String, usize) {
+    let find = find.trim();
+    if find.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let (hay, needle) = if match_case { (text.to_string(), find.to_string()) } else { (text.to_lowercase(), find.to_lowercase()) };
+    // lower-casing can change the length (rare letters): then positions do not carry over
+    if hay.len() != text.len() {
+        return (text.to_string(), 0);
+    }
+    let (mut out, mut from, mut n) = (String::new(), 0, 0);
+    while let Some(at) = hay[from..].find(&needle) {
+        let (a, b) = (from + at, from + at + needle.len());
+        let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+        let whole = edge(text[..a].chars().next_back()) && edge(text[b..].chars().next());
+        out.push_str(&text[from..a]);
+        if whole || !whole_word {
+            out.push_str(replacement);
+            n += 1;
+        } else {
+            out.push_str(&text[a..b]);
+        }
+        from = b;
+    }
+    out.push_str(&text[from..]);
+    (out, n)
+}
+
+/// `transcript.replaceText`: Find and Replace over the transcripts (the named `items`, else all) and, with
+/// `captions`, the captions of the open sequence. One undo step.
+fn replace_text(s: &mut Session, p: &Value) -> Result<Value> {
+    let find = str_p(p, "find").filter(|f| !f.trim().is_empty()).ok_or_else(|| bad("transcript.replaceText", "`find` is required"))?.to_string();
+    let replacement = str_p(p, "replace").unwrap_or("").to_string();
+    let (match_case, whole_word) = (bool_p(p, "matchCase").unwrap_or(false), bool_p(p, "wholeWord").unwrap_or(true));
+    let captions = bool_p(p, "captions").unwrap_or(true);
+    let items: Vec<ItemId> = match ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])) {
+        Some(v) => v.into_iter().filter_map(|i| media_item(s, i)).collect(),
+        None => s.project.transcripts.keys().copied().collect(),
+    };
+    let seq = s.state.active_sequence;
+    // count first, on copies: nothing is edited (or put on the undo stack) when nothing matches
+    let mut words = 0;
+    for i in &items {
+        if let Some(t) = s.project.transcripts.get(i) {
+            words += (**t).clone().replace_words(&find, &replacement, match_case, whole_word);
+        }
+    }
+    let mut in_captions = 0;
+    if captions && let Some(q) = seq.and_then(|id| s.project.sequence(id)) {
+        for track in q.caption_tracks.iter().filter(|t| !t.is_scene_labels()) {
+            in_captions += track.captions.iter().map(|c| replace_in_text(&c.text, &find, &replacement, match_case, whole_word).1).sum::<usize>();
+        }
+    }
+    if words + in_captions == 0 {
+        return Err(EngineError::Other(format!("\"{find}\" was not found")));
+    }
+    s.edit("Replace Text", |pr, _| {
+        for i in &items {
+            if let Some(t) = pr.transcripts.get_mut(i).map(Arc::make_mut) {
+                t.replace_words(&find, &replacement, match_case, whole_word);
+            }
+        }
+        if captions && let Some(q) = seq.and_then(|id| pr.sequence_mut(id)) {
+            for track in q.caption_tracks.iter_mut().filter(|t| !t.is_scene_labels()) {
+                for c in &mut track.captions {
+                    c.text = replace_in_text(&c.text, &find, &replacement, match_case, whole_word).0;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"words": words, "captions": in_captions}))
 }
 
 fn word_json(i: usize, w: &SeqWord) -> Value {
@@ -795,7 +905,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"scope":"sequence"?,"track":id|null?,"thenCaptions":true|{track:n?,..}?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"scope":"sequence"?,"track":id|null?,"thenCaptions":true|{track:n?,..}?,"model":"whisper-small"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"vocabulary":"names and terms to spell as written"?}"#,
             can_transcribe,
             generate,
             true,
@@ -810,6 +920,24 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
+        spec(
+            "transcript.editWord",
+            "Edit Transcript Word",
+            &[],
+            r#"{"item":id,"index":n,"text":str ("" removes the word; several words share its time)}"#,
+            has_transcripts,
+            edit_word,
+            true,
+        ),
+        spec(
+            "transcript.replaceText",
+            "Replace Text…",
+            &["Sequence", "Transcript"],
+            r#"{"find":str,"replace":str?,"matchCase":bool=false,"wholeWord":bool=true,"items":[id]?,"captions":bool=true}"#,
+            always,
+            replace_text,
+            true,
+        ),
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),

@@ -486,3 +486,83 @@ fn the_transcript_can_be_of_one_audio_track() {
     s.execute("transcript.setTrack", json!({"track": a1.0})).unwrap();
     assert!(!words(&mut s).contains(&"Below".to_string()));
 }
+
+/// Names and terms reach the recogniser: from the parameter, else from Settings ▸ Media Analysis &
+/// Transcription, and not at all when both are empty.
+#[test]
+fn the_vocabulary_is_given_to_the_speech_model() {
+    use filmcraft_speech::{Options, ProgressFn, SpeechError, Transcriber};
+    use std::sync::Mutex;
+    struct Recording(Arc<Mutex<Vec<Option<String>>>>);
+    impl Transcriber for Recording {
+        fn id(&self) -> String {
+            "recording".into()
+        }
+        fn transcribe(&self, _audio: &[f32], opts: &Options, _progress: ProgressFn) -> Result<Transcript, SpeechError> {
+            self.0.lock().unwrap().push(opts.prompt.clone());
+            Ok(Transcript { language: "en".into(), ..Default::default() })
+        }
+    }
+    let (mut s, item, _) = session();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    s.transcriber = Some(Arc::new(Recording(seen.clone())));
+    let generate = |s: &mut Session, params: serde_json::Value| {
+        let mut p = params;
+        p["items"] = json!([item.0]);
+        s.execute("transcript.generate", p).unwrap();
+    };
+    generate(&mut s, json!({}));
+    generate(&mut s, json!({"vocabulary": "Nebuchadnezzar, Shadrach"}));
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.vocabulary", "value": "Gilead, Lyra"})).unwrap();
+    generate(&mut s, json!({}));
+    generate(&mut s, json!({"vocabulary": "  "}));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen, [None, Some("Nebuchadnezzar, Shadrach".to_string()), Some("Gilead, Lyra".to_string()), None], "{seen:?}");
+}
+
+/// Correcting a word and Find and Replace: one undo step each, over the transcripts and the captions of
+/// the open sequence, and nothing is edited when nothing is found.
+#[test]
+fn words_are_corrected_one_at_a_time_and_by_find_and_replace() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = s.project.transcripts[&item].clone();
+    // "um" is the second word
+    s.execute("transcript.editWord", json!({"item": item.0, "index": 1, "text": "umm"})).unwrap();
+    assert_eq!(words(&mut s)[..3], ["Hello", "umm", "world."]);
+    assert_eq!(s.project.transcripts[&item].words[1].confidence, 1.0);
+    // several words share the old word's time; none removes it
+    s.execute("transcript.editWord", json!({"item": item.0, "index": 1, "text": "well um"})).unwrap();
+    let t = &s.project.transcripts[&item];
+    assert_eq!(t.words.len(), 7);
+    assert_eq!((t.words[1].start, t.words[2].end), (before.words[1].start, before.words[1].end));
+    s.execute("transcript.editWord", json!({"item": item.0, "index": 1, "text": ""})).unwrap();
+    assert_eq!(s.project.transcripts[&item].words.len(), 6);
+    assert!(s.execute("transcript.editWord", json!({"item": item.0, "index": 99, "text": "x"})).is_err());
+    // each was one undo step
+    for _ in 0..3 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(s.project.transcripts[&item], before);
+
+    // Find and Replace: words and the captions made from them
+    s.execute("transcript.createCaptions", json!({})).unwrap();
+    let caption_text = |s: &Session| {
+        s.active_sequence().unwrap().caption_tracks.iter().flat_map(|t| t.captions.iter()).map(|c| c.text.clone()).collect::<Vec<_>>().join(" | ")
+    };
+    assert!(caption_text(&s).contains("Hello"), "{}", caption_text(&s));
+    let r = s.execute("transcript.replaceText", json!({"find": "hello", "replace": "Howdy"})).unwrap();
+    assert_eq!((r["words"].as_u64(), r["captions"].as_u64()), (Some(1), Some(1)), "{r}");
+    assert_eq!(words(&mut s)[0], "Howdy");
+    assert!(caption_text(&s).contains("Howdy") && !caption_text(&s).contains("Hello"), "{}", caption_text(&s));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(words(&mut s)[0], "Hello");
+    assert!(caption_text(&s).contains("Hello"));
+    // not found: an error, and nothing on the undo stack
+    let depth = s.history.undo.len();
+    assert!(s.execute("transcript.replaceText", json!({"find": "nothing like this", "replace": "x"})).is_err());
+    assert_eq!(s.history.undo.len(), depth);
+    // only the transcripts
+    s.execute("transcript.replaceText", json!({"find": "Hello", "replace": "Hi", "captions": false, "matchCase": true})).unwrap();
+    assert!(caption_text(&s).contains("Hello") && words(&mut s)[0] == "Hi");
+}

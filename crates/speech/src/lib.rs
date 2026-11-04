@@ -75,11 +75,15 @@ pub struct Options {
     pub diarize: bool,
     /// Upper bound for the number of speakers found.
     pub max_speakers: usize,
+    /// Names, places and terms the speech is likely to contain, as plain text ("Daniel, Nebuchadnezzar,
+    /// Shadrach"). The model reads it as the text that came just before the audio and spells what it
+    /// hears the same way. Only the last words that fit are used.
+    pub prompt: Option<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { language: None, diarize: true, max_speakers: 6 }
+        Self { language: None, diarize: true, max_speakers: 6, prompt: None }
     }
 }
 

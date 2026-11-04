@@ -274,6 +274,9 @@ pub struct MediaAnalysisPrefs {
     pub default_language: String,
     /// Speech model (`transcript.models`).
     pub whisper_model: String,
+    /// Names, places and terms the speech contains (a sermon's "Nebuchadnezzar, Shadrach, Gilead"):
+    /// given to the speech model as the text that came before, so it spells them that way.
+    pub vocabulary: String,
 }
 
 impl Default for MediaAnalysisPrefs {
@@ -287,6 +290,7 @@ impl Default for MediaAnalysisPrefs {
             language_auto_detect: false,
             default_language: "en".into(),
             whisper_model: filmcraft_speech::models::DEFAULT_MODEL.into(),
+            vocabulary: String::new(),
         }
     }
 }

@@ -215,3 +215,75 @@ fn the_track_to_transcribe_is_chosen_from_a_dropdown_in_both_tabs() {
     d.frames(3);
     assert_eq!(d.ids("text.captions.transcribeTrack").len(), 1);
 }
+
+/// A transcript of four words for the first A1 clip's media, in the Transcript tab.
+fn four_words(d: &mut Driver) -> (u64, Vec<&'static str>) {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let mut probe = Session::default();
+    probe.execute("file.openDemoProject", json!({})).unwrap();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words = ["Hello", "um", "there", "friend."];
+    let list: Vec<Value> =
+        words.iter().enumerate().map(|(i, w)| json!({"text": w, "start": tk(0.5 + i as f64 * 0.5), "end": tk(0.9 + i as f64 * 0.5), "speaker": 0})).collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": list}}}));
+    d.frames(3);
+    (a.item.0, words.to_vec())
+}
+
+/// Start correcting word `i`, as a double-click on it does (the headless window cannot give egui a
+/// double-click: the control channel's click puts each press in a frame of its own).
+fn start_correcting(d: &mut Driver, i: usize, text: &str) {
+    d.harness.state_mut().ui.transcript_edit = Some((i, text.to_string()));
+    d.frames(3);
+}
+
+fn texts(d: &mut Driver) -> Vec<String> {
+    let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str().map(str::to_string)).collect()
+}
+
+/// Correct a word (a double-click starts it): type, Enter: that word is corrected in the transcript (one undo step); Escape leaves it.
+#[test]
+fn a_word_is_corrected_in_place() {
+    let mut d = Driver::demo();
+    four_words(&mut d);
+    start_correcting(&mut d, 2, "there");
+    assert_eq!(d.ids("text.transcript.edit"), ["text.transcript.edit"], "the word became a field");
+    d.ok("ui.type", json!({"text": "their"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(texts(&mut d), ["Hello", "um", "their", "friend."]);
+    assert!(d.ids("text.transcript.edit").is_empty(), "the field closed");
+    start_correcting(&mut d, 0, "Hello");
+    d.ok("ui.type", json!({"text": "Oops"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert_eq!(texts(&mut d)[0], "Hello", "Escape leaves the word as it was");
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(texts(&mut d), ["Hello", "um", "there", "friend."]);
+}
+
+/// Find and Replace over the words; Delete transcript removes them (and the tab says there is none).
+#[test]
+fn find_and_replace_and_delete_transcript() {
+    let mut d = Driver::demo();
+    four_words(&mut d);
+    d.ok("ui.click", json!({"id": "text.transcript.find"}));
+    d.ok("ui.type", json!({"text": "friend"}));
+    d.ok("ui.click", json!({"id": "text.transcript.replace"}));
+    d.ok("ui.type", json!({"text": "pal"}));
+    d.ok("ui.click", json!({"id": "text.transcript.replaceAll"}));
+    d.frames(3);
+    assert_eq!(texts(&mut d), ["Hello", "um", "there", "pal."]);
+    d.ok("ui.click", json!({"id": "text.transcript.delete"}));
+    d.frames(3);
+    assert!(d.ids("text.transcript.word.").is_empty());
+    assert!(d.harness.state().session.project.transcripts.is_empty(), "the transcript is gone");
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    d.frames(3);
+    assert_eq!(d.ids("text.transcript.word.").len(), 4, "undo brings it back");
+}

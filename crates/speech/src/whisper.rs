@@ -50,6 +50,9 @@ const MAX_ALIGNMENT_HEADS: usize = 4_096;
 /// Windows decoded together. More is faster per window until the memory they hold (about 170 MB each
 /// in the small model, and the encoder's attention while it runs) starts to matter.
 const BATCH: usize = 4;
+/// Most tokens of a prompt: with the three that start the transcript and up to 224 sampled, the
+/// decoder's 448 positions are never reached.
+const MAX_PROMPT_TOKENS: usize = 150;
 /// A window is cut at the quietest moment between this many frames (20 s) and a full window.
 const MIN_WINDOW_FRAMES: usize = 2_000;
 /// The quiet moment is judged over this many frames (0.3 s).
@@ -219,6 +222,7 @@ impl Whisper {
         m: &mut Model,
         xa: &Tensor,
         prompt: &[u32],
+        sot_at: usize,
         b: usize,
         alive: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<(Vec<u32>, f32, f32)>, SpeechError> {
@@ -231,7 +235,7 @@ impl Whisper {
         let mut cur: Vec<Vec<f32>> = Vec::with_capacity(b);
         for (i, ns) in no_speech.iter_mut().enumerate() {
             // no-speech probability from the start-of-transcript position
-            let first = Model::logits_at(&logits, i, 0).map_err(merr)?;
+            let first = Model::logits_at(&logits, i, sot_at).map_err(merr)?;
             *ns = self.tok.no_speech.map(|t| softmax_at(&first, t as usize)).unwrap_or(0.0);
             cur.push(Model::logits_at(&logits, i, prompt.len() - 1).map_err(merr)?);
         }
@@ -387,7 +391,17 @@ impl Transcriber for Whisper {
             if trace {
                 eprintln!("encode {b} windows {:.3}s", clock.elapsed().as_secs_f64());
             }
-            let mut prompt = vec![self.tok.sot];
+            // the prompt text, as what came before: <|startofprev|> and its tokens ahead of the usual start
+            let mut prompt = Vec::new();
+            if let (Some(text), Some(prev)) = (opts.prompt.as_deref().filter(|t| !t.trim().is_empty()), self.tok.start_of_prev) {
+                let ids = self.tok.encode(text, MAX_PROMPT_TOKENS);
+                if !ids.is_empty() {
+                    prompt.push(prev);
+                    prompt.extend(ids);
+                }
+            }
+            let sot_at = prompt.len();
+            prompt.push(self.tok.sot);
             if self.tok.multilingual() {
                 if language.is_none() {
                     // from the first window
@@ -398,7 +412,7 @@ impl Transcriber for Whisper {
                 prompt.push(self.tok.transcribe);
             }
             let mut alive = || progress(frac * 0.95, "Transcribing");
-            let decoded = self.decode_batch(&mut m, &xa, &prompt, b, &mut alive)?;
+            let decoded = self.decode_batch(&mut m, &xa, &prompt, sot_at, b, &mut alive)?;
             if trace {
                 eprintln!("decode {:?} tokens {:.3}s", decoded.iter().map(|d| d.0.len()).collect::<Vec<_>>(), clock.elapsed().as_secs_f64());
             }
