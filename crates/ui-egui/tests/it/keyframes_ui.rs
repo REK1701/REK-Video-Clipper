@@ -727,3 +727,20 @@ fn a_line_separates_added_effects_from_the_fixed_ones() {
     );
     assert!(tint[1] > blur[1], "one line, above all the added effects");
 }
+
+/// The Program monitor draws the route of the selected clip's Position from its first keyframe to
+/// its last: a square for each keyframe, registered for automation.
+#[test]
+fn the_program_monitor_shows_the_motion_path_of_the_selected_clip() {
+    let (mut d, clip) = Driver::demo();
+    let squares = |d: &mut Driver| {
+        let v = d.ok("ui.elements", json!({"prefix": format!("program.motionPath.{}.keyframe.", clip.id)}));
+        v.as_array().unwrap().len()
+    };
+    d.seek(1.0);
+    d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "position"}));
+    assert_eq!(squares(&mut d), 0, "one keyframe is no route");
+    d.seek(2.0);
+    d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "position"}));
+    assert_eq!(squares(&mut d), 2, "a square for each of the two keyframes");
+}

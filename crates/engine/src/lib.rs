@@ -31,6 +31,7 @@ mod marker_export;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
+mod media_queue;
 pub mod media_watch;
 pub mod mixer;
 pub mod multicam;
@@ -1469,6 +1470,9 @@ mod work_area_tests;
 
 #[cfg(test)]
 mod source_placement_tests;
+
+#[cfg(test)]
+mod clip_mismatch_tests;
 
 #[cfg(test)]
 mod frame_export_tests;

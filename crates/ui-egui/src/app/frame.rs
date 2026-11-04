@@ -112,11 +112,17 @@ impl FilmcraftApp {
         let job_w = if job.is_some() { STATUS_JOB_W } else { 0.0 };
         let (hint, color) = if !self.ui.status.is_empty() { (self.ui.status.clone(), t.text) } else { (self.hint_text(), t.text_dim) };
         let room = egui::Rect::from_min_max(sb.min, egui::pos2((sb.max.x - job_w).max(sb.min.x + 40.0), sb.max.y));
-        ui.painter().with_clip_rect(room).text(egui::pos2(sb.min.x + 12.0, sb.center().y), egui::Align2::LEFT_CENTER, hint, Tokens::ui(STATUS_TEXT), color);
+        // the bar goes under the text, so a click on the text selects it and one beside it dismisses the message
         let resp = ui.interact(room, egui::Id::unique("status-bar"), egui::Sense::click());
         if resp.clicked() {
             self.ui.status.clear();
         }
+        // A label, not painted text, so a path or an error can be selected and copied (#2295); a message
+        // too long for the room ends in "…" before the running job's progress.
+        let text = egui::Rect::from_min_max(egui::pos2(sb.min.x + 12.0, sb.min.y), egui::pos2((room.max.x - 8.0).max(sb.min.x + 12.0), sb.max.y));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(text).id_salt("status-text").layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let shown = row.add(egui::Label::new(egui::RichText::new(&hint).font(Tokens::ui(STATUS_TEXT)).color(color)).selectable(true).truncate());
+        self.auto.add("status.text", shown.rect, &hint);
         if let Some(job) = job {
             self.job_status(ui, sb, &t, &job);
         }

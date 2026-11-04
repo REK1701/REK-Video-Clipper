@@ -246,23 +246,28 @@ pub(super) fn draw_clip(
         draw_waveform(app, p, body, it, track_ch, Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2));
     }
     let clip_p = p.with_clip_rect(body.shrink2(vec2(1.0, 0.0)).intersect(p.clip_rect()));
-    // name band
+    // name band (View ▸ the wrench menu's Show Video Names / Show Audio Names): a hidden name keeps
+    // the multicam angle and the speed, which say something the name does not
+    let names = if kind == TrackKind::Video { app.ui.timeline.show_video_names } else { app.ui.timeline.show_audio_names };
     if w > 24.0 {
-        let mut label = it.name.clone();
+        let mut label = if names { it.name.clone() } else { String::new() };
         if let Some(m) = it.multicam.filter(|m| m.enabled) {
             let cam = app.session.project.sequence(it.item).and_then(|q| q.cameras().cameras.get(m.angle as usize).map(|c| c.name.clone()));
-            label = format!("[MC{}] {}", m.angle + 1, cam.unwrap_or(label));
+            label = if names { format!("[MC{}] {}", m.angle + 1, cam.unwrap_or(label)) } else { format!("[MC{}]", m.angle + 1) };
         }
         if (it.speed - 1.0).abs() > 1e-6 || it.reverse {
-            label = format!("{label} [{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
+            let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
+            label = if label.is_empty() { speed } else { format!("{label} {speed}") };
         }
-        clip_p.text(
-            pos2(body.min.x + 6.0, body.min.y + 8.5),
-            Align2::LEFT_CENTER,
-            label,
-            Tokens::ui(11.5),
-            if it.enabled { Color32::from_rgb(0xd9, 0xd9, 0xd9) } else { t.text_faint },
-        );
+        if !label.is_empty() {
+            clip_p.text(
+                pos2(body.min.x + 6.0, body.min.y + 8.5),
+                Align2::LEFT_CENTER,
+                label,
+                Tokens::ui(11.5),
+                if it.enabled { Color32::from_rgb(0xd9, 0xd9, 0xd9) } else { t.text_faint },
+            );
+        }
     }
     // fx badge right-aligned in the header (italic-ish "fx")
     if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
