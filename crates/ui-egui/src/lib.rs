@@ -139,6 +139,8 @@ pub enum Dialog {
 #[derive(Default)]
 pub struct Playback {
     pub playing: bool,
+    /// A Text to Speech preview is sounding on the output (it plays without `playing`).
+    pub tts_preview: bool,
     pub speed: f64,
     pub looping: bool,
     /// Monotonic host time (s) and timeline tick when playback (re)started.

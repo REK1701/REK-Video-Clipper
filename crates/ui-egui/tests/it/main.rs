@@ -58,6 +58,7 @@ mod remix_ui;
 mod render_dialog_ui;
 mod scene_label_ui;
 mod scripted;
+mod scrub_stop_ui;
 mod sequence_tabs_ui;
 mod sequence_ui;
 mod settings_ui;
