@@ -171,6 +171,7 @@ fn source_transcript(app: &FilmcraftApp) -> Option<(ItemId, rt::Transcript)> {
 /// Start the worker: load the model if it is not running, then (when `ask` is given) search.
 fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
     let placement = crate::panels::rek_models::placement(app);
+    let stop_programs_in = app.hooks.stop_programs_in;
     let ai = &mut app.rek.ai;
     let Some(model) = ai.models.iter().find(|m| m.name == ai.model).cloned() else {
         ai.chat.push(Chat {
@@ -199,7 +200,10 @@ fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
                 None => {
                     let exe = paths::llama_server().ok_or("The built-in AI engine (llama-server) is missing from this installation.")?;
                     if let Some(d) = exe.parent() {
-                        llm::sweep_orphans(d);
+                        // helpers a crashed session left running from this folder (no PowerShell: see platform::system)
+                        if let Some(stop) = stop_programs_in {
+                            stop(d, "llama-server.exe");
+                        }
                     }
                     // which card (or the CPU) it runs on, from the choice made on the models page
                     let devices = gpu::list_devices(&exe);

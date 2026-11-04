@@ -49,6 +49,11 @@ pub struct HostHooks {
     pub pick_files: Option<Box<dyn FnMut(&[&str]) -> Vec<String>>>,
     /// The cursor in physical screen pixels. Where the windowing layer reports no pointer while files are dragged in from the OS (Windows), a drop is placed where this says it landed.
     pub cursor_screen_position: Option<Box<dyn Fn() -> Option<(i32, i32)>>>,
+    /// Free bytes on the drive that holds a folder (the model download checks the room first), when the OS says.
+    /// A plain function, so a background thread can take a copy.
+    pub free_disk_space: Option<fn(&std::path::Path) -> Option<u64>>,
+    /// Stop the programs of a given name that run from inside a folder (the AI engine a crashed session left behind).
+    pub stop_programs_in: Option<fn(&std::path::Path, &str) -> usize>,
     pub pick_save: Option<Box<dyn FnMut(&str) -> Option<String>>>,
     pub pick_open_project: Option<Box<dyn FnMut() -> Option<String>>>,
     /// Save dialog with a filter: (filter name, extensions, suggested file name) → path. The

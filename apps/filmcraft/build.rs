@@ -20,9 +20,10 @@ mod windows {
     pub fn embed_resources() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/rek-brand/REK_Video_Clipper.ico")
+            .set("CompanyName", "REK Programs")
             .set("ProductName", "REK Video Clipper")
             .set("FileDescription", "REK Video Clipper video editor")
-            .set("LegalCopyright", "Copyright (c) the FilmCraft contributors. MIT OR Apache-2.0.")
+            .set("LegalCopyright", "Copyright (c) REK Programs and the FilmCraft contributors. MIT OR Apache-2.0.")
             .set("OriginalFilename", "REK Video Clipper.exe")
             .set("InternalName", "REK Video Clipper");
         if let Err(e) = res.compile() {

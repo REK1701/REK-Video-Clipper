@@ -238,26 +238,6 @@ pub fn parse_link(text: &str) -> Option<(String, Option<String>)> {
 
 // ------------------------------------------------------------------ downloading
 
-/// Free space on the drive that holds `dir`, in bytes, when Windows will say (None otherwise).
-pub fn free_space(dir: &Path) -> Option<u64> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let drive = dir.to_string_lossy().chars().next().filter(|c| c.is_ascii_alphabetic())?;
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &format!("(Get-PSDrive -Name {drive}).Free")])
-            .creation_flags(0x0800_0000)
-            .output()
-            .ok()?;
-        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        None
-    }
-}
-
 /// Download `file` of `repo` into `dest_dir` as `<name>.part`, then check it and give it its name.
 /// A `.part` left by an earlier try is continued. `on(done, total)` reports the bytes so far.
 pub fn download(repo: &str, file: &RepoFile, dest_dir: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(u64, u64)) -> Result<PathBuf, String> {

@@ -417,19 +417,6 @@ pub fn find_sections(
     Ok((message, matches))
 }
 
-/// Stop llama-server processes left over from a crashed session (only those running from `dir`).
-pub fn sweep_orphans(dir: &Path) {
-    let esc = dir.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "Get-Process -Name llama-server -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{esc}\\*' }} | Stop-Process -Force -ErrorAction SilentlyContinue"
-    );
-    let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-    #[cfg(windows)]
-    c.creation_flags(0x0800_0000);
-    let _ = c.output();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

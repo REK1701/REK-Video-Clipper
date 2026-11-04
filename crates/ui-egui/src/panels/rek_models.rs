@@ -239,6 +239,7 @@ fn start_download(app: &mut FilmcraftApp, repo: &str, path: &str, known: Option<
     m.dl = Some(Download { rx, cancel: cancel.clone(), name, done: 0, total: 0 });
     let (repo, path) = (repo.to_string(), path.to_string());
     let dir = paths::shared_llm_dir();
+    let free_disk_space = app.hooks.free_disk_space;
     std::thread::spawn(move || {
         let tx2 = tx.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<PathBuf, String> {
@@ -247,7 +248,7 @@ fn start_download(app: &mut FilmcraftApp, repo: &str, path: &str, known: Option<
                 None => models::repo_files(&repo)?.into_iter().find(|f| f.path == path).ok_or_else(|| format!("{path} was not found in {repo}."))?,
             };
             let part = std::fs::metadata(dir.join(format!("{}.part", file.name))).map(|m| m.len()).unwrap_or(0);
-            if let Some(free) = models::free_space(&dir)
+            if let Some(free) = free_disk_space.and_then(|f| f(&dir))
                 && free + part < file.size + (1 << 30)
             {
                 return Err(format!(
