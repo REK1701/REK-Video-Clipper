@@ -36,6 +36,10 @@ struct Attention {
     heads: usize,
     /// cached keys/values (self-attention: grows; cross-attention: the audio's, computed once)
     cache: Option<(Tensor, Tensor)>,
+    /// Cross-attention: the cached keys transposed (b, heads, head size, frames) and contiguous, made
+    /// once with the cache: transposing and copying them again for every token cost more than the
+    /// attention itself.
+    cache_kt: Option<Tensor>,
 }
 
 impl Attention {
@@ -47,6 +51,7 @@ impl Attention {
             out: candle_nn::linear(d, d, vb.pp("out_proj"))?,
             heads,
             cache: None,
+            cache_kt: None,
         })
     }
 
@@ -62,6 +67,7 @@ impl Attention {
         let (_, t, d) = x.dims3()?;
         let dh = d / self.heads;
         let q = (self.split(&self.q.forward(x)?)? * (dh as f64).powf(-0.5))?;
+        let mut kt_cached = None;
         let (k, v) = match kv {
             None => {
                 let k = self.split(&self.k.forward(x)?)?;
@@ -78,18 +84,27 @@ impl Attention {
                 }
             }
             Some(xa) => match (&self.cache, cached) {
-                (Some((k, v)), true) => (k.clone(), v.clone()),
+                (Some((k, v)), true) => {
+                    kt_cached = self.cache_kt.clone();
+                    (k.clone(), v.clone())
+                }
                 _ => {
                     let k = self.split(&self.k.forward(xa)?)?;
                     let v = self.split(&self.v.forward(xa)?)?;
                     if cached {
                         self.cache = Some((k.clone(), v.clone()));
+                        self.cache_kt = Some(k.transpose(2, 3)?.contiguous()?);
+                        kt_cached = self.cache_kt.clone();
                     }
                     (k, v)
                 }
             },
         };
-        let mut qk = q.matmul(&k.transpose(2, 3)?.contiguous()?)?;
+        let kt = match kt_cached {
+            Some(kt) => kt,
+            None => k.transpose(2, 3)?.contiguous()?,
+        };
+        let mut qk = q.matmul(&kt)?;
         if let Some(m) = mask {
             qk = qk.broadcast_add(m)?;
         }
@@ -143,6 +158,7 @@ impl Block {
         self.attn.cache = None;
         if let Some((c, _)) = &mut self.cross {
             c.cache = None;
+            c.cache_kt = None;
         }
     }
 }
