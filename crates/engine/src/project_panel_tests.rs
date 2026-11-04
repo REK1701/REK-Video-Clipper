@@ -436,3 +436,23 @@ fn new_items_land_in_the_bin_the_panel_is_in() {
     let r = s.execute("file.newBarsAndTone", json!({"seconds": 1.0})).unwrap();
     assert_eq!(parent_of(&s, r["item"].as_u64().unwrap()), Some(s.project.root.id.0));
 }
+
+/// An interchange document imported while the panel is inside a bin puts its sequence in that bin.
+#[test]
+fn an_imported_document_lands_in_the_bin_the_panel_is_in() {
+    let mut s = demo();
+    let bin = filmcraft_project::BinId(bin_of(&s, media(&s)[0]));
+    s.state.project_bin = Some(bin);
+    let dir = std::env::temp_dir().join(format!("fc-import-bin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("cut.edl");
+    std::fs::write(
+        &doc,
+        "TITLE: Cut\nFCM: NON-DROP FRAME\n\n001  AX       V     C        00:00:00:00 00:00:01:00 01:00:00:00 01:00:01:00\n* FROM CLIP NAME: shot.mov\n",
+    )
+    .unwrap();
+    let r = s.execute("file.import", json!({"paths": [doc.to_string_lossy()]})).unwrap();
+    let seq = r["sequences"][0]["sequence"].as_u64().or_else(|| r["sequences"][0].as_u64()).unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(s.project.root.parent_of(ItemId(seq)).map(|b| b.0), Some(bin.0), "the imported sequence is in the open bin");
+    let _ = std::fs::remove_dir_all(&dir);
+}

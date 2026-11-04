@@ -22,7 +22,7 @@ use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
 use crate::common::{
-    Builder, MediaSpec, base_item, empty_sequence, file_name, generator_of, item_media, path_to_file_url, rate_from_f64, relative_path, resolve_path,
+    Builder, MAX_RATE, MediaSpec, base_item, empty_sequence, file_name, generator_of, item_media, path_to_file_url, rate_from_f64, relative_path, resolve_path,
     settings_for, transition_effect, transition_name,
 };
 use crate::{Error, ExportOptions, Format, ImportOptions, Imported, Report, Result};
@@ -50,6 +50,15 @@ fn read_rt(v: &Value) -> Option<Tick> {
         return Some(Tick::from_rational(value as i64, r.den, r.num));
     }
     Some(Tick((value * TICKS_PER_SECOND as f64 * r.den as f64 / r.num as f64).round() as i64))
+}
+
+/// Whether any `rate` in the document is beyond what [`rate_from_f64`] accepts.
+fn has_absurd_rate(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m.iter().any(|(k, x)| if k == "rate" { x.as_f64().is_some_and(|r| r > MAX_RATE as f64) } else { has_absurd_rate(x) }),
+        Value::Array(a) => a.iter().any(has_absurd_rate),
+        _ => false,
+    }
 }
 
 fn read_rate(v: &Value) -> Option<FrameRate> {
@@ -402,6 +411,11 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
     if timelines.is_empty() {
         return Err(Error::parse(Format::Otio, format!("no Timeline in a {} document", schema(&v))));
     }
+    if has_absurd_rate(&v) {
+        report.warn(format!(
+            "an OTIO rate above {MAX_RATE} per second is not a frame rate; the default 24 fps was used (this includes audio sample rates above it, such as DSD)"
+        ));
+    }
     let mut imp = Imp { b: Builder::new(&name_of(&v)), opts, report, links: HashMap::new(), groups: HashMap::new() };
     if imp.b.p.name.is_empty() {
         imp.b.p.name = "Imported OTIO".into();
@@ -426,9 +440,15 @@ fn collect_timelines<'v>(v: &'v Value, out: &mut Vec<&'v Value>) {
     }
 }
 
+/// Whether a sequence can run at `rate`: an item at an audio sample rate (a gap or clip at 48000 is
+/// valid OTIO) is skipped, since no sequence runs at 48000 fps.
+fn sequence_rate(rate: FrameRate) -> bool {
+    settings_for(rate, 1920, 1080, false).validate().is_ok()
+}
+
 fn first_rate(v: &Value) -> Option<FrameRate> {
     if let Some(sr) = v.get("source_range").filter(|s| !s.is_null()) {
-        return sr.get("duration").and_then(read_rate);
+        return sr.get("duration").and_then(read_rate).filter(|&r| sequence_rate(r));
     }
     v.get("children").and_then(Value::as_array).into_iter().flatten().find_map(first_rate)
 }

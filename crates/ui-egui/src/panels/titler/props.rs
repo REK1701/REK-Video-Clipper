@@ -254,7 +254,7 @@ fn text_rows(ui: &mut egui::Ui, cx: &mut Cx) {
     }
     TEXT_FIELD_RECT.with(|r| r.set(Some((field.rect, text))));
     let family = cx.s("font");
-    let families = filmcraft_text::families();
+    let families = filmcraft_text::picker_families();
     let styles_of = |fam: &str| families.iter().find(|(f, _)| f == fam).map(|(_, s)| s.clone()).unwrap_or_default();
     ui.horizontal(|ui| {
         cx.label(ui, "Font Family");

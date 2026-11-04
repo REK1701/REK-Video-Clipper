@@ -295,7 +295,7 @@ fn text_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, look: &Look, cmd: Cmd
                 filmcraft_text::fonts::scan_system();
             }
             // names starting with '.' are macOS-private system faces
-            for (f, _) in filmcraft_text::families().into_iter().filter(|(f, _)| !f.starts_with('.')) {
+            for (f, _) in filmcraft_text::picker_families().into_iter().filter(|(f, _)| !f.starts_with('.')) {
                 let resp = ui.selectable_label(f.eq_ignore_ascii_case(&look.font), &f);
                 let visible = resp.rect.intersect(ui.clip_rect());
                 if visible.is_positive() {

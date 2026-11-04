@@ -22,7 +22,7 @@
 //! heading's `FPS`, `End` exclusive. Values never contain tabs or line breaks (they are replaced by
 //! spaces). Lines end with CR LF (Avid's own files); the reader accepts LF and CR too.
 
-use filmcraft_project::{ItemId, ItemKind, MediaRef, Project};
+use filmcraft_project::{ItemId, MediaRef, Project};
 use filmcraft_time::{FrameRate, Tick, format_timecode_frames, parse_timecode};
 
 /// A parsed or to-be-written ALE file.
@@ -45,7 +45,13 @@ impl AleDoc {
     }
     /// The heading's frame rate (`FPS`).
     pub fn rate(&self) -> Option<FrameRate> {
-        self.heading("FPS").and_then(|f| f.trim().parse::<f64>().ok()).map(FrameRate::from_f64)
+        let f = self.heading("FPS").and_then(|f| f.trim().parse::<f64>().ok())?;
+        // Reject NaN, infinite, non-positive and absurdly large rates (`from_f64` saturates or yields 0/1 for them).
+        if !f.is_finite() || f <= 0.0 || f > 100_000.0 {
+            return None;
+        }
+        let r = FrameRate::from_f64(f);
+        (r.num > 0 && r.den > 0).then_some(r)
     }
 }
 
@@ -77,12 +83,9 @@ fn video_format(height: u32) -> &'static str {
 /// frame rate is the first video item's (24 fps when there is none).
 pub fn export_items(p: &Project, items: &[ItemId]) -> AleDoc {
     let media_of = |id: ItemId| -> Option<(&filmcraft_project::MediaClip, Tick, Tick)> {
-        let it = p.item(id)?;
-        match &it.kind {
-            ItemKind::Media(m) => Some((m, Tick::ZERO, m.duration())),
-            ItemKind::Subclip { parent, range, .. } => p.item(*parent)?.as_media().map(|m| (m, range.start, range.duration)),
-            _ => None,
-        }
+        let (_, m, range) = p.resolve_media(id)?;
+        let (start, dur) = range.map_or((Tick::ZERO, m.duration()), |r| (r.start, r.duration));
+        Some((m, start, dur))
     };
     let rows_src: Vec<ItemId> = items.iter().copied().filter(|i| media_of(*i).is_some()).collect();
     let first_video = rows_src.iter().find_map(|i| media_of(*i).and_then(|(m, ..)| m.info.video.as_ref().map(|v| (v.frame_rate, v.height))));
@@ -203,7 +206,7 @@ pub fn row_range(doc: &AleDoc, row: usize) -> Option<(Tick, Tick)> {
 mod tests {
     use super::*;
     use filmcraft_media::{AudioStreamInfo, MediaInfo, MediaKind, VideoStreamInfo};
-    use filmcraft_project::{Label, MediaClip};
+    use filmcraft_project::{ItemKind, Label, MediaClip};
     use filmcraft_time::TimeRange;
 
     fn media(p: &mut Project, name: &str, rate: FrameRate, seconds: i64, tc: Option<i64>, audio: u32) -> ItemId {
