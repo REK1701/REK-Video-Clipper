@@ -1,9 +1,12 @@
 //! Whisper speech recognition in pure Rust (candle, CPU).
 //!
-//! Transcription follows the procedure described with the model (sequential 30-second windows):
+//! Transcription follows the procedure described with the model, on windows of up to 30 seconds:
 //!
+//! 0. The clip is cut into windows at its quietest moments, so no word is split ([`plan_windows`]),
+//!    and several windows are decoded together ([`BATCH`]): the decoder's time per token is mostly
+//!    fixed per operation, so four windows cost little more than one.
 //! 1. The whole clip's log-mel spectrogram is computed once ([`crate::mel`]), padded with 30 s of
-//!    silence. A window of 3000 frames starting at `seek` is encoded.
+//!    silence. Each window's 3000 frames are encoded (a short window is padded with silence).
 //! 2. **Language**: unless given, the first window's decoder logits after `<|startoftranscript|>`
 //!    are compared over the language tokens and the most likely language is used.
 //! 3. **Decoding** is greedy with timestamp tokens: the first token must be a timestamp (≤ 1 s),
@@ -11,7 +14,7 @@
 //!    probability beats the best text token, and special tokens are suppressed. Windows whose
 //!    `<|nospeech|>` probability exceeds 0.6 while the text is improbable are skipped. A loop
 //!    guard stops a window that keeps repeating itself.
-//! 4. `seek` advances to the last complete timestamp pair (or the whole window).
+//! 4. The whole decoded text of the window is kept (the window ends in a pause).
 //! 5. **Word timestamps**: the window's text tokens are run once more through the decoder
 //!    (`<|notimestamps|>` prompt) and the cross-attention logits of the model's alignment heads
 //!    (`generation_config.json`; default: every head of the second half of the decoder) are
@@ -39,12 +42,58 @@ use tokenizer::Tokenizer;
 
 /// Mel frames per window (30 s).
 const N_FRAMES: usize = 3000;
-/// Mel frames per timestamp step (0.02 s).
-const FRAMES_PER_TS: usize = 2;
 const SAMPLES_PER_FRAME: usize = crate::mel::HOP;
 const MAX_TOKENS: usize = 224;
 /// More than the total alignment heads in any published Whisper architecture.
 const MAX_ALIGNMENT_HEADS: usize = 4_096;
+
+/// Windows decoded together. More is faster per window until the memory they hold (about 170 MB each
+/// in the small model, and the encoder's attention while it runs) starts to matter.
+const BATCH: usize = 4;
+/// A window is cut at the quietest moment between this many frames (20 s) and a full window.
+const MIN_WINDOW_FRAMES: usize = 2_000;
+/// The quiet moment is judged over this many frames (0.3 s).
+const QUIET_SPAN: usize = 30;
+
+/// One stretch of the clip decoded as a window: `len` mel frames (10 ms each) from `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Window {
+    start: usize,
+    len: usize,
+}
+
+/// Cut `content_frames` of audio into windows of at most 30 s. A window that does not reach the end
+/// is cut at the quietest 0.3 s (average level, from `db`, the 10 ms levels of the audio) in its last
+/// ten seconds, so the cut falls in a pause and no word is split: the windows are then independent,
+/// and can be decoded together.
+fn plan_windows(db: &[f32], content_frames: usize) -> Vec<Window> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < content_frames {
+        let left = content_frames - start;
+        if left <= N_FRAMES {
+            out.push(Window { start, len: left });
+            break;
+        }
+        // the quietest stretch whose middle lies in [start + MIN_WINDOW_FRAMES, start + N_FRAMES]
+        let (mut best, mut best_level) = (start + N_FRAMES, f32::INFINITY);
+        for mid in (start + MIN_WINDOW_FRAMES)..=(start + N_FRAMES) {
+            let a = mid.saturating_sub(QUIET_SPAN / 2);
+            let b = (a + QUIET_SPAN).min(db.len());
+            if a >= b {
+                continue;
+            }
+            let level = db[a..b].iter().sum::<f32>() / (b - a) as f32;
+            // later wins a tie: the longer window
+            if level <= best_level {
+                (best, best_level) = (mid, level);
+            }
+        }
+        out.push(Window { start, len: best - start });
+        start = best;
+    }
+    out
+}
 
 fn merr(e: candle_core::Error) -> SpeechError {
     SpeechError::Model(e.to_string())
@@ -86,15 +135,16 @@ impl Whisper {
         self.tok.languages.iter().map(|l| l.0.clone()).collect()
     }
 
-    fn window(mel: &[f32], n_mels: usize, frames: usize, seek: usize) -> Vec<f32> {
-        let mut w = vec![0f32; n_mels * N_FRAMES];
+    /// The window's mel frames, 3000 of them: the window's own `len` frames, then silence.
+    fn window_mel(mel: &[f32], silence: &[f32], n_mels: usize, frames: usize, w: Window) -> Vec<f32> {
+        let mut out = vec![0f32; n_mels * N_FRAMES];
         for m in 0..n_mels {
-            let end = (seek + N_FRAMES).min(frames);
-            if seek < end {
-                w[m * N_FRAMES..m * N_FRAMES + end - seek].copy_from_slice(&mel[m * frames + seek..m * frames + end]);
-            }
+            let row = &mut out[m * N_FRAMES..(m + 1) * N_FRAMES];
+            let n = w.len.min(N_FRAMES).min(frames.saturating_sub(w.start));
+            row[..n].copy_from_slice(&mel[m * frames + w.start..m * frames + w.start + n]);
+            row[n..].fill(silence.get(m).copied().unwrap_or(0.0));
         }
-        w
+        out
     }
 
     fn detect_language(&self, m: &mut Model, xa: &Tensor) -> Result<String, SpeechError> {
@@ -160,34 +210,68 @@ impl Whisper {
         }
     }
 
-    /// Greedy decode of one window. Returns sampled tokens (no prompt, no end-of-text), the mean
-    /// log-probability and the no-speech probability.
-    fn decode_window(&self, m: &mut Model, xa: &Tensor, prompt: &[u32]) -> Result<(Vec<u32>, f32, f32), SpeechError> {
+    /// Greedy decode of `b` windows together (`xa` is their audio, (b, frames, d)). Returns, for each,
+    /// the sampled tokens (no prompt, no end-of-text), the mean log-probability and the no-speech
+    /// probability. A window that has ended keeps its place in the batch with a filler token, so every
+    /// step is the same shape. `alive` is asked every few steps and stops the decoding when false.
+    fn decode_batch(
+        &self,
+        m: &mut Model,
+        xa: &Tensor,
+        prompt: &[u32],
+        b: usize,
+        alive: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<(Vec<u32>, f32, f32)>, SpeechError> {
         m.decoder.reset();
-        let mut seq: Vec<u32> = Vec::new();
-        let (logits, _) = m.decoder.forward(prompt, xa, true, None).map_err(merr)?;
-        // no-speech probability from the start-of-transcript position
-        let first = logits.get(0).and_then(|l| l.get(0)).and_then(|l| l.to_vec1::<f32>()).map_err(merr)?;
-        let no_speech = self.tok.no_speech.map(|ns| softmax_at(&first, ns as usize)).unwrap_or(0.0);
-        let mut cur = Model::last_logits(&logits).map_err(merr)?;
-        let mut sum_lp = 0f32;
-        for _ in 0..MAX_TOKENS.min(m.cfg.max_target_positions / 2) {
-            let lp = log_softmax(&cur);
-            self.constrain(&mut cur, &seq, Some(50));
-            let next = argmax(&cur);
-            sum_lp += lp[next as usize];
-            if next == self.tok.eot {
-                break;
-            }
-            seq.push(next);
-            if repeating(&seq, self.tok.timestamp_begin) {
-                break;
-            }
-            let (logits, _) = m.decoder.forward(&[next], xa, true, None).map_err(merr)?;
-            cur = Model::last_logits(&logits).map_err(merr)?;
+        let ids: Vec<u32> = (0..b).flat_map(|_| prompt.iter().copied()).collect();
+        let ids = Tensor::from_vec(ids, (b, prompt.len()), &m.device).map_err(merr)?;
+        let (logits, _) = m.decoder.forward_ids(&ids, xa, true, None).map_err(merr)?;
+        let mut seqs: Vec<Vec<u32>> = vec![Vec::new(); b];
+        let mut no_speech = vec![0f32; b];
+        let mut cur: Vec<Vec<f32>> = Vec::with_capacity(b);
+        for (i, ns) in no_speech.iter_mut().enumerate() {
+            // no-speech probability from the start-of-transcript position
+            let first = Model::logits_at(&logits, i, 0).map_err(merr)?;
+            *ns = self.tok.no_speech.map(|t| softmax_at(&first, t as usize)).unwrap_or(0.0);
+            cur.push(Model::logits_at(&logits, i, prompt.len() - 1).map_err(merr)?);
         }
-        let avg = sum_lp / (seq.len() + 1) as f32;
-        Ok((seq, avg, no_speech))
+        let mut sum_lp = vec![0f32; b];
+        let mut done = vec![false; b];
+        for step in 0..MAX_TOKENS.min(m.cfg.max_target_positions / 2) {
+            if step % 8 == 0 && !alive() {
+                return Err(SpeechError::Cancelled);
+            }
+            let mut next = vec![self.tok.eot; b];
+            for i in 0..b {
+                if done[i] {
+                    continue;
+                }
+                let lp = log_softmax(&cur[i]);
+                self.constrain(&mut cur[i], &seqs[i], Some(50));
+                let token = argmax(&cur[i]);
+                sum_lp[i] += lp[token as usize];
+                if token == self.tok.eot {
+                    done[i] = true;
+                    continue;
+                }
+                seqs[i].push(token);
+                next[i] = token;
+                if repeating(&seqs[i], self.tok.timestamp_begin) {
+                    done[i] = true;
+                }
+            }
+            if done.iter().all(|d| *d) {
+                break;
+            }
+            let ids = Tensor::from_vec(next, (b, 1), &m.device).map_err(merr)?;
+            let (logits, _) = m.decoder.forward_ids(&ids, xa, true, None).map_err(merr)?;
+            for (i, c) in cur.iter_mut().enumerate() {
+                if !done[i] {
+                    *c = Model::logits_at(&logits, i, 0).map_err(merr)?;
+                }
+            }
+        }
+        Ok(seqs.into_iter().zip(sum_lp).zip(no_speech).map(|((seq, lp), ns)| (seq.clone(), lp / (seq.len() + 1) as f32, ns)).collect())
     }
 }
 
@@ -282,65 +366,64 @@ impl Transcriber for Whisper {
             return Err(SpeechError::Model(format!("the model does not know the language `{}`", language.unwrap_or_default())));
         }
         let mut words: Vec<Word> = Vec::new();
-        let mut seek = 0usize;
-        while seek < content_frames {
-            let frac = seek as f32 / content_frames.max(1) as f32;
+        let db = crate::vad::frame_db(audio);
+        let windows = plan_windows(&db, content_frames);
+        // the log-mel value of silence in every bin, from the padding at the end
+        let silence: Vec<f32> = (0..n_mels).map(|m| mel.get(m * frames + frames.saturating_sub(1)).copied().unwrap_or(0.0)).collect();
+        let batch = std::env::var("FILMCRAFT_SPEECH_BATCH").ok().and_then(|v| v.parse::<usize>().ok()).filter(|b| *b > 0).unwrap_or(BATCH);
+        let mut done_frames = 0usize;
+        for group in windows.chunks(batch) {
+            let frac = done_frames as f32 / content_frames.max(1) as f32;
             if !progress(frac * 0.95, &format!("Transcribing {:.0}%", frac * 100.0)) {
                 return Err(SpeechError::Cancelled);
             }
-            let seg_frames = N_FRAMES.min(content_frames - seek);
-            let win = Self::window(&mel, n_mels, frames, seek);
-            let x = Tensor::from_vec(win, (1, n_mels, N_FRAMES), &m.device).map_err(merr)?;
+            let b = group.len();
+            let mut input = Vec::with_capacity(b * n_mels * N_FRAMES);
+            for w in group {
+                input.extend(Self::window_mel(&mel, &silence, n_mels, frames, *w));
+            }
+            let x = Tensor::from_vec(input, (b, n_mels, N_FRAMES), &m.device).map_err(merr)?;
             let xa = m.encoder.forward(&x).map_err(merr)?;
             if trace {
-                eprintln!("encode {:.3}s", clock.elapsed().as_secs_f64());
+                eprintln!("encode {b} windows {:.3}s", clock.elapsed().as_secs_f64());
             }
             let mut prompt = vec![self.tok.sot];
             if self.tok.multilingual() {
                 if language.is_none() {
-                    language = Some(self.detect_language(&mut m, &xa)?);
+                    // from the first window
+                    language = Some(self.detect_language(&mut m, &xa.narrow(0, 0, 1).map_err(merr)?)?);
                 }
                 let lang = language.as_deref().unwrap_or("en");
                 prompt.push(self.tok.language_token(lang).unwrap_or(self.tok.sot + 1));
                 prompt.push(self.tok.transcribe);
             }
-            let (toks, avg_lp, no_speech) = self.decode_window(&mut m, &xa, &prompt)?;
+            let mut alive = || progress(frac * 0.95, "Transcribing");
+            let decoded = self.decode_batch(&mut m, &xa, &prompt, b, &mut alive)?;
             if trace {
-                eprintln!("decode {} tokens {:.3}s", toks.len(), clock.elapsed().as_secs_f64());
+                eprintln!("decode {:?} tokens {:.3}s", decoded.iter().map(|d| d.0.len()).collect::<Vec<_>>(), clock.elapsed().as_secs_f64());
             }
-            let skip = no_speech > 0.6 && avg_lp < -1.0;
-            // where the next window starts
-            let is_ts: Vec<bool> = toks.iter().map(|&t| self.tok.is_timestamp(t)).collect();
-            let single_ending = is_ts.len() >= 2 && !is_ts[is_ts.len() - 2] && is_ts[is_ts.len() - 1];
-            let last_pair = (1..is_ts.len()).rev().find(|&i| is_ts[i] && is_ts[i - 1]);
-            let advance = match last_pair {
-                Some(i) if !single_ending => ((toks[i - 1] - self.tok.timestamp_begin) as usize * FRAMES_PER_TS).clamp(1, seg_frames),
-                _ => seg_frames,
-            };
-            let text: Vec<u32> = toks.iter().copied().filter(|&t| t < self.tok.eot).collect();
-            if !skip && !text.is_empty() {
-                // the text up to the last complete segment (what `advance` covers)
-                let upto = match last_pair {
-                    Some(i) if !single_ending => i,
-                    _ => toks.len(),
-                };
-                let text: Vec<u32> = toks[..upto].iter().copied().filter(|&t| t < self.tok.eot).collect();
-                let mut aprompt = prompt.clone();
-                aprompt.push(self.tok.no_timestamps);
-                let times = align::align(&mut m, &xa, &aprompt, &text, self.tok.eot, &self.alignment_heads, seg_frames).map_err(merr)?;
-                let offset = seek * SAMPLES_PER_FRAME;
-                let limit = (seek + advance) * SAMPLES_PER_FRAME;
-                for (wtext, r) in tokenizer::group_words(&self.tok, &text) {
-                    let (s, e) = (times[r.start].0, times[r.end - 1].1);
-                    let a = (offset + s * SAMPLES_PER_FRAME).min(limit);
-                    let b = (offset + e * SAMPLES_PER_FRAME).min(limit).max(a);
-                    words.push(Word::new(wtext, sample_tick(a as i64), sample_tick(b as i64)));
+            for (i, (w, (toks, avg_lp, no_speech))) in group.iter().zip(decoded).enumerate() {
+                let skip = no_speech > 0.6 && avg_lp < -1.0;
+                let text: Vec<u32> = toks.iter().copied().filter(|&t| t < self.tok.eot).collect();
+                if !skip && !text.is_empty() {
+                    let mut aprompt = prompt.clone();
+                    aprompt.push(self.tok.no_timestamps);
+                    let xa_i = xa.narrow(0, i, 1).map_err(merr)?;
+                    let times = align::align(&mut m, &xa_i, &aprompt, &text, self.tok.eot, &self.alignment_heads, w.len).map_err(merr)?;
+                    let offset = w.start * SAMPLES_PER_FRAME;
+                    let limit = (w.start + w.len) * SAMPLES_PER_FRAME;
+                    for (wtext, r) in tokenizer::group_words(&self.tok, &text) {
+                        let (s, e) = (times[r.start].0, times[r.end - 1].1);
+                        let a = (offset + s * SAMPLES_PER_FRAME).min(limit);
+                        let b = (offset + e * SAMPLES_PER_FRAME).min(limit).max(a);
+                        words.push(Word::new(wtext, sample_tick(a as i64), sample_tick(b as i64)));
+                    }
                 }
+                done_frames += w.len;
             }
             if trace {
                 eprintln!("align {:.3}s", clock.elapsed().as_secs_f64());
             }
-            seek += advance;
         }
         let mut t = Transcript { language: language.unwrap_or_else(|| "en".into()), source: self.id.clone(), speakers: Vec::new(), words };
         t.normalize();
@@ -380,6 +463,52 @@ mod tests {
         let error = alignment_heads(&config(usize::MAX, usize::MAX), &serde_json::Value::Null).unwrap_err();
         assert!(error.to_string().contains("alignment-head"));
         assert_eq!(alignment_heads(&config(4, 6), &serde_json::Value::Null).unwrap().len(), 12);
+    }
+
+    /// 10 ms levels of speech at -20 dB with a pause (-80 dB) of `pause` frames at each place in `pauses`.
+    fn levels(total: usize, pauses: &[(usize, usize)]) -> Vec<f32> {
+        let mut db = vec![-20.0; total];
+        for &(at, n) in pauses {
+            db[at..at + n].fill(-80.0);
+        }
+        db
+    }
+
+    #[test]
+    fn windows_are_cut_in_the_pauses() {
+        // 80 s of speech with a pause at 24 s and one at 52 s
+        let db = levels(8_000, &[(2_400, 40), (5_200, 40)]);
+        let w = plan_windows(&db, 8_000);
+        let first_cut = w[0].start + w[0].len;
+        assert!((2_400..=2_440).contains(&first_cut), "the first cut is inside the pause at 24 s: {w:?}");
+        // the windows follow each other and cover everything, none longer than 30 s
+        assert_eq!(w.iter().map(|w| w.len).sum::<usize>(), 8_000);
+        assert!(w.windows(2).all(|p| p[0].start + p[0].len == p[1].start));
+        assert!(w.iter().all(|w| (1..=N_FRAMES).contains(&w.len)), "{w:?}");
+        // the second window ends in the second pause
+        assert!((5_200..=5_240).contains(&(w[1].start + w[1].len)), "{w:?}");
+    }
+
+    #[test]
+    fn windows_without_a_pause_are_full_and_a_short_clip_is_one_window() {
+        let db = levels(9_000, &[]);
+        let w = plan_windows(&db, 9_000);
+        assert!(w.iter().all(|w| w.len <= N_FRAMES) && w.iter().map(|w| w.len).sum::<usize>() == 9_000, "{w:?}");
+        assert_eq!(plan_windows(&levels(2_999, &[]), 2_999), vec![Window { start: 0, len: 2_999 }]);
+        assert_eq!(plan_windows(&levels(3_000, &[]), 3_000), vec![Window { start: 0, len: 3_000 }]);
+        assert!(plan_windows(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn a_short_window_is_padded_with_silence_not_the_next_audio() {
+        let (n_mels, frames) = (2, 4_000);
+        // bin 0 is 1.0 everywhere, bin 1 is 2.0; silence is -1 / -2
+        let mut mel = vec![1.0f32; frames];
+        mel.extend(vec![2.0f32; frames]);
+        let w = Whisper::window_mel(&mel, &[-1.0, -2.0], n_mels, frames, Window { start: 100, len: 500 });
+        assert_eq!(w.len(), n_mels * N_FRAMES);
+        assert_eq!((w[0], w[499], w[500], w[N_FRAMES - 1]), (1.0, 1.0, -1.0, -1.0));
+        assert_eq!((w[N_FRAMES], w[N_FRAMES + 499], w[N_FRAMES + 500]), (2.0, 2.0, -2.0));
     }
 
     #[test]

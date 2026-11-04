@@ -14,6 +14,16 @@
 use candle_core::{DType, Device, Module, Result, Tensor};
 use candle_nn::{Conv1d, Conv1dConfig, Embedding, LayerNorm, Linear, VarBuilder};
 
+/// A linear layer on (batch, tokens, d) as ONE matrix product of every row: candle multiplies each batch
+/// entry on its own, which reads the whole weight matrix once per entry; for the decoder's one-token
+/// steps that read is most of the time, and decoding several windows together shares it.
+fn linear(l: &Linear, x: &Tensor) -> Result<Tensor> {
+    match x.dims() {
+        [b, t, d] if *b > 1 => l.forward(&x.reshape((b * t, *d))?)?.reshape((*b, *t, ())),
+        _ => l.forward(x),
+    }
+}
+
 /// `config.json` fields we use.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Config {
@@ -66,12 +76,12 @@ impl Attention {
     fn forward(&mut self, x: &Tensor, kv: Option<&Tensor>, mask: Option<&Tensor>, cached: bool) -> Result<(Tensor, Tensor)> {
         let (_, t, d) = x.dims3()?;
         let dh = d / self.heads;
-        let q = (self.split(&self.q.forward(x)?)? * (dh as f64).powf(-0.5))?;
+        let q = (self.split(&linear(&self.q, x)?)? * (dh as f64).powf(-0.5))?;
         let mut kt_cached = None;
         let (k, v) = match kv {
             None => {
-                let k = self.split(&self.k.forward(x)?)?;
-                let v = self.split(&self.v.forward(x)?)?;
+                let k = self.split(&linear(&self.k, x)?)?;
+                let v = self.split(&linear(&self.v, x)?)?;
                 if cached {
                     let (k, v) = match &self.cache {
                         Some((pk, pv)) => (Tensor::cat(&[pk, &k], 2)?, Tensor::cat(&[pv, &v], 2)?),
@@ -89,8 +99,8 @@ impl Attention {
                     (k.clone(), v.clone())
                 }
                 _ => {
-                    let k = self.split(&self.k.forward(xa)?)?;
-                    let v = self.split(&self.v.forward(xa)?)?;
+                    let k = self.split(&linear(&self.k, xa)?)?;
+                    let v = self.split(&linear(&self.v, xa)?)?;
                     if cached {
                         self.cache = Some((k.clone(), v.clone()));
                         self.cache_kt = Some(k.transpose(2, 3)?.contiguous()?);
@@ -111,7 +121,7 @@ impl Attention {
         let w = candle_nn::ops::softmax_last_dim(&qk)?;
         let o = w.matmul(&v)?.transpose(1, 2)?.contiguous()?;
         let (b, _, _, _) = o.dims4()?;
-        Ok((self.out.forward(&o.reshape((b, t, d))?)?, qk))
+        Ok((linear(&self.out, &o.reshape((b, t, d))?)?, qk))
     }
 }
 
@@ -150,7 +160,7 @@ impl Block {
             x = (x + a)?;
             qk = Some(w);
         }
-        let h = self.fc2.forward(&self.fc1.forward(&self.mlp_ln.forward(&x)?)?.gelu_erf()?)?;
+        let h = linear(&self.fc2, &linear(&self.fc1, &self.mlp_ln.forward(&x)?)?.gelu_erf()?)?;
         Ok(((x + h)?, qk))
     }
 
@@ -240,11 +250,18 @@ impl Decoder {
     /// Logits (1, t, vocab) for `tokens` appended to the cache. With `qk_heads`, also returns the
     /// cross-attention logits of those (layer, head) pairs: (heads, t, audio frames).
     pub fn forward(&mut self, tokens: &[u32], xa: &Tensor, cached: bool, qk_heads: Option<&[(usize, usize)]>) -> Result<(Tensor, Option<Tensor>)> {
+        let ids = Tensor::new(tokens, xa.device())?.unsqueeze(0)?;
+        self.forward_ids(&ids, xa, cached, qk_heads)
+    }
+
+    /// [`Self::forward`] for `b` windows at once: `ids` is (b, t) (the same step of every window) and
+    /// `xa` their audio (b, frames, d); the logits are (b, t, vocab). A token costs a few hundred
+    /// small operations whose fixed cost is most of the time, so `b` windows cost little more than one.
+    pub fn forward_ids(&mut self, ids: &Tensor, xa: &Tensor, cached: bool, qk_heads: Option<&[(usize, usize)]>) -> Result<(Tensor, Option<Tensor>)> {
         let dev = xa.device();
-        let t = tokens.len();
+        let t = ids.dim(1)?;
         let offset = if cached { self.offset } else { 0 };
-        let ids = Tensor::new(tokens, dev)?.unsqueeze(0)?;
-        let mut x = self.tok.forward(&ids)?.broadcast_add(&self.pos.narrow(0, offset, t)?)?;
+        let mut x = self.tok.forward(ids)?.broadcast_add(&self.pos.narrow(0, offset, t)?)?;
         let mask = if t > 1 { Some(Self::mask(t, offset, dev)?) } else { None };
         let mut picked = Vec::new();
         for (li, b) in self.blocks.iter_mut().enumerate() {
@@ -262,7 +279,8 @@ impl Decoder {
             self.offset += t;
         }
         let x = self.ln.forward(&x)?;
-        let logits = x.broadcast_matmul(&self.tok_t)?;
+        let (b, t, d) = x.dims3()?;
+        let logits = x.reshape((b * t, d))?.matmul(&self.tok_t)?.reshape((b, t, ()))?;
         let qk = if picked.is_empty() { None } else { Some(Tensor::stack(&picked, 0)?) };
         Ok((logits, qk))
     }
@@ -284,7 +302,11 @@ impl Model {
     }
 
     pub fn last_logits(logits: &Tensor) -> Result<Vec<f32>> {
-        let t = logits.dim(1)?;
-        logits.get(0)?.get(t - 1)?.to_dtype(DType::F32)?.to_vec1()
+        Self::logits_at(logits, 0, logits.dim(1)?.saturating_sub(1))
+    }
+
+    /// The logits of window `window` at position `position` of its tokens.
+    pub fn logits_at(logits: &Tensor, window: usize, position: usize) -> Result<Vec<f32>> {
+        logits.get(window)?.get(position)?.to_dtype(DType::F32)?.to_vec1()
     }
 }
