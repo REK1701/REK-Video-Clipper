@@ -215,7 +215,7 @@ fn targets_json(s: &mut Session, p: &Value) -> Result<Value> {
     };
     Ok(json!({
         "scope": scope,
-        "track": chosen_track(s, p).and_then(|i| s.active_sequence().map(|q| q.audio_tracks[i].id.0)),
+        "track": chosen_track(s, p).and_then(|i| s.active_sequence().and_then(|q| q.audio_tracks.get(i)).map(|t| t.id.0)),
         "items": list.iter().map(|t| json!({"item": t.item.0, "name": t.name, "audio": t.audio, "words": t.words})).collect::<Vec<_>>(),
     }))
 }

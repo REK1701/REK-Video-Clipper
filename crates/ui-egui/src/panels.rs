@@ -218,8 +218,22 @@ fn drag_button_down(ctx: &egui::Context) -> bool {
 fn drag_button_released(ctx: &egui::Context) -> bool {
     match drag_source(ctx) {
         Some(source) if source != ctx.viewport_id() => !ctx.input_for(source, |i| i.pointer.any_down()),
-        _ => ctx.input(|i| i.pointer.any_released()),
+        _ => released(ctx),
     }
+}
+
+/// Whether a mouse button came up in this frame, in every pass of it. egui hands the events of a frame to its first pass only: when
+/// the frame is drawn again (a tooltip or popup opening asks for that, and a pointer held still before the drop makes one open),
+/// `any_released` is false in the passes after it, and a drop target drawn in one of them never saw the drop (the payload was
+/// cleared and the clip never landed). The first pass says, and the rest read what it said.
+pub(crate) fn released(ctx: &egui::Context) -> bool {
+    let (frame, first, now) = (ctx.cumulative_frame_nr(), ctx.current_pass_index() == 0, ctx.input(|i| i.pointer.any_released()));
+    let key = egui::Id::unique(("filmcraft-pointer-released", ctx.viewport_id()));
+    if first {
+        ctx.data_mut(|d| d.insert_temp(key, (frame, now)));
+        return now;
+    }
+    now || ctx.data(|d| d.get_temp::<(u64, bool)>(key)).is_some_and(|(f, r)| f == frame && r)
 }
 
 /// Where a drag of ours is, for a window that is not the one it began in, and whether it was dropped.

@@ -18,6 +18,8 @@ struct WindowIo {
     events: Vec<egui::Event>,
     ime: Option<egui::output::IMEOutput>,
     reset_requests: Vec<egui::ImeResetId>,
+    /// What the app asked of the window (minimize, …), as eframe would carry it out.
+    commands: Vec<egui::ViewportCommand>,
 }
 
 thread_local! {
@@ -50,6 +52,7 @@ fn native_host() {
         WINDOW.with(|w| {
             let mut w = w.borrow_mut();
             w.reset_requests.extend(out.platform_output.ime.as_ref().and_then(|ime| ime.reset_request));
+            w.commands.extend(out.viewport_output.get(&id).map(|v| v.commands.clone()).unwrap_or_default());
             w.ime = out.platform_output.ime;
         });
     });
@@ -206,4 +209,19 @@ fn a_source_drag_drops_on_a_timeline_in_its_own_window() {
     d.pointer(to, Some(false));
     d.frames(3);
     assert_eq!(clips(&d), 1, "status: {}", d.app().ui.status);
+}
+
+/// Minimizing the main window takes the windows panels were popped out into with it, and bringing it back brings them back, as in
+/// Premiere.
+#[test]
+fn popped_out_windows_follow_the_main_window_minimizing_and_restoring() {
+    let mut d = Driver::new(5);
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    let asked = |minimized: bool| WINDOW.with(|w| w.borrow().commands.contains(&egui::ViewportCommand::Minimized(minimized)));
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(true);
+    d.frames(1);
+    assert!(asked(true), "the popped-out window is asked to minimize");
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(false);
+    d.frames(1);
+    assert!(asked(false), "and to come back with the main window");
 }

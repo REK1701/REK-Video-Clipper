@@ -233,6 +233,8 @@ pub struct FilmcraftApp {
     ime_active_sequence: Option<filmcraft_project::ItemId>,
     /// Viewports the Program monitor's editor published in, released when the app exits.
     ime_viewports: Vec<egui::ViewportId>,
+    /// Whether the main window was minimized when last looked at: the windows panels are popped out into follow it.
+    root_minimized: bool,
     /// Named textures (monitors, thumbnails) with the key they show.
     textures: HashMap<String, (FrameKey, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond

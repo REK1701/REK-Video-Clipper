@@ -377,3 +377,62 @@ fn select_all_rejects_bad_bins_without_touching_the_selection() {
     let r = s.execute("project.selectAll", json!({"bin": null})).unwrap();
     assert_eq!(r["selected"].as_u64(), Some(s.project.items.len() as u64));
 }
+
+/// Names count as a person counts: `Clip 2` before `Clip 10`, not `1, 10, 11, 2, 20`.
+#[test]
+fn names_sort_in_numerical_order_not_digit_by_digit() {
+    use crate::project_panel::natural_cmp;
+    let mut v = ["Clip 20", "Clip 2", "clip 11", "Clip 1", "Clip 10", "Clip 02", "Clip"];
+    v.sort_by(|a, b| natural_cmp(a, b));
+    assert_eq!(v, ["Clip", "Clip 1", "Clip 2", "Clip 02", "Clip 10", "clip 11", "Clip 20"]);
+    let mut shots = ["Shot 1 - 100", "Shot 1 - 20", "Shot 10 - 1", "Shot 2 - 5"];
+    shots.sort_by(|a, b| natural_cmp(a, b));
+    assert_eq!(shots, ["Shot 1 - 20", "Shot 1 - 100", "Shot 2 - 5", "Shot 10 - 1"]);
+}
+
+/// The Project panel lists a bin's items that way.
+#[test]
+fn the_project_panel_lists_numbered_clips_in_numerical_order() {
+    let mut s = demo();
+    let bin = bin_of(&s, media(&s)[0]);
+    let ids: Vec<ItemId> = media(&s).into_iter().take(5).collect();
+    for (id, n) in ids.iter().zip(["Cam 10", "Cam 2", "Cam 1", "Cam 20", "Cam 11"]) {
+        std::sync::Arc::make_mut(&mut s.project).items.get_mut(id).unwrap().name = n.into();
+    }
+    let sort = s.prefs.project_panel.view.sort.clone();
+    let (_, items) = crate::project_panel::bin_children(&s.project, s.project.root.find_bin(filmcraft_project::BinId(bin)).unwrap(), &sort);
+    let got: Vec<String> = items.iter().filter(|i| ids.contains(i)).map(|i| s.project.item(*i).unwrap().name.clone()).collect();
+    assert_eq!(got, ["Cam 1", "Cam 2", "Cam 10", "Cam 11", "Cam 20"]);
+}
+
+/// Whatever is made in the Project panel while it is inside a bin goes into that bin, not the project's root; a bin named in the
+/// command is used as asked, and `null` is the root.
+#[test]
+fn new_items_land_in_the_bin_the_panel_is_in() {
+    let mut s = demo();
+    let bin = filmcraft_project::BinId(bin_of(&s, media(&s)[0]));
+    s.state.project_bin = Some(bin);
+    let parent_of = |s: &Session, i: u64| s.project.root.parent_of(ItemId(i)).map(|b| b.0);
+    for (cmd, params) in [
+        ("file.newBarsAndTone", json!({"seconds": 2.0})),
+        ("file.newBlackVideo", json!({"seconds": 2.0})),
+        ("file.newColorMatte", json!({"color": "#336699", "seconds": 2.0})),
+        ("file.newAdjustmentLayer", json!({})),
+        ("file.newOfflineFile", json!({"name": "Gone.mov", "video": true, "audio": false})),
+    ] {
+        let r = s.execute(cmd, params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        let item = r["item"].as_u64().unwrap_or_else(|| panic!("{cmd}: {r}"));
+        assert_eq!(parent_of(&s, item), Some(bin.0), "{cmd} is in the bin the panel is in");
+    }
+    let seq = s.execute("file.newSequence", json!({"name": "In Bin"})).unwrap()["sequence"].as_u64().unwrap();
+    assert_eq!(parent_of(&s, seq), Some(bin.0), "a sequence too");
+    let b = s.execute("file.newBin", json!({"name": "Inner"})).unwrap()["bin"].as_u64().unwrap();
+    assert!(s.project.root.find_bin(bin).unwrap().find_bin(filmcraft_project::BinId(b)).is_some(), "a bin goes inside it");
+    // asked for the root by name
+    let r = s.execute("file.newBarsAndTone", json!({"seconds": 1.0, "bin": null})).unwrap();
+    assert_eq!(parent_of(&s, r["item"].as_u64().unwrap()), Some(s.project.root.id.0));
+    // a bin that is gone is not a place to put things
+    s.state.project_bin = Some(filmcraft_project::BinId(987_654));
+    let r = s.execute("file.newBarsAndTone", json!({"seconds": 1.0})).unwrap();
+    assert_eq!(parent_of(&s, r["item"].as_u64().unwrap()), Some(s.project.root.id.0));
+}

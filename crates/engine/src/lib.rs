@@ -364,6 +364,10 @@ pub struct EditorState {
     /// Selected captions (caption tracks / Captions panel).
     #[serde(default)]
     pub caption_selection: Vec<ClipId>,
+    /// The bin the Project panel is in (None: the project's root). The panel keeps it up to date; what is made or imported with
+    /// no bin named lands in it (see [`commands::dest_bin`]).
+    #[serde(default)]
+    pub project_bin: Option<filmcraft_project::BinId>,
     /// The audio track the transcript is of (what Transcribe transcribes, what the Transcript tab reads, what captions are made
     /// from); none: every audio track. Ignored when the active sequence has no such track.
     #[serde(default)]

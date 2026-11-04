@@ -74,7 +74,7 @@ impl FilmcraftApp {
     pub(crate) fn drag_pointer(&self, ctx: &egui::Context) -> Option<crate::panels::DragPointer> {
         let here = ctx.viewport_id();
         let own = || {
-            let released = ctx.input(|i| i.pointer.any_released());
+            let released = crate::panels::released(ctx);
             ctx.pointer_hover_pos().map(|pos| crate::panels::DragPointer { pos, released })
         };
         let Some(source) = crate::panels::drag_source(ctx).filter(|s| *s != here) else { return own() };

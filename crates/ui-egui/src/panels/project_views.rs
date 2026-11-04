@@ -440,7 +440,7 @@ fn accept_bin_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, bin: u64, actions
     // (so the view behind it does not light up too)
     let pass = ui.ctx().cumulative_pass_nr();
     ui.data_mut(|d| d.insert_temp(bin_hover_id(), pass));
-    if ui.input(|i| i.pointer.any_released()) {
+    if crate::panels::released(ui.ctx()) {
         actions.push(("project.moveToBin".into(), json!({"items": items, "bin": bin})));
         crate::panels::clear_drag(ui);
     }
@@ -481,7 +481,7 @@ fn accept_items_view_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, v: &View, 
         return;
     }
     ui.painter().rect_stroke(r.shrink(1.0), 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
-    if ui.input(|i| i.pointer.any_released()) {
+    if crate::panels::released(ui.ctx()) {
         let bin = (v.bin != app.session.project.root.id).then_some(v.bin.0);
         actions.push(("project.moveToBin".into(), json!({"items": items, "bin": bin})));
         crate::panels::clear_drag(ui);
@@ -501,7 +501,7 @@ pub(crate) fn accept_up_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, v: &Vie
         return;
     }
     ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
-    if ui.input(|i| i.pointer.any_released()) {
+    if crate::panels::released(ui.ctx()) {
         let bin = (parent != root.id).then_some(parent.0);
         actions.push(("project.moveToBin".into(), json!({"items": items, "bin": bin})));
         crate::panels::clear_drag(ui);
@@ -515,7 +515,7 @@ fn accept_view_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, v: &View, action
     // already shown here, or the view is inside the dragged bin
     let here = root.find_bin(v.bin).is_some_and(|b| b.children.iter().any(|c| matches!(c, BinEntry::Bin(x) if x.id.0 == dragged)));
     let inside = root.find_bin(BinId(dragged)).is_none_or(|d| d.find_bin(v.bin).is_some());
-    if here || inside || !ui.rect_contains_pointer(r) || !ui.input(|i| i.pointer.any_released()) {
+    if here || inside || !ui.rect_contains_pointer(r) || !crate::panels::released(ui.ctx()) {
         return;
     }
     let bin = (v.bin != root.id).then_some(v.bin.0);

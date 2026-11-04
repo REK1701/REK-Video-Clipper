@@ -638,7 +638,7 @@ fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, v: &View, action
                 && ui.rect_contains_pointer(r)
             {
                 ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, app.tokens.accent), egui::StrokeKind::Inside);
-                if ui.input(|i| i.pointer.any_released()) {
+                if crate::panels::released(ui.ctx()) {
                     let items: Vec<u64> = crate::panels::dragged_selection(app, item).iter().map(|i| i.0).collect();
                     actions.push(("file.newSequenceFromClip".into(), json!({"items": items})));
                     crate::panels::clear_drag(ui);

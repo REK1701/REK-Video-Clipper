@@ -194,3 +194,39 @@ fn an_item_dragged_out_of_another_window_is_dropped_where_the_os_cursor_is() {
     d.frames(6);
     assert!(d.clips_of(clip) > before, "the dragged file was placed where the OS cursor was; status: {}", d.harness.state().ui.status);
 }
+
+impl Driver {
+    /// A drag as a hand makes it: the pointer comes to rest over the drop for `hold` frames (with a still pointer a hover
+    /// tooltip opens, and egui draws that frame again) before the button comes up.
+    fn drag_and_hold(&mut self, from: egui::Pos2, to: egui::Pos2, hold: usize) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.send(egui::Event::PointerMoved(from));
+        self.send(button(from, true));
+        for k in 1..=12 {
+            self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
+        }
+        for _ in 0..hold {
+            self.frames(1);
+        }
+        self.send(button(to, false));
+        self.frames(4);
+    }
+}
+
+/// A pause over the drop before the button comes up does not lose the drop (it did when a tooltip made egui draw the release frame twice).
+#[test]
+fn a_drop_after_resting_the_pointer_over_the_timeline_still_lands() {
+    for hold in [0, 5, 40, 120] {
+        for (row, dx) in [("V1", 60.0), ("V1", 400.0), ("A1", 60.0), ("A1", 700.0)] {
+            let mut d = Driver::demo();
+            let items = d.footage();
+            let clip = *items.iter().find(|i| d.harness.state().session.project.item(ItemId(**i)).is_some_and(|x| x.has_video())).expect("a video item");
+            let before = d.harness.state().session.history.undo.len();
+            let from = centre(d.rect(&format!("project.item.{clip}")));
+            let (panel, track) = (d.rect("panel.Timeline"), d.rect(&format!("timeline.track.{row}.target")));
+            let header = d.harness.state().ui.timeline.header_w;
+            d.drag_and_hold(from, egui::pos2(panel[0] + header + dx, track[1] + track[3] / 2.0), hold);
+            assert!(d.harness.state().session.history.undo.len() > before, "the drop landed after resting {hold} frames on {row} +{dx}");
+        }
+    }
+}

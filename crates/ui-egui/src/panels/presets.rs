@@ -91,7 +91,7 @@ fn rows_in(
             && ui.rect_contains_pointer(resp.rect)
         {
             ui.painter().rect_stroke(resp.rect, 2.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-            if ui.input(|i| i.pointer.any_released()) {
+            if crate::panels::released(ui.ctx()) {
                 if let Err(e) = app.session.execute("presets.move", json!({"name": name, "bin": bin})) {
                     app.ui.status = e.to_string();
                 }

@@ -26,7 +26,7 @@ use filmcraft_project::ItemId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, str_p};
 use crate::{EngineError, Result, Services, Session};
 
 /// One directory entry as the host reports it.
@@ -319,7 +319,7 @@ pub fn list(services: &dyn Services, dir: &str, filter: &str) -> std::io::Result
             Some(Entry { numbered, name: e.name, path, is_dir: false, kind, size: e.size, modified: e.modified })
         })
         .collect();
-    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| crate::project_panel::natural_cmp(&a.name, &b.name)));
     Ok(out)
 }
 
@@ -579,7 +579,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("mediaBrowser.import", "select files in the Media Browser"));
     }
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
-    let bin = u64_p(p, "bin");
+    let bin = crate::commands::dest_bin(s, p, "bin").map(|b| b.0);
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();

@@ -629,3 +629,21 @@ fn right_clicking_the_source_ruler_clears_the_clips_in_and_out() {
     d.click("source.scrubMenu.markers.clearInOut");
     assert_eq!(marks(&mut d), (false, false));
 }
+
+/// A clip's right-click menu replaces it with the clip selected in the Project panel (Replace With Clip ▸ From Bin), keeping its place.
+#[test]
+fn a_clips_menu_replaces_it_with_the_clip_selected_in_the_bin() {
+    let mut d = Driver::new();
+    let (clip, was) = {
+        let c = d.v1(0);
+        (c.id, c.item)
+    };
+    let other = d.app().session.project.items.values().find(|i| i.id != was && i.as_media().is_some_and(|m| m.info.has_video())).map(|i| i.id).unwrap();
+    d.exec("project.select", json!({"items": [other.0]}));
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", clip.0), "button": "right", "fy": 0.3}));
+    d.frames(3);
+    assert!(d.has("timeline.clipMenu.clip.replaceFromBin"), "the menu offers it");
+    d.click("timeline.clipMenu.clip.replaceFromBin");
+    let now = d.app().session.active_sequence().unwrap().find_item(clip).map(|(_, it)| it.item);
+    assert_eq!(now, Some(other), "the clip is now the one from the bin");
+}

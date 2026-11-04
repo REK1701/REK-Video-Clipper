@@ -173,6 +173,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(d) = str_p(p, "description").filter(|t| !t.is_empty()) {
         meta.insert("Description".to_string(), d.to_string());
     }
+    let bin = crate::commands::dest_bin(s, p, "bin");
     let id = s.edit("New Offline File", |pr, stt| {
         let id = pr.add_item(
             &name,
@@ -188,7 +189,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
                 proxy: None,
                 identity: None,
             }),
-            None,
+            bin,
         );
         if let Some(it) = pr.item_mut(id) {
             it.metadata = meta;

@@ -64,6 +64,7 @@ impl FilmcraftApp {
             ime_document_epoch,
             ime_active_sequence,
             ime_viewports: Vec::new(),
+            root_minimized: false,
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             control_rx: None,
@@ -273,11 +274,39 @@ impl FilmcraftApp {
         }
     }
 
+    /// The windows panels are popped out into (and the title designer) minimize and restore with the main window, as Premiere's do:
+    /// minimizing the app takes all of it away, and bringing the app back brings every window back.
+    fn follow_minimize(&mut self, ctx: &egui::Context) {
+        if ctx.viewport_id() != egui::ViewportId::ROOT {
+            return;
+        }
+        let Some(minimized) = ctx.input(|i| i.viewport().minimized) else { return };
+        if minimized == self.root_minimized {
+            return;
+        }
+        self.root_minimized = minimized;
+        let titler = egui::ViewportId::from_hash_of("rek-titler-window");
+        // (only windows that are open: a command for another would make egui keep a viewport nobody draws)
+        let open: Vec<egui::ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
+        for viewport in self.auto.windows.keys().copied().chain(std::iter::once(titler)) {
+            if viewport != egui::ViewportId::ROOT && (self.auto.windows.contains_key(&viewport) || open.contains(&viewport)) {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(minimized));
+            }
+        }
+    }
+
     /// Background queues and idempotent deadlines that are safe on every logic call.
     fn logic_background(&mut self, ctx: &egui::Context, now: f64) {
         self.frames.set_context(ctx);
         self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
         self.session.poll_persistence();
+        self.follow_minimize(ctx);
+        // what is made or imported with no bin named lands in the bin the Project panel is in
+        let in_bin = panels::project::view_of(self, panels::project::shown_inst(self)).bin;
+        let in_bin = Some(in_bin).filter(|b| *b != self.session.project.root.id);
+        if self.session.state.project_bin != in_bin {
+            self.session.state.project_bin = in_bin;
+        }
         // picking a clip, a caption or a transition lets go of the timecode picked on the Framing track
         if self.ui.timecode_selected {
             let st = &self.session.state;
@@ -406,6 +435,8 @@ impl FilmcraftApp {
             self.handle_drops(&ctx);
             self.begin_press(&ctx);
             self.latch_escape_cancel(&ctx);
+            // (read in this pass, so that the passes after it know a button came up)
+            panels::released(&ctx);
             self.handle_shortcuts(&ctx);
             self.sync_native_menu(&ctx);
             self.scrub_audio(&ctx);

@@ -977,6 +977,17 @@ fn import_source(
     Ok(id)
 }
 
+/// The bin something new goes into: the one `p` names under `key` (`null`: the project's root), else the bin the Project panel is in
+/// (None: the root).
+pub fn dest_bin(s: &Session, p: &Value, key: &str) -> Option<filmcraft_project::BinId> {
+    let exists = |b: filmcraft_project::BinId| b != s.project.root.id && s.project.root.find_bin(b).is_some();
+    match p.get(key) {
+        Some(Value::Null) => None,
+        Some(v) => v.as_u64().map(filmcraft_project::BinId).filter(|b| exists(*b)),
+        None => s.state.project_bin.filter(|b| exists(*b)),
+    }
+}
+
 fn new_generator(s: &mut Session, g: Generator, name: &str, label: Label, p: &Value) -> Result<Value> {
     let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
     let w = u64_p(p, "width").map(|v| v as u32).unwrap_or(st.width);
@@ -986,8 +997,9 @@ fn new_generator(s: &mut Session, g: Generator, name: &str, label: Label, p: &Va
     let src = GeneratorSource::new(g, w, h, st.frame_rate, Tick::from_seconds_f64(secs));
     let pool = s.media.clone();
     let par = filmcraft_project::sane_par(st.par);
+    let bin = dest_bin(s, p, "bin");
     let id = s.edit(&format!("New {name}"), |pr, st| {
-        let id = crate::demo::add_generator(pr, &pool, src, &name, label, None);
+        let id = crate::demo::add_generator(pr, &pool, src, &name, label, bin);
         // made for the sequence: its pixels have the sequence's aspect, as in Premiere
         if let Some(ItemKind::Media(m)) = pr.item_mut(id).map(|i| &mut i.kind)
             && let Some(v) = m.info.video.as_mut()
@@ -1610,8 +1622,9 @@ fn build() -> Vec<CommandSpec> {
                     .or_else(|| from_ids.first().and_then(|i| sequence_name_from(&s.project, *i)))
                     .unwrap_or_else(|| format!("Sequence {n:02}"));
                 let seq_label = s.prefs.labels.defaults.sequence;
+                let bin = dest_bin(s, p, "bin");
                 let id = s.edit("New Sequence", |pr, st2| {
-                    let id = pr.new_sequence(&name, st, nv as usize, na as usize, None);
+                    let id = pr.new_sequence(&name, st, nv as usize, na as usize, bin);
                     if let Some(it) = pr.item_mut(id) {
                         it.label = seq_label;
                     }
@@ -1642,19 +1655,20 @@ fn build() -> Vec<CommandSpec> {
         ),
         cmd!("file.newBin", "Bin", ["File", "New"], Some("Cmd+B"), r#"{"name":str,"parent":binId?}"#, always, |s, p| {
             let n = str_p(p, "name").unwrap_or("New Bin").to_string();
-            let parent = u64_p(p, "parent").map(filmcraft_project::BinId);
+            let parent = dest_bin(s, p, "parent");
             let id = s.edit("New Bin", |pr, _| Ok(pr.add_bin(&n, parent)))?;
             Ok(json!({"bin": id.0}))
         }),
         cmd!("file.newAdjustmentLayer", "Adjustment Layer…", ["File", "New"], None, r#"{"seconds":f64=5}"#, always, |s, p| {
             let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
             let secs = f64_p(p, "seconds").unwrap_or(5.0);
+            let bin = dest_bin(s, p, "bin");
             let id = s.edit("New Adjustment Layer", |pr, st2| {
                 let id = pr.add_item(
                     "Adjustment Layer",
                     Label::Lavender,
                     ItemKind::AdjustmentLayer { width: st.width, height: st.height, rate: st.frame_rate, duration: Tick::from_seconds_f64(secs) },
-                    None,
+                    bin,
                 );
                 st2.project_selection = vec![id];
                 Ok(id)
@@ -1717,7 +1731,7 @@ fn build() -> Vec<CommandSpec> {
             }
         ),
         cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"replace":bool?}"#, always, |s, p| {
-            let bin = u64_p(p, "bin").map(filmcraft_project::BinId);
+            let bin = dest_bin(s, p, "bin");
             let paths: Vec<String> = match p.get("paths").and_then(Value::as_array) {
                 Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
                 None => str_p(p, "path").map(|x| vec![x.to_string()]).unwrap_or_default(),

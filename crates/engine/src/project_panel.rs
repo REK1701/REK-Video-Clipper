@@ -295,11 +295,62 @@ pub fn all_columns(p: &Project) -> Vec<String> {
     v
 }
 
-/// A cell's sort key: numbers (times, rates, sizes) sort numerically, text case-insensitively.
-#[derive(Clone, Debug, PartialEq, PartialOrd)]
+/// A cell's sort key: numbers (times, rates, sizes) sort numerically, text case-insensitively and by the numbers in it
+/// (`Clip 2` before `Clip 10`, as Explorer and Premiere list them).
+#[derive(Clone, Debug, PartialEq)]
 pub enum SortKey {
     Num(f64),
     Text(String),
+}
+
+impl PartialOrd for SortKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        match (self, other) {
+            (SortKey::Num(a), SortKey::Num(b)) => a.partial_cmp(b),
+            (SortKey::Text(a), SortKey::Text(b)) => Some(natural_cmp(a, b)),
+            // (the variants of a column are all one kind; a number before text when they are mixed, as the derived order was)
+            (SortKey::Num(_), SortKey::Text(_)) => Some(std::cmp::Ordering::Less),
+            (SortKey::Text(_), SortKey::Num(_)) => Some(std::cmp::Ordering::Greater),
+        }
+    }
+}
+
+/// Compare two names the way a person counts: letters without regard to case, and a run of digits by its value, so `2` comes
+/// before `10` and `Clip 02` sits with `Clip 2` (the longer spelling of an equal number after the shorter).
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(ch) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(ch);
+                        it.next();
+                    }
+                    s
+                };
+                let (p, q) = (run(&mut x), run(&mut y));
+                let (pt, qt) = (p.trim_start_matches('0'), q.trim_start_matches('0'));
+                let o = pt.len().cmp(&qt.len()).then_with(|| pt.cmp(qt)).then_with(|| p.len().cmp(&q.len()));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
 }
 
 fn media_of<'a>(p: &'a Project, it: &'a ProjectItem) -> Option<&'a filmcraft_project::MediaClip> {
@@ -463,7 +514,7 @@ pub fn sort_items(p: &Project, ids: &mut [ItemId], sort: &SortSpec) {
         })
         .collect();
     keyed.sort_by(|a, b| {
-        let o = a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1));
+        let o = a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| natural_cmp(&a.1, &b.1));
         if sort.descending { o.reverse() } else { o }
     });
     for (slot, (_, _, id)) in ids.iter_mut().zip(keyed) {
@@ -487,7 +538,7 @@ pub fn bin_children(p: &Project, bin: &Bin, sort: &SortSpec) -> (Vec<BinId>, Vec
         }
     }
     if !sort.column.is_empty() {
-        bins.sort();
+        bins.sort_by(|a, b| natural_cmp(&a.0, &b.0).then(a.1.cmp(&b.1)));
         if sort.column == "Name" && sort.descending {
             bins.reverse();
         }
