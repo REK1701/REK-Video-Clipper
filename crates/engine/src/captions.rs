@@ -563,7 +563,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 if let Some((old, new)) = &words {
                     let new: Vec<&str> = new.iter().map(String::as_str).collect();
                     // a transcript that cannot take the edit (too much changed at once) leaves the caption edited alone
-                    carried = crate::transcript_text::apply_words(s, old, &new).ok().and_then(|r| r["changed"].as_u64());
+                    carried = crate::transcript_text::apply_words(s, old, &new, true).ok().and_then(|r| r["changed"].as_u64()).filter(|n| *n > 0);
                 }
                 Ok(())
             })?;

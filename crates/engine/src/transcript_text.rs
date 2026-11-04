@@ -125,6 +125,8 @@ struct ItemChange {
     before: BTreeMap<usize, Vec<Word>>,
     /// Words that end earlier than they did, to leave room for a word typed in after them.
     shorten: BTreeMap<usize, Tick>,
+    /// Words that start later than they did, to leave room for a word typed in before them.
+    delay: BTreeMap<usize, Tick>,
 }
 
 /// `n` new words sharing `[start, end]` in turn, copying the speaker of `like`.
@@ -142,6 +144,7 @@ fn spread(words: &[&str], start: Tick, end: Tick, like: Option<u32>) -> Vec<Word
 }
 
 pub(crate) fn apply_text(s: &mut Session, p: &Value) -> Result<Value> {
+    // (placed where the words are said: a word typed in goes into the pause there is, else takes a share of the word before it)
     const CMD: &str = "transcript.applyText";
     let text = str_p(p, "text").ok_or_else(|| bad(CMD, "`text` is required"))?;
     let old: Vec<SeqWord> = crate::transcript::sequence_words(s);
@@ -149,13 +152,14 @@ pub(crate) fn apply_text(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "the sequence has no transcript"));
     }
     let new: Vec<&str> = text.split_whitespace().collect();
-    apply_words(s, &old, &new)
+    apply_words(s, &old, &new, false)
 }
 
-/// The transcript words a caption's text stands for and the words its new text has, when the caption is still what
-/// the transcript says there (its words, by their own time in the middle of the caption, are the caption's text,
-/// whatever the case, punctuation and line breaks). `None` when the caption was written by hand, or has no words
-/// under it: an edit of it is then nothing the transcript can follow.
+/// The transcript words under a caption and what they become when the caption's text changes from what it was to
+/// `new_text`: each difference between the old and the new text is made to the word it lines up with. The caption
+/// does not have to be word for word what the transcript says (a word of it may have been corrected by hand before):
+/// a change is carried to the words that still line up (case and punctuation aside), and one in a stretch that
+/// does not (a word that has no counterpart) is left to the caption alone. `None` when no word is under the caption.
 pub(crate) fn caption_edit_words(s: &Session, caption: filmcraft_project::ClipId, new_text: &str) -> Option<(Vec<SeqWord>, Vec<String>)> {
     let (_, c) = s.active_sequence()?.find_caption(caption)?;
     let (start, end) = (c.start, c.end());
@@ -169,13 +173,94 @@ pub(crate) fn caption_edit_words(s: &Session, caption: filmcraft_project::ClipId
     if words.is_empty() {
         return None;
     }
+    let old: Vec<&str> = c.text.split_whitespace().collect();
+    let new: Vec<&str> = new_text.split_whitespace().collect();
     let core = |t: &str| t.trim_matches(|ch: char| !ch.is_alphanumeric()).to_lowercase();
-    let in_sync = c.text.split_whitespace().map(core).filter(|t| !t.is_empty()).eq(words.iter().map(|w| core(&w.text)).filter(|t| !t.is_empty()));
-    in_sync.then(|| (words, new_text.split_whitespace().map(str::to_string).collect()))
+    // which word each word of the old caption is: the longest run of matching words, found by the same diff
+    let old_core: Vec<String> = old.iter().map(|t| core(t)).collect();
+    let word_core: Vec<String> = words.iter().map(|w| core(&w.text)).collect();
+    let (oc, wc): (Vec<&str>, Vec<&str>) = (old_core.iter().map(String::as_str).collect(), word_core.iter().map(String::as_str).collect());
+    let mut word_of_old: Vec<Option<usize>> = vec![None; old.len()];
+    let (mut o, mut w) = (0usize, 0usize);
+    for e in diff(&oc, &wc, MAX_DIFFERENCES)? {
+        match e {
+            Edit::Keep => {
+                word_of_old[o] = Some(w);
+                o += 1;
+                w += 1;
+            }
+            Edit::Delete(_) => o += 1,
+            Edit::Insert(_) => w += 1,
+        }
+    }
+    // nothing of the caption is in the transcript: its edits are the caption's own
+    if word_of_old.iter().all(Option::is_none) {
+        return None;
+    }
+    // the changes, old word by old word: words deleted, and words put before a word (or at the end)
+    let mut deleted: BTreeSet<usize> = BTreeSet::new();
+    let mut put_before: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let (mut o, mut last_mapped): (usize, Option<usize>) = (0, None);
+    let edits = diff(&old, &new, MAX_DIFFERENCES)?;
+    let mut i = 0;
+    while i < edits.len() {
+        if edits[i] == Edit::Keep {
+            last_mapped = word_of_old[o].or(last_mapped);
+            o += 1;
+            i += 1;
+            continue;
+        }
+        let (mut dels, mut ins) = (Vec::new(), Vec::new());
+        while i < edits.len() {
+            match edits[i] {
+                Edit::Keep => break,
+                Edit::Delete(x) => dels.push(x),
+                Edit::Insert(y) => ins.push(new[y].to_string()),
+            }
+            i += 1;
+        }
+        let mapped: Vec<usize> = dels.iter().filter_map(|x| word_of_old[*x]).collect();
+        // what was there is not the transcript's (it has no word): nothing to follow
+        if !dels.is_empty() && mapped.is_empty() {
+            o += dels.len();
+            continue;
+        }
+        deleted.extend(mapped.iter().copied());
+        if !ins.is_empty() {
+            // a replacement goes where the first replaced word was; words put in go after the word before them, or, when that
+            // has no counterpart, before the word after them, else after the nearest word before that has one
+            let after_prev = o.checked_sub(1).and_then(|p| word_of_old[p]).map(|w| w + 1);
+            let before_next = dels.last().map_or(o, |l| l + 1);
+            let before_next = word_of_old.get(before_next).copied().flatten();
+            let Some(before) = mapped.first().copied().or(after_prev).or(before_next) else {
+                // no word beside it lines up: nothing says where in the transcript it goes
+                o += dels.len();
+                continue;
+            };
+            put_before.entry(before).or_default().extend(ins);
+        }
+        o += dels.len();
+        last_mapped = dels.iter().rev().find_map(|x| word_of_old[*x]).or(last_mapped);
+    }
+    let mut after: Vec<String> = Vec::new();
+    for (j, word) in words.iter().enumerate() {
+        if let Some(extra) = put_before.get(&j) {
+            after.extend(extra.iter().cloned());
+        }
+        if !deleted.contains(&j) {
+            after.push(word.text.clone());
+        }
+    }
+    if let Some(extra) = put_before.get(&words.len()) {
+        after.extend(extra.iter().cloned());
+    }
+    Some((words, after))
 }
 
-/// Apply the words of a text to the words `old` stand for (see [`apply_text`]).
-pub(crate) fn apply_words(s: &mut Session, old: &[SeqWord], new: &[&str]) -> Result<Value> {
+/// Apply the words of a text to the words `old` stand for (see [`apply_text`]). With `inside`, a word typed in always takes
+/// its time from the word beside it (never from the pause around the words), so that it stays inside the stretch `old`
+/// covers: a caption's words stay under that caption.
+pub(crate) fn apply_words(s: &mut Session, old: &[SeqWord], new: &[&str], inside: bool) -> Result<Value> {
     const CMD: &str = "transcript.applyText";
     let new: Vec<&str> = new.to_vec();
     let old_text: Vec<&str> = old.iter().map(|w| w.text.as_str()).collect();
@@ -244,7 +329,12 @@ pub(crate) fn apply_words(s: &mut Session, old: &[SeqWord], new: &[&str]) -> Res
             let (start, end, speaker) = match (before, after) {
                 (Some(b), a) => {
                     let room = a.map_or(want, |a| Tick(a.start.0 - b.end.0));
-                    if room.0 >= want.0 / 4 {
+                    if inside {
+                        // the last part of the word before (half of it), which it gives up
+                        let give = Tick((b.end.0 - b.start.0) / 2);
+                        changes.entry(item).or_default().shorten.insert(at - 1, Tick(b.end.0 - give.0));
+                        (Tick(b.end.0 - give.0), b.end, b.speaker)
+                    } else if room.0 >= want.0 / 4 {
                         (b.end, Tick(b.end.0 + room.0.min(want.0)), b.speaker)
                     } else {
                         // no pause to speak of: the word before gives up the end of its time
@@ -252,6 +342,12 @@ pub(crate) fn apply_words(s: &mut Session, old: &[SeqWord], new: &[&str]) -> Res
                         changes.entry(item).or_default().shorten.insert(at - 1, Tick(b.end.0 - give.0));
                         (Tick(b.end.0 - give.0), Tick(b.end.0 + room.0.max(0)), b.speaker)
                     }
+                }
+                (None, Some(a)) if inside => {
+                    // the first part of the word after (half of it), which it gives up
+                    let give = Tick((a.end.0 - a.start.0) / 2);
+                    changes.entry(item).or_default().delay.insert(at, Tick(a.start.0 + give.0));
+                    (a.start, Tick(a.start.0 + give.0), a.speaker)
                 }
                 (None, Some(a)) => {
                     // before the first word: not earlier than the clip starts, or it would not be heard
@@ -279,6 +375,9 @@ pub(crate) fn apply_words(s: &mut Session, old: &[SeqWord], new: &[&str]) -> Res
                 }
                 if let Some(end) = c.shorten.get(&idx) {
                     w.end = *end;
+                }
+                if let Some(start) = c.delay.get(&idx) {
+                    w.start = *start;
                 }
                 if !c.remove.contains(&idx) {
                     words.push(w);

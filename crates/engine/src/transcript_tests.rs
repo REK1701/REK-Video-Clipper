@@ -716,3 +716,113 @@ fn a_caption_edit_carries_back_to_the_transcript() {
     assert_eq!(s.project.transcripts[&item], before);
     assert_eq!(captions(&s)[0].1, "Bonjour tout le monde, encore");
 }
+
+/// A caption that already differs from the transcript (a word was corrected in it by hand, before captions followed the
+/// transcript) still carries a new change back, to the words that still line up; a change in the part that does not is the
+/// caption's alone.
+#[test]
+fn a_caption_that_has_drifted_from_the_transcript_still_carries_a_change_back() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("transcript.createCaptions", json!({"maxChars": 100})).unwrap();
+    let caption = s.active_sequence().unwrap().caption_tracks.iter().flat_map(|t| t.captions.iter()).next().unwrap().clone();
+    assert_eq!(caption.text.replace('\n', " "), "Hello um world.", "{caption:?}");
+    let before = s.project.transcripts[&item].clone();
+    // a word of the caption changed by hand, with the transcript left alone: the two differ now
+    s.execute("captions.setText", json!({"caption": caption.id.0, "text": "Hello ummm world.", "transcript": false})).unwrap();
+    assert_eq!(s.project.transcripts[&item], before);
+    // a word added at the end: that is carried back, after "world."
+    let r = s.execute("captions.setText", json!({"caption": caption.id.0, "text": "Hello ummm world. again"})).unwrap();
+    assert_eq!(r["transcriptWords"], 1, "{r}");
+    assert_eq!(words(&mut s).join(" "), "Hello um world. again Second speaker here.");
+    // a correction of a word the transcript has no counterpart for ("ummm") is not made there
+    let r = s.execute("captions.setText", json!({"caption": caption.id.0, "text": "Hello umm world. again"})).unwrap();
+    assert_eq!(words(&mut s).join(" "), "Hello um world. again Second speaker here.", "{r}");
+    // a word that does line up is carried: "world." becomes "wide world."
+    s.execute("captions.setText", json!({"caption": caption.id.0, "text": "Hello umm wide world. again"})).unwrap();
+    assert_eq!(words(&mut s).join(" "), "Hello um wide world. again Second speaker here.");
+    assert!(s.project.transcripts[&item].check().is_ok());
+}
+
+/// Real sermon words (the first 140 of a transcription), laid out as captions the way the Create Captions command does, then
+/// 150 random caption edits (a word replaced, one added, one removed, in a random caption): after each, the words of every
+/// caption are the words the transcript has under it, and the transcript stays well formed.
+#[test]
+fn many_caption_edits_keep_the_captions_and_the_transcript_in_step() {
+    const SERMON: &str = "they both had pieces that each other wanted. Or no, Josh had a piece that Lexi wanted. And so Josh is trying to barter with her. And so he starts to barter with her and he's like, here, I'll give you this, and if you give me this. And she said no. And then he'd say another thing. And she said no. And so Josh, he started to get a little bit of an edge to him So he's just started giving outrageous stuff. I'm like, dude, you're going to ruin the game given all of this away. And she still said no. And so Josh at one point stands up and he's like, how much more do I have to offer you to give me your property? Why won't you do it? And Lexi just sat there and she's";
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    // a stretch of media long enough for the words, with sound, on its own sequence
+    let bars = s.execute("file.newBarsAndTone", json!({"seconds": 120.0})).unwrap()["item"].as_u64().unwrap();
+    s.execute("file.newSequence", json!({"name": "Stress", "fromItem": bars})).unwrap();
+    let words: Vec<serde_json::Value> = SERMON
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": Tick::from_seconds_f64(i as f64 * 0.42).0, "end": Tick::from_seconds_f64(i as f64 * 0.42 + 0.36).0, "speaker": 0}))
+        .collect();
+    s.execute("transcript.set", json!({"item": bars, "transcript": {"language": "en", "words": words}})).unwrap();
+    s.execute("transcript.createCaptions", json!({})).unwrap();
+    let item = ItemId(bars);
+    let caption_ids = |s: &Session| -> Vec<(u64, String)> {
+        s.active_sequence()
+            .unwrap()
+            .caption_tracks
+            .iter()
+            .filter(|t| !t.is_scene_labels())
+            .flat_map(|t| t.captions.iter())
+            .map(|c| (c.id.0, c.text.clone()))
+            .collect()
+    };
+    let n_captions = caption_ids(&s).len();
+    assert!(n_captions >= 6, "{n_captions} captions");
+    let core = |t: &str| t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    // every caption's words are the transcript's words under it
+    let in_step = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        let all = crate::transcript::sequence_words(s);
+        for c in q.caption_tracks.iter().filter(|t| !t.is_scene_labels()).flat_map(|t| t.captions.iter()) {
+            let under: Vec<String> = all
+                .iter()
+                .filter(|w| {
+                    let mid = Tick(w.start.0 + (w.end.0 - w.start.0) / 2);
+                    mid >= c.start && mid < c.end()
+                })
+                .map(|w| core(&w.text))
+                .filter(|t| !t.is_empty())
+                .collect();
+            let said: Vec<String> = c.text.split_whitespace().map(core).filter(|t| !t.is_empty()).collect();
+            assert_eq!(said, under, "a caption and the words under it differ");
+        }
+    };
+    in_step(&s);
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for round in 0..150 {
+        let captions = caption_ids(&s);
+        let (id, text) = captions[next(captions.len())].clone();
+        let mut tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let at = next(tokens.len());
+        match next(3) {
+            0 => tokens[at] = format!("fixed{round}"),
+            1 => tokens.insert(at, format!("added{round}")),
+            _ => {
+                if tokens.len() > 1 {
+                    tokens.remove(at);
+                }
+            }
+        }
+        s.execute("captions.setText", json!({"caption": id, "text": tokens.join(" ")})).unwrap();
+        in_step(&s);
+        assert!(s.project.transcripts[&item].check().is_ok(), "round {round}: {:?}", s.project.transcripts[&item].check());
+    }
+    // the transcript has the new words
+    assert!(s.project.transcripts[&item].text().contains("added") || s.project.transcripts[&item].text().contains("fixed"));
+}
