@@ -70,6 +70,7 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
     let r = accessible_name(ui.add(egui::TextEdit::singleline(buf).id(edit_id).desired_width(56.0).font(Tokens::ui(12.0))), label);
     let mut out = None;
     if r.lost_focus() {
+        consume_commit_keys(ui);
         // the field's own unit can be typed anywhere; calc ignores the common ones
         let typed = if suffix.trim().is_empty() { buf.clone() } else { buf.replace(suffix.trim(), "") };
         if let Some(v) = crate::calc::eval(&typed, value) {
@@ -99,6 +100,17 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
         }
     }
     (r, out)
+}
+
+/// A field that ends on Enter (or Escape) has used that key. egui lets the focus go without
+/// consuming the key, and a panel in its own OS window then forwards what its widgets left over to
+/// the application's shortcuts: Enter would also run Sequence ▸ Render Effects In to Out, so typing
+/// a time into the Program monitor and pressing Enter started rendering previews.
+fn consume_commit_keys(ui: &Ui) {
+    ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+    });
 }
 
 /// Whether a field has keyboard focus, also while the window is in the background: `has_focus` is
@@ -190,7 +202,9 @@ pub fn timecode_field(
             accessible_name(ui.put(rect, egui::TextEdit::singleline(&mut buf).id(edit_id).font(Tokens::timecode()).desired_width(rect.width())), "Timecode");
         if r.lost_focus() {
             ui.data_mut(|d| d.remove::<String>(editing_id));
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            consume_commit_keys(ui);
+            if cancelled {
                 return None;
             }
             let typed = parse_timecode(&buf, rate, drop_frame, rate.frame_at(time));
@@ -449,6 +463,44 @@ mod tests {
         })
         .textures_delta
         .clear();
+    }
+
+    /// Enter ends a typed time or a typed number and is used up by it: it is not left over for the
+    /// shortcuts (Enter is Render Effects In to Out) that a panel in its own OS window forwards.
+    #[test]
+    fn the_enter_that_commits_a_field_is_not_left_over() {
+        let t = Tokens::for_kind(ThemeKind::Dark);
+        let enter =
+            egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::Enter), pressed: true, repeat: false, modifiers: Default::default() };
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(110.0, 24.0));
+        for timecode in [true, false] {
+            let ctx = egui::Context::default();
+            let id = egui::Id::unique("commit");
+            let mut results = Vec::new();
+            for (n, events) in [vec![], vec![], vec![enter.clone()]].into_iter().enumerate() {
+                let mut left_over = false;
+                let mut committed = false;
+                ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    ui.data_mut(|d| {
+                        if n == 0 {
+                            d.insert_temp(id.with("editing"), "12".to_string());
+                            d.insert_temp(id.with("select-all"), false);
+                        }
+                    });
+                    if timecode {
+                        committed = timecode_field(ui, id, rect, "00:00:00:12", Tick::ZERO, Tick::ZERO, FrameRate::FPS_24, false, Color32::WHITE).is_some();
+                    } else {
+                        committed = hot_number(ui, "Value", id, 12.0, HotNumberOptions::new(1.0, (0.0, 1000.0), 1, "", &t)).1.is_some();
+                    }
+                    left_over = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
+                })
+                .textures_delta
+                .clear();
+                results.push((committed, left_over));
+            }
+            assert!(results[2].0, "timecode={timecode}: Enter commits the field ({results:?})");
+            assert!(!results[2].1, "timecode={timecode}: the Enter that committed it is still in the input ({results:?})");
+        }
     }
 
     /// The edit field behind a hot number uses the caller's property label, not the generic

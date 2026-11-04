@@ -208,3 +208,31 @@ fn compact_floating_monitor_timecodes_keep_drag_typing_escape_and_caret_routing(
         assert!(std::sync::Arc::ptr_eq(&project, &s.project));
     }
 }
+
+/// Enter is also the shortcut of Sequence ▸ Render Effects In to Out: the Enter that commits a typed
+/// time only goes there, and must not start rendering previews.
+#[test]
+fn typing_a_time_and_pressing_enter_only_goes_there() {
+    for field in ["program.timecode", "timeline.timecode"] {
+        let mut d = Driver::demo();
+        // an effect that needs rendering, so that Render Effects In to Out would have work to do
+        let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        d.harness.state_mut().session.execute("effects.apply", json!({"clips": [clip.0], "effect": "Invert"})).unwrap();
+        d.set_frame(30);
+        let jobs_before = d.harness.state().session.jobs.len();
+        d.type_into(field, "1000", "Enter");
+        d.frames(10);
+        let s = &d.harness.state().session;
+        assert_eq!(s.jobs.len(), jobs_before, "{field}: Enter started a job: {:?}", s.jobs.iter().map(|j| j.label.clone()).collect::<Vec<_>>());
+        assert!(s.previews.render_plan().is_none(), "{field}: Enter started rendering previews");
+    }
+    // the shortcut itself still renders when Enter is pressed outside a text field
+    let mut d = Driver::demo();
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.harness.state_mut().session.execute("effects.apply", json!({"clips": [clip.0], "effect": "Invert"})).unwrap();
+    d.frames(2);
+    let jobs_before = d.harness.state().session.jobs.len();
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(10);
+    assert!(d.harness.state().session.jobs.len() > jobs_before, "Enter outside a field renders effects in to out");
+}

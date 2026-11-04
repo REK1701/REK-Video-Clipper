@@ -71,6 +71,8 @@ impl Driver {
         s.execute("file.openDemoProject", json!({})).unwrap();
         s.execute("file.newSequence", json!({"name": "Native", "width": 1280, "height": 720, "fps": 24})).unwrap();
         s.execute("source.open", json!({"item": source})).unwrap();
+        // these drag onto an empty sequence of other settings: the warning has its own tests (clip_mismatch_ui)
+        s.execute("prefs.set", json!({"key": "timeline.clipMismatchWarning", "value": false})).unwrap();
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(s).with_control(rx);
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {

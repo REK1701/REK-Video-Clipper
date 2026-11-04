@@ -27,6 +27,8 @@ impl Driver {
         session
             .execute("file.newSequence", json!({"name": "Drop preview", "width": 1280, "height": 720, "fps": 24, "video": 3, "audio": 3}))
             .expect("sequence");
+        // these drag onto an empty sequence of other settings: the warning has its own tests (clip_mismatch_ui)
+        session.execute("prefs.set", json!({"key": "timeline.clipMismatchWarning", "value": false})).unwrap();
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
