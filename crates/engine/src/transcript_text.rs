@@ -149,6 +149,35 @@ pub(crate) fn apply_text(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "the sequence has no transcript"));
     }
     let new: Vec<&str> = text.split_whitespace().collect();
+    apply_words(s, &old, &new)
+}
+
+/// The transcript words a caption's text stands for and the words its new text has, when the caption is still what
+/// the transcript says there (its words, by their own time in the middle of the caption, are the caption's text,
+/// whatever the case, punctuation and line breaks). `None` when the caption was written by hand, or has no words
+/// under it: an edit of it is then nothing the transcript can follow.
+pub(crate) fn caption_edit_words(s: &Session, caption: filmcraft_project::ClipId, new_text: &str) -> Option<(Vec<SeqWord>, Vec<String>)> {
+    let (_, c) = s.active_sequence()?.find_caption(caption)?;
+    let (start, end) = (c.start, c.end());
+    let words: Vec<SeqWord> = crate::transcript::sequence_words(s)
+        .into_iter()
+        .filter(|w| {
+            let mid = Tick(w.start.0 + (w.end.0 - w.start.0) / 2);
+            mid >= start && mid < end
+        })
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    let core = |t: &str| t.trim_matches(|ch: char| !ch.is_alphanumeric()).to_lowercase();
+    let in_sync = c.text.split_whitespace().map(core).filter(|t| !t.is_empty()).eq(words.iter().map(|w| core(&w.text)).filter(|t| !t.is_empty()));
+    in_sync.then(|| (words, new_text.split_whitespace().map(str::to_string).collect()))
+}
+
+/// Apply the words of a text to the words `old` stand for (see [`apply_text`]).
+pub(crate) fn apply_words(s: &mut Session, old: &[SeqWord], new: &[&str]) -> Result<Value> {
+    const CMD: &str = "transcript.applyText";
+    let new: Vec<&str> = new.to_vec();
     let old_text: Vec<&str> = old.iter().map(|w| w.text.as_str()).collect();
     let edits = diff(&old_text, &new, MAX_DIFFERENCES)
         .ok_or_else(|| bad(CMD, format!("more than {MAX_DIFFERENCES} words changed at once: apply the text in smaller parts")))?;

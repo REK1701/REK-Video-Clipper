@@ -277,6 +277,8 @@ pub struct MediaAnalysisPrefs {
     /// Names, places and terms the speech contains (a sermon's "Nebuchadnezzar, Shadrach, Gilead"):
     /// given to the speech model as the text that came before, so it spells them that way.
     pub vocabulary: String,
+    /// Editing a caption's text also edits the transcript words under it.
+    pub captions_update_transcript: bool,
 }
 
 impl Default for MediaAnalysisPrefs {
@@ -291,6 +293,7 @@ impl Default for MediaAnalysisPrefs {
             default_language: "en".into(),
             whisper_model: filmcraft_speech::models::DEFAULT_MODEL.into(),
             vocabulary: String::new(),
+            captions_update_transcript: true,
         }
     }
 }

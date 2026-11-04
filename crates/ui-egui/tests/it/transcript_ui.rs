@@ -299,3 +299,132 @@ fn find_and_replace_and_delete_transcript() {
     d.frames(3);
     assert_eq!(d.ids("text.transcript.word.").len(), 4, "undo brings it back");
 }
+
+/// Edit text opens with the cursor on the word the list was at (the selected one), and Search finds the next match in
+/// the text and selects it; Done takes the list to where the cursor was.
+#[test]
+fn edit_text_opens_where_you_were_and_search_finds_the_next_match() {
+    let mut d = Driver::demo();
+    four_words(&mut d);
+    let editor = egui::Id::unique("transcript-text-editor");
+    let selection = |d: &Driver| {
+        egui::text_edit::TextEditState::load(&d.harness.ctx, editor).and_then(|st| st.cursor.char_range()).map(|r| {
+            let [a, b] = r.sorted_cursors();
+            (a.index.0, b.index.0)
+        })
+    };
+    // "Hello um there friend.": the word clicked is "there", which starts at character 9
+    d.ok("ui.click", json!({"id": "text.transcript.word.2"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.edit"}));
+    d.frames(4);
+    assert_eq!(selection(&d), Some((9, 9)), "the cursor is at the word that was selected");
+    // Search: the next match is selected in the text
+    d.ok("ui.click", json!({"id": "text.transcript.search"}));
+    d.ok("ui.type", json!({"text": "friend"}));
+    d.ok("ui.click", json!({"id": "text.transcript.searchNext"}));
+    d.frames(4);
+    assert_eq!(selection(&d), Some((15, 21)), "friend is selected");
+    // Previous goes back round (the only match: itself)
+    d.ok("ui.click", json!({"id": "text.transcript.searchPrevious"}));
+    d.frames(4);
+    assert_eq!(selection(&d), Some((15, 21)));
+    // and the text is as it was: searching changes nothing
+    assert_eq!(d.harness.state().ui.transcript_edit_text.as_deref(), Some("Hello um there friend."));
+    d.ok("ui.click", json!({"id": "text.transcript.editCancel"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_scroll_to, None, "the list was scrolled to the cursor's word once it drew");
+}
+
+/// Search in the list: Next goes from match to match, and the current one is the one the list scrolls to.
+#[test]
+fn search_goes_from_match_to_match_in_the_list() {
+    let mut d = Driver::demo();
+    four_words(&mut d);
+    d.ok("engine.execute", json!({"command": "transcript.replaceText", "params": {"find": "um", "replace": "there"}}));
+    d.frames(3);
+    assert_eq!(texts(&mut d), ["Hello", "there", "there", "friend."]);
+    d.ok("ui.click", json!({"id": "text.transcript.search"}));
+    d.ok("ui.type", json!({"text": "there"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.transcript.searchNext"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_search_at, Some(1));
+    d.ok("ui.click", json!({"id": "text.transcript.searchNext"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_search_at, Some(1), "the two matches run together: one match");
+    d.ok("ui.click", json!({"id": "text.transcript.searchPrevious"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_search_at, Some(1));
+}
+
+/// A word typed into a caption in the Captions tab is in the transcript too (the edit carries back).
+#[test]
+fn a_caption_edit_in_the_captions_tab_carries_back_to_the_transcript() {
+    let mut d = Driver::demo();
+    four_words(&mut d);
+    d.ok("engine.execute", json!({"command": "transcript.createCaptions", "params": {"maxChars": 42}}));
+    d.frames(2);
+    let caption = d
+        .harness
+        .state()
+        .session
+        .active_sequence()
+        .unwrap()
+        .caption_tracks
+        .iter()
+        .find(|t| !t.is_scene_labels() && !t.captions.is_empty())
+        .expect("a caption track")
+        .captions[0]
+        .id
+        .0;
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    let field = format!("text.captions.{caption}.text");
+    d.ok("ui.click", json!({"id": field}));
+    d.ok("ui.key", json!({"key": "End"}));
+    for letter in " pal".chars() {
+        d.ok("ui.type", json!({"text": letter.to_string()}));
+        d.frames(2);
+    }
+    assert_eq!(texts(&mut d), ["Hello", "um", "there", "friend."], "the transcript follows when the edit is done, not letter by letter");
+    // leaving the field (a click elsewhere in the tab) is the edit
+    d.ok("ui.click", json!({"id": "text.captions.search"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let now = texts(&mut d);
+    assert!(now.contains(&"pal".to_string()), "the word typed in the caption is in the transcript: {now:?}");
+    assert_eq!(now.iter().filter(|w| w.as_str() == "friend.").count(), 1);
+    // and one undo takes both back
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    assert_eq!(texts(&mut d), ["Hello", "um", "there", "friend."]);
+}
+
+/// A caption typed in and then left by going straight to another tab (the field is no longer drawn, so it never loses focus)
+/// is still edited, and the transcript follows.
+#[test]
+fn leaving_the_captions_tab_commits_the_caption_being_typed() {
+    let mut d = Driver::demo();
+    four_words(&mut d);
+    d.ok("engine.execute", json!({"command": "transcript.createCaptions", "params": {"maxChars": 42}}));
+    d.frames(2);
+    let caption = {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        q.caption_tracks.iter().filter(|t| !t.is_scene_labels()).flat_map(|t| t.captions.iter()).next().expect("a caption").id.0
+    };
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": format!("text.captions.{caption}.text")}));
+    d.ok("ui.key", json!({"key": "End"}));
+    for letter in " pal".chars() {
+        d.ok("ui.type", json!({"text": letter.to_string()}));
+        d.frames(2);
+    }
+    // straight to the Transcript tab, with the caption still being typed in
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(4);
+    let caption_text = d.harness.state().session.active_sequence().unwrap().find_caption(filmcraft_project::ClipId(caption)).map(|(_, c)| c.text.clone());
+    assert!(caption_text.as_deref().is_some_and(|t| t.ends_with("pal")), "the caption was edited: {caption_text:?}");
+    assert!(texts(&mut d).contains(&"pal".to_string()), "and the transcript has the word: {:?}", texts(&mut d));
+}

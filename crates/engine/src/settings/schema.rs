@@ -479,6 +479,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("mediaAnalysis.defaultLanguage", "Default language", Kind::Choice(LANGUAGES), true),
                     f("mediaAnalysis.whisperModel", "Speech model", Kind::Choice(MODELS), true),
                     f("mediaAnalysis.vocabulary", "Names and terms (spelling hints)", Kind::Text, true),
+                    b("mediaAnalysis.captionsUpdateTranscript", "Editing a caption also edits the transcript", true),
                 ],
             ),
         ],

@@ -554,8 +554,20 @@ pub fn commands() -> Vec<CommandSpec> {
             if text.is_none() && speaker.is_none() {
                 return Err(bad("captions.setText", "need `text` or `speaker`"));
             }
-            s.edit_sequence("Edit Caption", |q, _, _| Ok(edit::captions::set_caption(q, id, text.as_deref(), speaker.as_ref().map(|o| o.as_deref()))?))?;
-            Ok(Value::Null)
+            // the words under the caption follow its new text (the transcript says what the captions say), unless asked not to
+            let carry = bool_p(p, "transcript").unwrap_or(s.prefs.media_analysis.captions_update_transcript);
+            let words = text.as_deref().filter(|_| carry).and_then(|t| crate::transcript_text::caption_edit_words(s, id, t));
+            let mut carried = None;
+            s.edit_group("Edit Caption", |s| {
+                s.edit_sequence("Edit Caption", |q, _, _| Ok(edit::captions::set_caption(q, id, text.as_deref(), speaker.as_ref().map(|o| o.as_deref()))?))?;
+                if let Some((old, new)) = &words {
+                    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+                    // a transcript that cannot take the edit (too much changed at once) leaves the caption edited alone
+                    carried = crate::transcript_text::apply_words(s, old, &new).ok().and_then(|r| r["changed"].as_u64());
+                }
+                Ok(())
+            })?;
+            Ok(carried.map_or(Value::Null, |n| json!({"transcriptWords": n})))
         }),
         spec(
             "captions.setTimes",

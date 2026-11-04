@@ -615,3 +615,104 @@ fn the_transcript_is_edited_as_text() {
     assert_eq!(r["removed"], 12, "{r}");
     assert!(s.project.transcripts[&item].words.is_empty());
 }
+
+/// A caption edit goes back to the transcript: a corrected word, an added word, a removed one; in one undo step; not when the
+/// caption is not what the transcript says, and not when the setting is off.
+#[test]
+fn caption_edits_are_carried_back_to_the_transcript() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("transcript.createCaptions", json!({"maxChars": 20})).unwrap();
+    let before = s.project.transcripts[&item].clone();
+    let captions = |s: &Session| -> Vec<(u64, String)> {
+        s.active_sequence().unwrap().caption_tracks.iter().flat_map(|t| t.captions.iter()).map(|c| (c.id.0, c.text.clone())).collect()
+    };
+    let (first_id, first_text) = captions(&s)[0].clone();
+    assert!(first_text.contains("Hello"), "{first_text:?}");
+    // a word corrected and a word added
+    let edited = first_text.replace("um", "umm").replace("world.", "wide world.");
+    let r = s.execute("captions.setText", json!({"caption": first_id, "text": edited})).unwrap();
+    assert!(r["transcriptWords"].as_u64().is_some_and(|n| n >= 2), "{r}");
+    let words_now = words(&mut s).join(" ");
+    assert!(words_now.contains("umm") && words_now.contains("wide world."), "{words_now}");
+    assert!(words_now.contains("Second speaker here."), "the other captions' words are as they were: {words_now}");
+    assert!(s.project.transcripts[&item].check().is_ok());
+    // the caption and the words are one undo step
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.transcripts[&item], before);
+    assert_eq!(captions(&s)[0].1, first_text);
+    // the setting off (or `transcript: false`): the caption alone
+    s.execute("captions.setText", json!({"caption": first_id, "text": "Hello there", "transcript": false})).unwrap();
+    assert_eq!(s.project.transcripts[&item], before);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.captionsUpdateTranscript", "value": false})).unwrap();
+    let r = s.execute("captions.setText", json!({"caption": first_id, "text": "Hello there"})).unwrap();
+    assert_eq!(r, serde_json::Value::Null);
+    assert_eq!(s.project.transcripts[&item], before);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.captionsUpdateTranscript", "value": true})).unwrap();
+    // a caption written by hand (it no longer says what the transcript says) is not carried back
+    s.execute("captions.setText", json!({"caption": first_id, "text": "Totally different", "transcript": false})).unwrap();
+    let r = s.execute("captions.setText", json!({"caption": first_id, "text": "Totally different words"})).unwrap();
+    assert_eq!(r, serde_json::Value::Null, "{r}");
+    assert_eq!(s.project.transcripts[&item], before);
+}
+
+/// Editing a caption's text in the Captions tab also edits the transcript words under it: a corrected word, a word
+/// added, one removed. A caption that is not what the transcript says (hand-written, or in another language) is
+/// edited alone, and the setting (or `transcript: false`) turns it off.
+#[test]
+fn a_caption_edit_carries_back_to_the_transcript() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("transcript.createCaptions", json!({"maxChars": 20})).unwrap();
+    let captions = |s: &Session| -> Vec<(filmcraft_project::ClipId, String)> {
+        s.active_sequence().unwrap().caption_tracks.iter().flat_map(|t| t.captions.iter()).map(|c| (c.id, c.text.clone())).collect()
+    };
+    let before = s.project.transcripts[&item].clone();
+    let (first, first_text) = captions(&s)[0].clone();
+    assert!(first_text.starts_with("Hello"), "{first_text}");
+    let depth = s.history.undo.len();
+
+    // a corrected word: the caption and the transcript say it
+    let r = s.execute("captions.setText", json!({"caption": first.0, "text": first_text.replace("um", "umm")})).unwrap();
+    assert_eq!(r["transcriptWords"], 1, "one word changed: {r}");
+    assert_eq!(words(&mut s)[..3], ["Hello", "umm", "world."]);
+    assert_eq!(s.history.undo.len(), depth + 1, "one undo step for both");
+    // the untouched words keep their time
+    let t = &s.project.transcripts[&item];
+    assert_eq!((t.words[0].start, t.words[0].end), (before.words[0].start, before.words[0].end));
+    assert!(t.check().is_ok());
+
+    // a word added in the caption is added to the transcript, in time after the word before it
+    let edited = captions(&s)[0].1.clone();
+    s.execute("captions.setText", json!({"caption": first.0, "text": format!("{edited} everyone")})).unwrap();
+    let w = words(&mut s);
+    assert_eq!(w[..4], ["Hello", "umm", "world.", "everyone"], "{w:?}");
+    let t = &s.project.transcripts[&item];
+    assert!(t.words[2].end <= t.words[3].start && t.words[3].start < t.words[3].end, "{:?}", &t.words[..5]);
+    assert!(t.check().is_ok());
+
+    // undo takes the caption and the transcript back together
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.transcripts[&item], before);
+    assert_eq!(captions(&s)[0].1, first_text);
+
+    // not for this edit: the parameter, then the setting
+    s.execute("captions.setText", json!({"caption": first.0, "text": "Howdy um world.", "transcript": false})).unwrap();
+    assert_eq!(s.project.transcripts[&item], before, "asked not to");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.captionsUpdateTranscript", "value": false})).unwrap();
+    s.execute("captions.setText", json!({"caption": first.0, "text": "Howdy um world."})).unwrap();
+    assert_eq!(s.project.transcripts[&item], before, "the setting is off");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("prefs.set", json!({"key": "mediaAnalysis.captionsUpdateTranscript", "value": true})).unwrap();
+
+    // a caption that is not what the transcript says there is edited alone: here one changed by itself (another language)
+    s.execute("captions.setText", json!({"caption": first.0, "text": "Bonjour tout le monde", "transcript": false})).unwrap();
+    let r = s.execute("captions.setText", json!({"caption": first.0, "text": "Bonjour tout le monde, encore"})).unwrap();
+    assert_eq!(r, serde_json::Value::Null, "the words under it were not these words: {r}");
+    assert_eq!(s.project.transcripts[&item], before);
+    assert_eq!(captions(&s)[0].1, "Bonjour tout le monde, encore");
+}

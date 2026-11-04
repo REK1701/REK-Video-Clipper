@@ -524,6 +524,22 @@ pub struct UiState {
     /// Text panel ▸ Transcript ▸ Edit text: the text being edited (Some while editing; applied by Done).
     #[serde(skip)]
     pub transcript_edit_text: Option<String>,
+    /// Where the cursor goes (selecting the characters between the two, counted from the start of the text) the next time the
+    /// editor is drawn: the word you were at when Edit text opens, a match Search found.
+    #[serde(skip)]
+    pub transcript_edit_cursor: Option<(usize, usize)>,
+    /// The first and last words the list shows (so Edit text opens where the list is).
+    #[serde(skip)]
+    pub transcript_view: (usize, usize),
+    /// A word the list scrolls to once drawn.
+    #[serde(skip)]
+    pub transcript_scroll_to: Option<usize>,
+    /// The match Search is at (its first word).
+    #[serde(skip)]
+    pub transcript_search_at: Option<usize>,
+    /// Search ▸ Next (true) or Previous (false), asked for and not yet done.
+    #[serde(skip)]
+    pub transcript_find_step: Option<bool>,
     /// Text panel ▸ Transcript: Find and Replace (the two fields).
     #[serde(default)]
     pub transcript_find: String,
@@ -1060,6 +1076,11 @@ impl Default for UiState {
             transcript_sel: None,
             transcript_search: String::new(),
             transcript_edit_text: None,
+            transcript_edit_cursor: None,
+            transcript_view: (0, 0),
+            transcript_scroll_to: None,
+            transcript_search_at: None,
+            transcript_find_step: None,
             transcript_find: String::new(),
             transcript_replace: String::new(),
             transcript_note: String::new(),

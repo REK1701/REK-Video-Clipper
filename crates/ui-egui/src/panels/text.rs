@@ -66,6 +66,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         x += w + 6.0;
     }
     let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 34.0 + row), rect.max);
+    // a caption being typed in is committed when the field loses focus; leaving the tab stops drawing the field, so the edit is made then
+    let last_tab = egui::Id::unique("text-last-tab");
+    if ui.data(|d| d.get_temp::<String>(last_tab)).as_deref() == Some("Captions") && app.ui.text_tab != "Captions" {
+        commit_caption_buffers(app, ui);
+    }
+    ui.data_mut(|d| d.insert_temp(last_tab, app.ui.text_tab.clone()));
     match app.ui.text_tab.as_str() {
         "Captions" => captions(app, ui, body),
         // "AI Finder" is the tab's old name, in a layout saved before the rename
@@ -73,6 +79,25 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         "Transcript" => crate::panels::transcript_scope::show(app, ui, body),
         _ => graphics(app, ui, body),
     }
+}
+
+/// The captions whose text was typed in and not yet committed (the field had the focus when the tab was left): edit them now.
+fn commit_caption_buffers(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let captions: Vec<(u64, String)> = app
+        .session
+        .active_sequence()
+        .map(|q| q.caption_tracks.iter().flat_map(|t| t.captions.iter()).map(|c| (c.id.0, c.text.clone())).collect())
+        .unwrap_or_default();
+    let mut actions = Vec::new();
+    for (id, text) in captions {
+        let key = egui::Id::unique(("cap-text", id));
+        if let Some(buf) = ui.data_mut(|d| d.remove_temp::<String>(key))
+            && buf != text
+        {
+            actions.push(("captions.setText".to_string(), json!({"caption": id, "text": buf})));
+        }
+    }
+    run(app, ui, actions);
 }
 
 fn tool_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, icon: Icon, id: &str, label: &str, enabled: bool) -> bool {
@@ -711,6 +736,32 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
         }
         x += 28.0;
     }
+    // ---- Search ▸ Previous / Next: the matches are highlighted, and these go from one to the next
+    let match_starts: Vec<usize> = (0..highlights.len()).filter(|i| highlights[*i] && (*i == 0 || !highlights[*i - 1])).collect();
+    let enter_next = sresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if enter_next {
+        crate::widgets::consume_commit_keys(ui);
+        sresp.request_focus();
+    }
+    let (prev_r, next_r) = (Rect::from_min_size(pos2(x, bar.min.y), vec2(24.0, 24.0)), Rect::from_min_size(pos2(x + 26.0, bar.min.y), vec2(24.0, 24.0)));
+    if next_r.max.x <= rect.max.x {
+        let prev = arrow_button(app, ui, prev_r, "text.transcript.searchPrevious", tl!("Previous match"), true);
+        let next = arrow_button(app, ui, next_r, "text.transcript.searchNext", tl!("Next match"), false) || enter_next;
+        if (prev || next) && !app.ui.transcript_search.trim().is_empty() {
+            // from the match the search is at, else from the top of what the list shows
+            let from = match app.ui.transcript_search_at {
+                Some(at) => Some(at),
+                None => Some(app.ui.transcript_view.0).map(|f| if next { f.saturating_sub(1) } else { f }).filter(|f| *f > 0 || !next),
+            };
+            match step_match(&match_starts, from, next) {
+                Some(i) => {
+                    app.ui.transcript_search_at = Some(i);
+                    app.ui.transcript_scroll_to = Some(i);
+                }
+                None => app.ui.status = tl!("No matches").to_string(),
+            }
+        }
+    }
 
     // ---- the captions of the transcript, in words (it was an icon among icons, and nobody found it)
     let cap_row = Rect::from_min_size(pos2(bar.min.x, bar.max.y + 4.0), vec2(bar.width(), 24.0));
@@ -754,12 +805,28 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
     // Edit text: the transcript as one block of text to type in, like a document (nothing changes until Done)
     let edit_btn = Rect::from_min_size(del_row.min, vec2(110.0f32.min(del_row.width()), 24.0));
     if super::rek_transcript::pill(ui, app, edit_btn, "text.transcript.edit", tl!("Edit text"), false, true) {
-        let text = content.paragraphs.iter().map(|pr| pr.clone().map(|i| words[i].text.as_str()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(
-            "
-
-",
-        );
+        // the cursor goes to the word you were at: the selected word or the playhead's if the list shows it, else the one at the top
+        let (first, last) = app.ui.transcript_view;
+        let shown = |i: usize| (first..=last).contains(&i);
+        let at_playhead = filmcraft_edit::transcript::word_at(words, app.session.playhead());
+        let target = sa.filter(|i| shown(*i)).or(at_playhead.filter(|i| shown(*i))).unwrap_or(first).min(words.len().saturating_sub(1));
+        let (mut text, mut at) = (String::new(), 0usize);
+        for (pi, pr) in content.paragraphs.iter().enumerate() {
+            if pi > 0 {
+                text.push_str("\n\n");
+            }
+            for (k, i) in pr.clone().enumerate() {
+                if k > 0 {
+                    text.push(' ');
+                }
+                if i == target {
+                    at = text.chars().count();
+                }
+                text.push_str(&words[i].text);
+            }
+        }
         app.ui.transcript_edit_text = Some(text);
+        app.ui.transcript_edit_cursor = Some((at, at));
         app.ui.transcript_sel = None;
     }
     let del = Rect::from_min_size(pos2(edit_btn.max.x + 8.0, del_row.min.y), vec2(160.0f32.min((del_row.width() - 118.0).max(60.0)), 24.0));
@@ -779,6 +846,9 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
     let rate = app.session.sequence_rate();
     let df = app.session.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(6.0)).id_salt("transcript-list"));
+    let (mut first_shown, mut last_shown) = (None::<usize>, 0usize);
+    // the words of the match Search is at (the run of highlighted words from its first)
+    let match_run = app.ui.transcript_search_at.map(|a| (a, (a..highlights.len()).take_while(|i| highlights[*i]).last().unwrap_or(a)));
     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("transcript-scroll").show(&mut child, |ui| {
         ui.set_width(list.width() - 16.0);
         for (pi, pr) in paras.iter().enumerate() {
@@ -795,11 +865,21 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
                     let mut text = egui::RichText::new(&w.text).size(13.0).color(if Some(i) == current { t.hot_text } else { t.text });
                     if in_sel {
                         text = text.background_color(t.row_selected);
+                    } else if hit && match_run.is_some_and(|(a, b)| (a..=b).contains(&i)) {
+                        text = text.background_color(t.accent.gamma_multiply(0.55));
                     } else if hit {
                         text = text.background_color(t.hover);
                     }
                     let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
                     app.auto.add(&format!("text.transcript.word.{i}"), resp.rect, &w.text);
+                    if ui.is_rect_visible(resp.rect) {
+                        first_shown.get_or_insert(i);
+                        last_shown = i;
+                    }
+                    if app.ui.transcript_scroll_to == Some(i) {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                        app.ui.transcript_scroll_to = None;
+                    }
                     if resp.clicked() {
                         let shift = ui.input(|inp| inp.modifiers.shift);
                         app.ui.transcript_sel = Some(match (shift, sel) {
@@ -814,12 +894,69 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
             ui.add_space(8.0);
         }
     });
+    if let Some(first) = first_shown {
+        app.ui.transcript_view = (first, last_shown);
+    }
     run(app, ui, actions);
+}
+
+/// A small up or down arrow button (Search ▸ Previous / Next).
+fn arrow_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: &str, label: &str, up: bool) -> bool {
+    let t = app.tokens;
+    let resp = ui.interact(r, egui::Id::unique(("transcript-arrow", id)), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 4.0, t.hover);
+    }
+    let c = r.center();
+    let (w, h) = (5.0, 3.5);
+    let pts = if up {
+        vec![pos2(c.x - w, c.y + h), pos2(c.x + w, c.y + h), pos2(c.x, c.y - h)]
+    } else {
+        vec![pos2(c.x - w, c.y - h), pos2(c.x + w, c.y - h), pos2(c.x, c.y + h)]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(pts, t.text_dim, Stroke::NONE));
+    app.auto.add(id, r, label);
+    resp.on_hover_text(label).clicked()
+}
+
+/// The word where the next (or previous) match starts, from `from` (exclusive), wrapping round; `None` when there is no match.
+fn step_match(starts: &[usize], from: Option<usize>, forward: bool) -> Option<usize> {
+    if forward {
+        starts.iter().copied().find(|s| from.is_none_or(|f| *s > f)).or_else(|| starts.first().copied())
+    } else {
+        starts.iter().rev().copied().find(|s| from.is_none_or(|f| *s < f)).or_else(|| starts.last().copied())
+    }
+}
+
+/// Where `needle` is in `text` (as character positions, case ignored) going on from the selection `lo..hi`: the next
+/// match after it, or with `forward` false the one before it, wrapping round. `None` when there is no match.
+fn find_in_text(text: &str, needle: &str, lo: usize, hi: usize, forward: bool) -> Option<(usize, usize)> {
+    let fold = |s: &str| -> Vec<char> { s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect() };
+    let (hay, pat) = (fold(text), fold(needle.trim()));
+    if pat.is_empty() || pat.len() > hay.len() {
+        return None;
+    }
+    let last = hay.len() - pat.len();
+    let at = |p: usize| hay[p..p + pat.len()] == pat[..];
+    let found = if forward {
+        (hi.min(last + 1)..=last).chain(0..=lo.min(last)).find(|p| at(*p))
+    } else {
+        (0..lo.min(last + 1)).rev().chain((lo.min(last)..=last).rev()).find(|p| at(*p))
+    };
+    found.map(|p| (p, p + pat.len()))
+}
+
+/// The word (counted from 0) the character position `at` is in or just before, in `text`.
+fn word_at_char(text: &str, at: usize) -> usize {
+    let before: String = text.chars().take(at).collect();
+    let n = before.split_whitespace().count();
+    if before.chars().last().is_some_and(|c| !c.is_whitespace()) { n.saturating_sub(1) } else { n }
 }
 
 /// Edit mode of the Transcript tab: the whole transcript as one block of text, to change like a document. Done
 /// applies it (`transcript.applyText`: only the words that differ change, the others keep their time), Cancel
 /// leaves the transcript as it was. Nothing is edited by an accident: the words are plain text until Edit text.
+/// It opens with the cursor on the word the list was at; Search finds the next match in the text and selects it.
 fn edit_text(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<(String, Value)>) {
     let t = app.tokens;
     let bar = Rect::from_min_size(rect.min + vec2(10.0, 2.0), vec2(rect.width() - 20.0, 24.0));
@@ -838,33 +975,89 @@ fn edit_text(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, actions: &mu
         Tokens::ui(12.0),
         t.text_dim,
     );
-    let list = Rect::from_min_max(pos2(rect.min.x + 6.0, bar.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
+    // ---- Search: the next match in the text, selected
+    let srow = Rect::from_min_size(pos2(bar.min.x, bar.max.y + 4.0), vec2(bar.width(), 24.0));
+    let sw = 170.0f32.min(srow.width() * 0.5);
+    let mut sc = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(srow.min, vec2(sw, 24.0))));
+    let sresp = crate::widgets::search_field(&mut sc, &mut app.ui.transcript_search, tl!("Search"), sw, &t);
+    app.auto.add("text.transcript.search", sresp.rect, "Search transcript");
+    let enter = sresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if enter {
+        crate::widgets::consume_commit_keys(ui);
+    }
+    let x = srow.min.x + sw + 10.0;
+    let prev = arrow_button(app, ui, Rect::from_min_size(pos2(x, srow.min.y), vec2(24.0, 24.0)), "text.transcript.searchPrevious", tl!("Previous match"), true);
+    let next = arrow_button(app, ui, Rect::from_min_size(pos2(x + 26.0, srow.min.y), vec2(24.0, 24.0)), "text.transcript.searchNext", tl!("Next match"), false)
+        || enter;
+    let list = Rect::from_min_max(pos2(rect.min.x + 6.0, srow.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
     ui.painter().rect_filled(list, 3.0, t.app_bg);
     let mut buf = app.ui.transcript_edit_text.take().unwrap_or_default();
     let id = egui::Id::unique("transcript-text-editor");
+    // where the cursor goes this time: where the list was when Edit text was pressed, or the match Search finds
+    let mut pending = app.ui.transcript_edit_cursor.take();
+    if (prev || next) && !app.ui.transcript_search.trim().is_empty() {
+        let (lo, hi) = egui::text_edit::TextEditState::load(ui.ctx(), id)
+            .and_then(|st| st.cursor.char_range())
+            .map(|r| {
+                let [a, b] = r.sorted_cursors();
+                (a.index.0, b.index.0)
+            })
+            .unwrap_or((0, 0));
+        match find_in_text(&buf, &app.ui.transcript_search, lo, hi, next) {
+            Some(m) => pending = Some(m),
+            None => app.ui.status = tl!("No matches").to_string(),
+        }
+    }
+    // egui collapses a selection to its end in the frame a field gains focus: the cursor or the match is put there once the editor
+    // has had the focus a frame, and until then the focus is asked for and the place waits
+    let focused = ui.memory(|m| m.has_focus(id));
+    // (it has had the focus since the frame before)
+    let had_focus = ui.data(|d| d.get_temp::<bool>(id.with("had-focus"))).unwrap_or(false);
+    ui.data_mut(|d| d.insert_temp(id.with("had-focus"), focused));
+    if pending.is_some() && !(focused && had_focus) {
+        ui.memory_mut(|m| m.request_focus(id));
+        app.ui.transcript_edit_cursor = pending.take();
+        ui.ctx().request_repaint();
+    }
+    let first_time = ui.data(|d| d.get_temp::<bool>(id.with("opened")).is_none());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(6.0)).id_salt("transcript-editor"));
     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("transcript-editor-scroll").show(&mut child, |ui| {
-        let r = ui.add(
-            egui::TextEdit::multiline(&mut buf)
-                .id(id)
-                .frame(egui::Frame::NONE)
-                .desired_width(f32::INFINITY)
-                .desired_rows(24)
-                .lock_focus(true)
-                .font(Tokens::ui(13.0))
-                .text_color(t.text),
-        );
-        let r = crate::widgets::accessible_name(r, tl!("Transcript text"));
+        if let Some((a, b)) = pending {
+            let mut st = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+            st.store(ui.ctx(), id);
+        }
+        let out = egui::TextEdit::multiline(&mut buf)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .desired_width(f32::INFINITY)
+            .desired_rows(24)
+            .lock_focus(true)
+            .font(Tokens::ui(13.0))
+            .text_color(t.text)
+            .show(ui);
+        let r = crate::widgets::accessible_name(out.response.response.clone(), tl!("Transcript text"));
         app.auto.add("text.transcript.editor", r.rect, "Transcript text");
-        // the cursor is in the text when Edit text is pressed
-        if ui.data_mut(|d| d.get_temp::<bool>(id.with("focused")).is_none()) {
+        // the cursor is in the text when Edit text is pressed, and a match is shown
+        if first_time || pending.is_some() {
             r.request_focus();
-            ui.data_mut(|d| d.insert_temp(id.with("focused"), true));
+            ui.data_mut(|d| d.insert_temp(id.with("opened"), true));
+        }
+        if let Some((a, _)) = pending {
+            let at = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
+            let spot = Rect::from_min_size(out.galley_pos + at.min.to_vec2(), at.size());
+            ui.scroll_to_rect(spot.expand2(vec2(0.0, 70.0)), Some(egui::Align::Center));
         }
     });
     match finish {
         Some(apply) => {
-            child.data_mut(|d| d.remove_temp::<bool>(id.with("focused")));
+            // the list goes to the word the cursor was at
+            let cursor = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|st| st.cursor.char_range()).map(|r| r.primary.index.0);
+            if let Some(at) = cursor {
+                app.ui.transcript_scroll_to = Some(word_at_char(&buf, at));
+            }
+            app.ui.transcript_search_at = None;
+            ui.data_mut(|d| d.remove_temp::<bool>(id.with("opened")));
             if apply {
                 actions.push(("transcript.applyText".into(), json!({"text": buf})));
             }
@@ -985,6 +1178,43 @@ fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_is_found_from_the_cursor_forward_or_back_and_wraps() {
+        let text = "one two one three one";
+        // from a cursor at the start: the first match is the one at the cursor, the next after it
+        assert_eq!(find_in_text(text, "one", 0, 0, true), Some((0, 3)));
+        assert_eq!(find_in_text(text, "one", 0, 3, true), Some((8, 11)), "after the selected match");
+        assert_eq!(find_in_text(text, "ONE", 8, 11, true), Some((18, 21)), "case is ignored");
+        assert_eq!(find_in_text(text, "one", 18, 21, true), Some((0, 3)), "wraps to the first");
+        assert_eq!(find_in_text(text, "one", 8, 11, false), Some((0, 3)), "backwards from the second");
+        assert_eq!(find_in_text(text, "one", 0, 3, false), Some((18, 21)), "wraps to the last");
+        assert_eq!(find_in_text(text, "nothing", 0, 0, true), None);
+        assert_eq!(find_in_text(text, "  ", 0, 0, true), None, "an empty search finds nothing");
+        assert_eq!(find_in_text("", "a", 0, 0, true), None);
+    }
+
+    #[test]
+    fn the_word_a_cursor_is_in_is_counted_from_the_text() {
+        let text = "Hello um there\n\nfriend.";
+        assert_eq!(word_at_char(text, 0), 0);
+        assert_eq!(word_at_char(text, 3), 0, "inside the first word");
+        assert_eq!(word_at_char(text, 6), 1, "at the start of the second");
+        assert_eq!(word_at_char(text, 9), 2);
+        assert_eq!(word_at_char(text, 16), 3, "the second paragraph's word");
+        assert_eq!(word_at_char(text, 99), 3, "past the end is the last word");
+    }
+
+    #[test]
+    fn matches_step_forward_and_back_and_wrap() {
+        let starts = [2, 5, 9];
+        assert_eq!(step_match(&starts, None, true), Some(2));
+        assert_eq!(step_match(&starts, Some(2), true), Some(5));
+        assert_eq!(step_match(&starts, Some(9), true), Some(2), "wraps");
+        assert_eq!(step_match(&starts, Some(5), false), Some(2));
+        assert_eq!(step_match(&starts, Some(2), false), Some(9), "wraps back");
+        assert_eq!(step_match(&[], Some(2), true), None);
+    }
 
     /// Latin labels keep the 7 px per character they were laid out with; Japanese labels are as
     /// wide as they are drawn, so they no longer run into the next tab.
