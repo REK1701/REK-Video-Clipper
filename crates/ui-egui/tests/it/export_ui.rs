@@ -303,6 +303,25 @@ fn h265_shows_the_h264_family_controls_without_the_h264_only_ones() {
     d.snapshot("export-h265");
 }
 
+/// A drop-down shows every row the screen has room for, not egui's 200 px: the Format list (21 rows)
+/// was cut off after eight in a window with plenty of space left.
+#[test]
+fn the_format_list_shows_every_option_the_window_has_room_for() {
+    let mut d = Driver::new("format-list");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    d.click("export.format");
+    // a row the menu clips cannot be clicked: choose the last format that can be exported
+    let all = filmcraft_engine::export::Format::ALL;
+    let last = all.iter().rposition(|f| filmcraft_engine::export::available(*f)).unwrap();
+    assert!(last > 8, "more formats than a 200 px list shows are available: {last}");
+    d.click(&format!("export.format.option.{last}"));
+    let shown = d.ok("ui.elements", json!({"prefix": "export.format"}));
+    let label = shown.as_array().unwrap().iter().find(|e| e["id"] == json!("export.format")).map(|e| e["label"].clone()).unwrap();
+    assert_eq!(label, json!(all[last].label()), "the last format was chosen from the list: {shown}");
+    d.ok("ui.key", json!({"key": "Escape"}));
+}
+
 #[test]
 fn preset_manager_search_favourite_save_apply() {
     let mut d = Driver::new("manager");
