@@ -190,7 +190,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         let screen_scale = (pic.width() * ppp / frame_size.0.max(1) as f32).max(pic.height() * ppp / frame_size.1.max(1) as f32).min(1.0);
         let scale = quantize_scale(res.scale().min(screen_scale.max(1.0 / 32.0)));
         // dragging a clip's In or Out (or a cut) on the Timeline shows the frame at the moving edge, as the edit will leave it
-        let preview = if which == Which::Program { crate::panels::trim_monitor::drag_preview(app) } else { None };
+        let preview = if which == Which::Program {
+            crate::panels::trim_monitor::drag_preview(app).or_else(|| crate::panels::caption_looks::preview(app, &ctx, time))
+        } else {
+            None
+        };
         let time = preview.as_ref().map_or(time, |p| p.1);
         let frame = rate.frame_at(time);
         let rev = match (&preview, target) {

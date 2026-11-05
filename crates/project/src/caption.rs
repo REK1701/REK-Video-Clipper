@@ -123,6 +123,10 @@ pub struct CaptionStyle {
     pub outline_color: [u8; 4],
     /// Position, scale, rotation and opacity over the place the anchor and margin put it (neutral for captions).
     pub motion: crate::OverlayMotion,
+    /// A text colour for each speaker (by the name a caption carries): the captions of that speaker are drawn in it, unless
+    /// the caption has a colour of its own.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub speaker_colors: std::collections::BTreeMap<String, [u8; 4]>,
 }
 
 impl Default for CaptionStyle {
@@ -141,7 +145,15 @@ impl Default for CaptionStyle {
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
             motion: crate::OverlayMotion::default(),
+            speaker_colors: Default::default(),
         }
+    }
+}
+
+impl CaptionStyle {
+    /// The text colour for a caption by `speaker`: the speaker's own colour if it has one, else the track's.
+    pub fn color_for(&self, speaker: Option<&str>) -> [u8; 4] {
+        speaker.and_then(|n| self.speaker_colors.get(n)).copied().unwrap_or(self.color)
     }
 }
 

@@ -316,7 +316,11 @@ fn placed_overlay(track: &CaptionTrack, t: Tick, w: usize, h: usize) -> Option<(
         return None;
     }
     let c = track.caption_at(t)?;
-    let style = c.style.apply(&track.style);
+    let mut style = c.style.apply(&track.style);
+    // the speaker's colour, unless the caption has a colour of its own
+    if c.style.color.is_none() {
+        style.color = track.style.color_for(c.speaker.as_deref());
+    }
     render_caption(c, &style, w, h).map(|o| (o, style))
 }
 
@@ -508,6 +512,31 @@ mod tests {
         let st = CaptionStyle { background: false, outline: 4.0, outline_color: [255, 0, 0, 255], ..Default::default() };
         let o = render_caption(&cap("O"), &st, 1920, 1080).unwrap();
         assert!(o.px.chunks(4).any(|p| p[0] > 0.9 && p[1] < 0.05 && p[3] > 0.9), "red outline pixels");
+    }
+
+    #[test]
+    fn a_speakers_captions_are_drawn_in_the_speakers_colour() {
+        let mut track = CaptionTrack::new(filmcraft_project::TrackId(1), "S".into(), filmcraft_project::CaptionFormat::Subtitle);
+        track.style = CaptionStyle { background: false, color: [255, 255, 255, 255], ..Default::default() };
+        track.style.speaker_colors.insert("Dan".into(), [255, 0, 0, 255]);
+        let mut c = cap("Hello");
+        c.speaker = Some("Dan".into());
+        let (start, at) = (c.start, c.start);
+        track.captions.push(c.clone());
+        let red = |o: &Overlay| o.px.chunks(4).any(|p| p[0] > 0.9 && p[1] < 0.05 && p[2] < 0.05 && p[3] > 0.9);
+        let white = |o: &Overlay| o.px.chunks(4).any(|p| p[0] > 0.9 && p[1] > 0.9 && p[2] > 0.9 && p[3] > 0.9);
+        let o = track_overlay(&track, at, 1920, 1080).unwrap();
+        assert!(red(&o) && !white(&o), "Dan is red");
+        // another speaker, and none, keep the track's colour
+        track.captions[0].speaker = Some("Ann".into());
+        assert!(white(&track_overlay(&track, start, 1920, 1080).unwrap()));
+        track.captions[0].speaker = None;
+        assert!(white(&track_overlay(&track, start, 1920, 1080).unwrap()));
+        // a colour of the caption's own wins over the speaker's
+        track.captions[0].speaker = Some("Dan".into());
+        track.captions[0].style.color = Some([0, 255, 0, 255]);
+        let o = track_overlay(&track, start, 1920, 1080).unwrap();
+        assert!(o.px.chunks(4).any(|p| p[1] > 0.9 && p[0] < 0.05 && p[3] > 0.9) && !red(&o));
     }
 
     #[test]

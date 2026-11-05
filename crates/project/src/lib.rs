@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod caption;
+pub mod caption_look;
 pub mod effect;
 pub mod essential;
 pub mod find;
@@ -35,6 +36,7 @@ use serde::{Deserialize, Serialize};
 pub use caption::{
     Caption, CaptionAlign, CaptionAnchor, CaptionFormat, CaptionFraming, CaptionRole, CaptionStyle, CaptionStyleOverride, CaptionTrack, plain_text,
 };
+pub use caption_look::{CaptionLook, SPEAKER_COLORS, built_in_looks, find_built_in_look};
 pub use effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, effect_defs, find_effect};
 pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};

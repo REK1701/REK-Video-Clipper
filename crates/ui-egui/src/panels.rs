@@ -3,6 +3,7 @@
 
 pub mod audio_fx_editor;
 pub mod caption_export;
+pub mod caption_looks;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;

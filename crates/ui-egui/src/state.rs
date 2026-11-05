@@ -578,6 +578,9 @@ pub struct UiState {
     pub caption_export_format: Option<String>,
     /// The transcript export format written last (`docx`, `doc`, `rtf`, `txt`), offered again.
     pub transcript_export_format: Option<String>,
+    /// The caption look the pointer is over in the Caption Looks window (the Program monitor shows it, nothing is changed): its name,
+    /// the caption track's id and the frame it was last seen on.
+    pub caption_look_preview: Option<(String, u64, u64)>,
     /// Sequence Settings dialog draft.
     #[serde(default)]
     pub sequence_settings: SequenceSettingsDraft,
@@ -1096,6 +1099,7 @@ impl Default for UiState {
             delete_tracks: DeleteTracksDraft::default(),
             caption_export_format: None,
             transcript_export_format: None,
+            caption_look_preview: None,
             sequence_settings: SequenceSettingsDraft::default(),
             transition_duration: TransitionDurationDraft::default(),
             gfx_edit: None,

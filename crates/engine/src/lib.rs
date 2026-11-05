@@ -12,6 +12,7 @@
 
 pub mod aaf_omf;
 pub mod autosave;
+pub mod caption_looks;
 pub mod captions;
 pub mod clear;
 pub mod clip_ops;
@@ -521,6 +522,8 @@ pub struct Session {
     pub presets: presets::PresetLibrary,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// Caption looks the user saved (the built-in ones come with the program), persisted in the data directory.
+    pub caption_looks: caption_looks::CaptionLookLibrary,
     /// The export queue (session state, not saved with the project).
     pub export_queue: export_tools::ExportQueue,
     /// Exports run a batch at a time by [`Session::pump_jobs`] (hosts without threads: web).
@@ -628,6 +631,7 @@ impl Session {
             transcript_jobs: Vec::new(),
             presets: Default::default(),
             export_presets: Default::default(),
+            caption_looks: Default::default(),
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,
@@ -679,6 +683,7 @@ impl Session {
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
+        self.caption_looks.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);
@@ -1473,6 +1478,8 @@ mod work_area_tests;
 #[cfg(test)]
 mod source_placement_tests;
 
+#[cfg(test)]
+mod caption_looks_tests;
 #[cfg(test)]
 mod clip_mismatch_tests;
 
