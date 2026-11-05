@@ -897,6 +897,46 @@ fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+/// The sequence transcript as paragraphs for a document (a speaker, where it starts, the words).
+fn document_paragraphs(s: &Session, speakers: bool, timecodes: bool) -> Vec<crate::transcript_doc::Para> {
+    let words = sequence_words(s);
+    let rate = s.sequence_rate();
+    let df = s.active_sequence().is_some_and(|q| q.settings.drop_frame);
+    tx::paragraphs(&words, Tick::from_seconds_f64(1.5))
+        .into_iter()
+        .filter_map(|r| {
+            let first = words.get(r.start)?;
+            let text = words.get(r.clone())?.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            Some(crate::transcript_doc::Para {
+                speaker: if speakers { first.speaker.clone() } else { None },
+                time: timecodes.then(|| filmcraft_time::format_time(first.start, rate, df, filmcraft_time::TimeDisplay::Timecode, 48_000)),
+                text,
+            })
+        })
+        .collect()
+}
+
+/// `transcript.export`: the sequence transcript as a text, Rich Text, Word `.doc` or Word `.docx` file.
+fn export_document(s: &mut Session, p: &Value) -> Result<Value> {
+    use crate::transcript_doc::{DocFormat, write};
+    let path = str_p(p, "path").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad("transcript.export", "need `path`"))?.to_string();
+    let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let format = str_p(p, "format")
+        .map(|f| DocFormat::from_name(f).ok_or_else(|| bad("transcript.export", "`format` is txt, doc, docx or rtf")))
+        .transpose()?
+        .or_else(|| DocFormat::from_name(ext))
+        .unwrap_or(DocFormat::Docx);
+    let paras = document_paragraphs(s, bool_p(p, "speakers").unwrap_or(true), bool_p(p, "timecodes").unwrap_or(true));
+    if paras.is_empty() {
+        return Err(bad("transcript.export", "the sequence has no transcript (Transcribe first)"));
+    }
+    let title =
+        str_p(p, "title").map(str::to_string).or_else(|| s.state.active_sequence.and_then(|id| s.project.item(id)).map(|i| i.name.clone())).unwrap_or_default();
+    let bytes = write(format, &title, &paras);
+    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok(json!({"path": path, "format": format.extension(), "paragraphs": paras.len(), "bytes": bytes.len()}))
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         spec("transcript.targets", "Inspect Transcription Targets", &[], r#"{"items":[id]?,"scope":"sequence"?}"#, always, targets_json, false),
@@ -918,6 +958,15 @@ pub fn commands() -> Vec<CommandSpec> {
             always,
             set,
             true,
+        ),
+        spec(
+            "transcript.export",
+            "Transcript…",
+            &["File", "Export"],
+            r#"{"path":str,"format":"docx|doc|rtf|txt"? (default: from the extension),"speakers":bool=true,"timecodes":bool=true,"title":str?}"#,
+            has_transcript,
+            export_document,
+            false,
         ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
         spec(

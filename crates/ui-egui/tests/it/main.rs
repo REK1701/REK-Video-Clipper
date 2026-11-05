@@ -90,6 +90,7 @@ mod timeline_work_area_ui;
 mod titler_ui;
 mod track_color_ui;
 mod track_select_drag_ui;
+mod transcript_export_ui;
 mod transcript_scope_ui;
 mod transcript_ui;
 mod transform_handles_ui;

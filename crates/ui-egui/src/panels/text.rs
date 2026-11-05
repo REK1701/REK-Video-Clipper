@@ -838,6 +838,12 @@ pub(super) fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) 
         actions.push(("transcript.delete".into(), json!({"items": items})));
     }
 
+    // Export…: the transcript as a Word, Rich Text or plain text file
+    let exp = Rect::from_min_size(pos2(del.max.x + 8.0, del_row.min.y), vec2(80.0, 24.0));
+    if exp.max.x <= bar.max.x && super::rek_transcript::pill(ui, app, exp, "text.transcript.export", tl!("Export…"), false, true) {
+        actions.push(("transcript.export".into(), json!({})));
+    }
+
     let list = Rect::from_min_max(pos2(rect.min.x + 6.0, del_row.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
     ui.painter().rect_filled(list, 3.0, t.app_bg);
     let ph = app.session.playhead();

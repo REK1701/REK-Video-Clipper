@@ -19,6 +19,8 @@ fn model_dir(id: &str) -> Option<PathBuf> {
     let m = models::find(id)?;
     let mut roots: Vec<PathBuf> = std::env::var_os("FILMCRAFT_MODELS_DIR").map(PathBuf::from).into_iter().collect();
     roots.push(repo().join("target/models"));
+    // the models that ship with the program
+    roots.push(repo().join("Installer/payload/models"));
     // worktrees: the main checkout's target
     if let Ok(main) = std::fs::canonicalize(repo())
         && let Some(p) = main.ancestors().find(|p| p.join(".git").is_dir())
@@ -90,4 +92,28 @@ fn tiny_model_transcribes_public_domain_speech() {
     let wer = errs / words.max(1) as f64;
     eprintln!("whisper-tiny WER {:.1}% over {words} words", wer * 100.0);
     assert!(wer < 0.25, "WER {wer}");
+}
+
+/// Whisper writes "you" and "Thank you." for stretches with nothing in them. Silence, near-silence and a short click are
+/// not transcribed at all (no words, and no time spent decoding them).
+#[test]
+fn silence_and_room_noise_make_no_words() {
+    let Some(dir) = ["whisper-small", "whisper-base", "whisper-tiny"].iter().find_map(|id| model_dir(id).map(|d| (d, *id))) else {
+        eprintln!("SKIPPED: no Whisper weights found (see the test's module docs)");
+        return;
+    };
+    let w = filmcraft_speech::whisper::Whisper::load(&dir.0, dir.1).unwrap();
+    let opts = Options { language: Some("en".into()), diarize: false, ..Default::default() };
+    let mut seed = 7u32;
+    let mut noise = |amp: f32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * amp
+    };
+    let room: Vec<f32> = (0..16_000 * 6).map(|_| noise(0.0004)).collect();
+    let mut click = vec![0.0f32; 16_000 * 3];
+    click[8_000] = 0.5;
+    for (name, audio) in [("digital silence", vec![0.0f32; 16_000 * 2]), ("room noise", room), ("a click", click)] {
+        let t = w.transcribe(&audio, &opts, &mut |_, _| true).unwrap();
+        assert!(t.words.is_empty(), "{name} made words: {}", t.text());
+    }
 }

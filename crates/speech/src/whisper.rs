@@ -58,6 +58,72 @@ const MIN_WINDOW_FRAMES: usize = 2_000;
 /// The quiet moment is judged over this many frames (0.3 s).
 const QUIET_SPAN: usize = 30;
 
+/// A window with fewer voiced 10 ms frames than this (0.3 s) is not decoded: there is nothing in it to say.
+const MIN_VOICED_FRAMES: usize = 30;
+
+/// What Whisper writes for sound that is not speech: nothing readable, a note, or a tag in brackets (`[Music]`,
+/// `(applause)`, `*laughs*`, `♪ ♪`; a longer line between notes is sung words, and stays), or the credit line it learned from subtitle files.
+fn non_speech_text(said: &str) -> bool {
+    let t = said.trim();
+    if !t.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    let lower = t.to_lowercase();
+    if lower.contains("amara.org") || lower.starts_with("subtitles by") || lower.starts_with("captions by") || lower.starts_with("subtitled by") {
+        return true;
+    }
+    let tagged =
+        |open: char, close: char| t.len() > 1 && t.starts_with(open) && t.ends_with(close) && t.matches(open).count() == if open == close { 2 } else { 1 };
+    tagged('[', ']') || tagged('(', ')') || tagged('*', '*') || tagged('{', '}') || (t.contains('♪') && t.split_whitespace().filter(|w| *w != "♪").count() <= 3)
+}
+
+/// A line Whisper writes over silence and music because it ended so many of the videos it learned from. It is said
+/// for real now and then, so it is dropped only where the evidence for speech is weak (see [`weak_speech`]).
+fn stock_phrase(said: &str) -> bool {
+    const PHRASES: &[&str] = &[
+        "you",
+        "thank you",
+        "thanks",
+        "thank you very much",
+        "thanks for watching",
+        "thank you for watching",
+        "thank you so much for watching",
+        "please subscribe",
+        "bye",
+        "bye bye",
+        "goodbye",
+        "the end",
+        "see you next time",
+        "see you in the next video",
+        "okay",
+        "ok",
+        "yeah",
+        "so",
+        "oh",
+        "uh",
+        "um",
+        "hmm",
+        "mm",
+        "mhm",
+        "i'm sorry",
+    ];
+    let norm: String = said
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    PHRASES.contains(&norm.as_str())
+}
+
+/// The window's decoding gives little reason to believe someone spoke: the model put some of its weight on no speech,
+/// or was unsure of every word, or little of the window is voiced.
+fn weak_speech(no_speech: f32, avg_logprob: f32, voiced: usize, len: usize) -> bool {
+    no_speech > 0.25 || avg_logprob < -0.6 || voiced * 4 < len
+}
+
 /// One stretch of the clip decoded as a window: `len` mel frames (10 ms each) from `start`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Window {
@@ -372,10 +438,14 @@ impl Transcriber for Whisper {
         let mut words: Vec<Word> = Vec::new();
         let db = crate::vad::frame_db(audio);
         let windows = plan_windows(&db, content_frames);
+        // a window with nothing voiced in it is not decoded (Whisper would write "you" for it): it counts as done
+        let level = crate::vad::voiced_level(&db);
+        let voiced_in = |w: &Window| crate::vad::voiced_frames(&db, level, w.start, w.len);
+        let mut done_frames: usize = windows.iter().filter(|w| voiced_in(w) < MIN_VOICED_FRAMES).map(|w| w.len).sum();
+        let windows: Vec<Window> = windows.into_iter().filter(|w| voiced_in(w) >= MIN_VOICED_FRAMES).collect();
         // the log-mel value of silence in every bin, from the padding at the end
         let silence: Vec<f32> = (0..n_mels).map(|m| mel.get(m * frames + frames.saturating_sub(1)).copied().unwrap_or(0.0)).collect();
         let batch = std::env::var("FILMCRAFT_SPEECH_BATCH").ok().and_then(|v| v.parse::<usize>().ok()).filter(|b| *b > 0).unwrap_or(BATCH);
-        let mut done_frames = 0usize;
         for group in windows.chunks(batch) {
             let frac = done_frames as f32 / content_frames.max(1) as f32;
             if !progress(frac * 0.95, &format!("Transcribing {:.0}%", frac * 100.0)) {
@@ -417,8 +487,11 @@ impl Transcriber for Whisper {
                 eprintln!("decode {:?} tokens {:.3}s", decoded.iter().map(|d| d.0.len()).collect::<Vec<_>>(), clock.elapsed().as_secs_f64());
             }
             for (i, (w, (toks, avg_lp, no_speech))) in group.iter().zip(decoded).enumerate() {
-                let skip = no_speech > 0.6 && avg_lp < -1.0;
                 let text: Vec<u32> = toks.iter().copied().filter(|&t| t < self.tok.eot).collect();
+                // nothing was said: the model's own no-speech call, a sound tag or note, or a stock line over a weak window
+                let said = tokenizer::group_words(&self.tok, &text).into_iter().map(|g| g.0).collect::<Vec<_>>().join(" ");
+                let weak = weak_speech(no_speech, avg_lp, voiced_in(w), w.len);
+                let skip = (no_speech > 0.6 && avg_lp < -1.0) || non_speech_text(&said) || (weak && stock_phrase(&said));
                 if !skip && !text.is_empty() {
                     let mut aprompt = prompt.clone();
                     aprompt.push(self.tok.no_timestamps);
@@ -441,6 +514,8 @@ impl Transcriber for Whisper {
         }
         let mut t = Transcript { language: language.unwrap_or_else(|| "en".into()), source: self.id.clone(), speakers: Vec::new(), words };
         t.normalize();
+        // what is left sitting on silence (inside a window that did have speech) is not speech
+        crate::vad::drop_unvoiced(audio, &mut t.words);
         crate::vad::tighten_words(audio, &mut t.words);
         if opts.diarize && !t.words.is_empty() {
             if !progress(0.96, "Labelling speakers") {
@@ -523,6 +598,37 @@ mod tests {
         assert_eq!(w.len(), n_mels * N_FRAMES);
         assert_eq!((w[0], w[499], w[500], w[N_FRAMES - 1]), (1.0, 1.0, -1.0, -1.0));
         assert_eq!((w[N_FRAMES], w[N_FRAMES + 499], w[N_FRAMES + 500]), (2.0, 2.0, -2.0));
+    }
+
+    #[test]
+    fn sound_tags_notes_and_credits_are_not_speech() {
+        for t in ["", "  ", "♪", "♪ la la ♪", "[Music]", "(applause)", "*laughs*", "...", "Subtitles by the Amara.org community", "Captions by Jo"] {
+            assert!(non_speech_text(t), "{t:?}");
+        }
+        for t in
+            ["♪ Amazing grace how sweet the sound ♪", "Hello there.", "He said (quietly) hello.", "[sic] is what he wrote, and", "I like music ♪ a lot", "42"]
+        {
+            assert!(!non_speech_text(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn stock_lines_are_found_whatever_their_punctuation() {
+        for t in ["you", "You.", " Thank you. ", "Thanks for watching!", "Bye-bye.", "Okay?"] {
+            assert!(stock_phrase(t), "{t:?}");
+        }
+        assert!(stock_phrase("bye bye") && stock_phrase("Bye-bye."));
+        for t in ["you know what", "thank you for the offering", "", "Okay, so we start with Genesis"] {
+            assert!(!stock_phrase(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn weak_speech_is_a_low_voiced_share_or_an_unsure_model() {
+        assert!(weak_speech(0.5, -0.2, 300, 300), "the model leans to no speech");
+        assert!(weak_speech(0.05, -0.9, 300, 300), "unsure of every word");
+        assert!(weak_speech(0.05, -0.2, 20, 300), "almost nothing voiced");
+        assert!(!weak_speech(0.05, -0.2, 200, 300), "a good, voiced window");
     }
 
     #[test]

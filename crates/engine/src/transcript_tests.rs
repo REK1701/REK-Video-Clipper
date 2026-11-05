@@ -826,3 +826,44 @@ fn many_caption_edits_keep_the_captions_and_the_transcript_in_step() {
     // the transcript has the new words
     assert!(s.project.transcripts[&item].text().contains("added") || s.project.transcripts[&item].text().contains("fixed"));
 }
+
+/// `transcript.export` writes the sequence transcript as docx, doc, rtf and txt: a heading per speaker paragraph with
+/// where it starts, the words under it, and the options leave the speakers or the times out.
+#[test]
+fn the_transcript_exports_as_text_rich_text_and_word_documents() {
+    let (mut s, item, _) = session();
+    assert!(s.execute("transcript.export", json!({"path": "x.docx"})).is_err(), "nothing to export before Transcribe");
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let dir = std::env::temp_dir().join(format!("rek-transcript-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |n: &str| dir.join(n).to_string_lossy().into_owned();
+
+    let r = s.execute("transcript.export", json!({"path": path("t.txt"), "title": "Sermon"})).unwrap();
+    assert_eq!((r["format"].as_str(), r["paragraphs"].as_u64()), (Some("txt"), Some(2)), "{r}");
+    let txt = std::fs::read_to_string(path("t.txt")).unwrap();
+    assert!(txt.starts_with("Sermon\r\n\r\n"), "{txt}");
+    assert!(txt.contains("Hello um world.\r\n") && txt.contains("Second speaker here.\r\n"), "{txt}");
+    assert!(txt.contains(":") && txt.contains("Speaker"), "a heading with where each starts: {txt}");
+
+    // the options: no times, no speakers
+    s.execute("transcript.export", json!({"path": path("plain.txt"), "title": "", "timecodes": false, "speakers": false})).unwrap();
+    assert_eq!(std::fs::read_to_string(path("plain.txt")).unwrap(), "Hello um world.\r\n\r\nSecond speaker here.\r\n\r\n");
+
+    // the other formats, by extension and by `format`
+    for (name, format) in [("t.rtf", None), ("t.doc", None), ("t.docx", None), ("noext", Some("docx"))] {
+        let mut p = json!({"path": path(name)});
+        if let Some(f) = format {
+            p["format"] = json!(f);
+        }
+        s.execute("transcript.export", p).unwrap();
+    }
+    let rtf = std::fs::read_to_string(path("t.rtf")).unwrap();
+    assert!(rtf.starts_with(r"{\rtf1") && rtf.contains("Hello um world."), "{rtf}");
+    assert_eq!(std::fs::read(path("t.doc")).unwrap(), std::fs::read(path("t.rtf")).unwrap(), "a .doc holds the Rich Text");
+    for name in ["t.docx", "noext"] {
+        let z = std::fs::read(path(name)).unwrap();
+        assert_eq!(&z[..4], b"PK\x03\x04", "{name} is a zip");
+    }
+    assert!(s.execute("transcript.export", json!({"path": path("t.pdf"), "format": "pdf"})).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}

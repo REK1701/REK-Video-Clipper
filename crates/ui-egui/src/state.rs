@@ -576,6 +576,8 @@ pub struct UiState {
     /// first the next time.
     #[serde(default)]
     pub caption_export_format: Option<String>,
+    /// The transcript export format written last (`docx`, `doc`, `rtf`, `txt`), offered again.
+    pub transcript_export_format: Option<String>,
     /// Sequence Settings dialog draft.
     #[serde(default)]
     pub sequence_settings: SequenceSettingsDraft,
@@ -1093,6 +1095,7 @@ impl Default for UiState {
             add_tracks: AddTracksDraft::default(),
             delete_tracks: DeleteTracksDraft::default(),
             caption_export_format: None,
+            transcript_export_format: None,
             sequence_settings: SequenceSettingsDraft::default(),
             transition_duration: TransitionDurationDraft::default(),
             gfx_edit: None,
