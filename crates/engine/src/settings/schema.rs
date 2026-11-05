@@ -708,6 +708,26 @@ pub fn sanitize(v: &mut Value, defaults: &Value) {
     }
 }
 
+/// The label colours before version 3 of the preferences file, by label id.
+const LABEL_COLORS_BEFORE_V3: [(&str, &str); 16] = [
+    ("violet", "#380ea7"),
+    ("iris", "#1d4a64"),
+    ("caribbean", "#355418"),
+    ("lavender", "#6b1c82"),
+    ("cerulean", "#23535a"),
+    ("forest", "#404a11"),
+    ("rose", "#801836"),
+    ("mango", "#803f17"),
+    ("purple", "#590db0"),
+    ("blue", "#192d94"),
+    ("teal", "#1f4d45"),
+    ("magenta", "#791c56"),
+    ("tan", "#6c5b47"),
+    ("green", "#295c2d"),
+    ("brown", "#583d14"),
+    ("yellow", "#6e6628"),
+];
+
 /// Upgrade an older preferences file (`version` missing = v1) to [`PREFS_VERSION`].
 pub fn migrate(v: &mut Value) {
     let Some(m) = v.as_object_mut() else { return };
@@ -717,6 +737,21 @@ pub fn migrate(v: &mut Value) {
         // (filled in from defaults by serde). The v1 "Auto Save" dialog wrote integer seconds for
         // pre/postroll; v2 stores them as reals, which serde reads either way.
         m.insert("version".into(), json!(2));
+    }
+    // v3 changed the label colours the program starts with. A label still in its old colour was never changed by the user, so it
+    // takes the new one; a colour the user picked stays. (The label colour presets and the user's own choices are not touched.)
+    if ver < 3 {
+        if let Some(colors) = m.get_mut("labels").and_then(|l| l.get_mut("colors")).and_then(Value::as_object_mut) {
+            for (id, was) in LABEL_COLORS_BEFORE_V3 {
+                let now = filmcraft_project::Label::from_name(id).map(|l| crate::settings::hex(l.rgb()));
+                if let (Some(entry), Some(now)) = (colors.get_mut(id).and_then(Value::as_object_mut), now)
+                    && entry.get("color").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case(was))
+                {
+                    entry.insert("color".into(), json!(now));
+                }
+            }
+        }
+        m.insert("version".into(), json!(3));
     }
     // Files from before appearance modes had one Color Theme: keep showing it, as a fixed Dark or
     // Light mode, instead of switching established users to another theme or to Auto.

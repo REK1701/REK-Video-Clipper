@@ -15,7 +15,6 @@ use crate::panels::project::{Actions, Hover, Inst, View, commit_rename, font, op
 use crate::theme::Tokens;
 
 const OFFLINE: Color32 = Color32::from_rgb(0xe8, 0x5c, 0x5c);
-const BIN_COLOR: Color32 = Color32::from_rgb(0x34, 0xd8, 0xc4);
 /// Width of the label chip lead-in before the Name column.
 const LEAD: f32 = 26.0;
 
@@ -608,7 +607,7 @@ pub fn list_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View
     let thumbs = app.session.prefs.project_panel.thumbnails;
     let cols = app.session.prefs.project_panel.view.columns.clone();
     let width = LEAD + cols.iter().map(|c| c.width).sum::<f32>() + 8.0;
-    let lc = ListCtx { row_h: if thumbs { (f * 3.6).max(44.0) } else { (f * 2.0).max(22.0) }, font: f, thumbs, width: width.max(rect.width()), cols };
+    let lc = ListCtx { row_h: if thumbs { (f * 3.6).max(48.0) } else { (f * 2.3).max(28.0) }, font: f, thumbs, width: width.max(rect.width()), cols };
     let header_h = (f * 1.8).max(20.0);
     let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + header_h), rect.max);
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt((&v.prefix, "list-body")));
@@ -811,8 +810,8 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
         let x = r.min.x + LEAD + depth as f32 * 14.0;
         let tri = Rect::from_center_size(pos2(x + 5.0, r.center().y), vec2(14.0, 14.0));
         icons::paint(ui.painter(), tri.shrink(2.0), if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 20.0, r.center().y), vec2(14.0, 14.0)), Icon::Folder, BIN_COLOR);
-        let name_r = Rect::from_min_max(pos2(x + 30.0, r.min.y + 2.0), pos2((r.min.x + LEAD + lc.cols[0].width - 4.0).max(x + 80.0), r.max.y - 2.0));
+        icons::paint_type(ui.painter(), Rect::from_center_size(pos2(x + 24.0, r.center().y), vec2(19.0, 19.0)), Icon::Folder, false);
+        let name_r = Rect::from_min_max(pos2(x + 38.0, r.min.y + 2.0), pos2((r.min.x + LEAD + lc.cols[0].width - 4.0).max(x + 80.0), r.max.y - 2.0));
         if !rename_field(app, ui, name_r, None, Some(b.id.0), &v.prefix) {
             ui.painter().with_clip_rect(name_r).text(pos2(name_r.min.x + 2.0, r.center().y), Align2::LEFT_CENTER, &b.name, Tokens::ui(lc.font), t.text);
         }
@@ -866,15 +865,15 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
         app.auto.add(&format!("{}.item.{}.label", v.prefix, id.0), chip, it.label.name());
         let mut x = r.min.x + LEAD;
         let name_w = lc.cols.first().map(|c| c.width).unwrap_or(200.0);
-        let nx = x + depth as f32 * 14.0 + 14.0;
+        let nx = x + depth as f32 * 14.0 + 18.0;
         let mut icon_x = nx;
         if lc.thumbs {
             let th = Rect::from_min_size(pos2(nx, r.min.y + 3.0), vec2((lc.row_h - 6.0) * 16.0 / 9.0, lc.row_h - 6.0));
             thumb(app, ui, th, &it, None);
             icon_x = th.max.x + 4.0;
         }
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(icon_x + 7.0, r.center().y), vec2(14.0, 14.0)), item_icon(&it.kind), t.icon);
-        let name_r = Rect::from_min_max(pos2(icon_x + 18.0, r.min.y + 2.0), pos2(x + name_w - 4.0, r.max.y - 2.0));
+        icons::paint_type(ui.painter(), Rect::from_center_size(pos2(icon_x + 10.0, r.center().y), vec2(19.0, 19.0)), item_icon(&it.kind), false);
+        let name_r = Rect::from_min_max(pos2(icon_x + 26.0, r.min.y + 2.0), pos2(x + name_w - 4.0, r.max.y - 2.0));
         let badge = media_badge(app, &it);
         if !rename_field(app, ui, name_r, Some(id.0), None, &v.prefix) {
             let nr = ui.painter().with_clip_rect(name_r).text(
@@ -920,11 +919,11 @@ fn thumb(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, it: &filmcraft_project:
     if let Some((tex, sz)) = app.thumbnail(&ctx, it.id, quantize(tt), w) {
         ui.painter().image(tex, crate::panels::monitor::fit(r, sz.x, sz.y), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     } else {
-        icons::paint(
+        icons::paint_type(
             ui.painter(),
-            Rect::from_center_size(r.center(), vec2(r.height().min(28.0) * 0.8, r.height().min(28.0) * 0.8)),
+            Rect::from_center_size(r.center(), vec2(r.height().min(36.0) * 0.8, r.height().min(36.0) * 0.8)),
             item_icon(&it.kind),
-            app.tokens.text_faint,
+            true,
         );
     }
 }
@@ -990,10 +989,10 @@ fn card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: ItemId, pre: &st
         (matches!(it.kind, ItemKind::Sequence(_)), Icon::Sequence),
     ] {
         if has {
-            let br = Rect::from_min_max(pos2(bx - 15.0, th.max.y - 17.0), pos2(bx, th.max.y - 5.0));
-            ui.painter().rect_filled(br, 2.0, Color32::from_black_alpha(160));
-            icons::paint(ui.painter(), br.shrink(1.5), icon, Color32::from_rgb(0x8f, 0xb8, 0xf5));
-            bx -= 17.0;
+            let br = Rect::from_min_max(pos2(bx - 21.0, th.max.y - 25.0), pos2(bx, th.max.y - 4.0));
+            ui.painter().rect_filled(br.expand(1.5), 3.0, Color32::from_black_alpha(190));
+            icons::paint_type(ui.painter(), br, icon, false);
+            bx -= 24.0;
         }
     }
     let badge = media_badge(app, &it);
@@ -1046,7 +1045,7 @@ fn bin_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, b: &Bin, v: &Vie
         ui.painter().rect_stroke(bg, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
     }
     ui.painter().rect_filled(th, 2.0, Color32::from_gray(26));
-    icons::paint(ui.painter(), Rect::from_center_size(th.center(), vec2(th.height() * 0.6, th.height() * 0.6)), Icon::Folder, BIN_COLOR);
+    icons::paint_type(ui.painter(), Rect::from_center_size(th.center(), vec2(th.height() * 0.7, th.height() * 0.7)), Icon::Folder, false);
     let mut n = Vec::new();
     b.all_items(&mut n);
     let f = font(app);

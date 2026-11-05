@@ -60,25 +60,25 @@ impl Label {
             Label::Yellow => "Yellow",
         }
     }
-    /// Label colours (Premiere 26 Spectrum defaults, measured; see plan/premiere/02-ui-ux.md §1.5).
+    /// Label colours: the program's own, as its user set them up (the colours of the user's exported label preset).
     pub fn rgb(self) -> [u8; 3] {
         match self {
             Label::Violet => [0x38, 0x0e, 0xa7],
-            Label::Iris => [0x1d, 0x4a, 0x64],
+            Label::Iris => [0x00, 0x65, 0x8e],
             Label::Caribbean => [0x35, 0x54, 0x18],
             Label::Lavender => [0x6b, 0x1c, 0x82],
-            Label::Cerulean => [0x23, 0x53, 0x5a],
+            Label::Cerulean => [0x08, 0x75, 0x80],
             Label::Forest => [0x40, 0x4a, 0x11],
             Label::Rose => [0x80, 0x18, 0x36],
             Label::Mango => [0x80, 0x3f, 0x17],
             Label::Purple => [0x59, 0x0d, 0xb0],
-            Label::Blue => [0x19, 0x2d, 0x94],
+            Label::Blue => [0x00, 0x19, 0x73],
             Label::Teal => [0x1f, 0x4d, 0x45],
             Label::Magenta => [0x79, 0x1c, 0x56],
-            Label::Tan => [0x6c, 0x5b, 0x47],
-            Label::Green => [0x29, 0x5c, 0x2d],
+            Label::Tan => [0xb9, 0x9d, 0x7c],
+            Label::Green => [0x00, 0x70, 0x16],
             Label::Brown => [0x58, 0x3d, 0x14],
-            Label::Yellow => [0x6e, 0x66, 0x28],
+            Label::Yellow => [0xb6, 0xb4, 0x00],
         }
     }
     /// Marker colours (Markers panel chips).

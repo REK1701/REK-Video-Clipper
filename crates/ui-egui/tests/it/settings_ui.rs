@@ -723,3 +723,28 @@ fn label_color_presets() {
     d.click("settings.cancel");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A label colour changed in Settings ▸ Labels and confirmed with OK is written to the preferences file, and read back by the
+/// next session, which shows it.
+#[test]
+fn a_label_colour_changed_in_settings_is_saved_to_the_preferences_file() {
+    let dir = std::env::temp_dir().join(format!("rek-label-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("preferences.json");
+    let mut d = Driver::demo();
+    d.harness.state_mut().session.prefs_path = Some(path.clone());
+    d.menu("app.settings.labels");
+    // the colour button's popup is a colour wheel; the dialog's values are what it writes into
+    d.harness.state_mut().ui.settings.as_mut().unwrap().values["labels"]["colors"]["iris"]["color"] = json!("#112233");
+    d.frames(2);
+    assert_eq!(d.draft()["values"]["labels"]["colors"]["iris"]["color"], "#112233");
+    d.click("settings.ok");
+    assert!(d.draft().is_null(), "the dialog closed");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).expect("preferences.json was written")).unwrap();
+    assert_eq!(saved["labels"]["colors"]["iris"]["color"], "#112233", "{}", saved["labels"]);
+    let mut next = filmcraft_engine::Session::default();
+    next.prefs = filmcraft_engine::autosave::Preferences::load(&path);
+    assert_eq!(next.prefs.labels.rgb(filmcraft_project::Label::Iris), [0x11, 0x22, 0x33]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

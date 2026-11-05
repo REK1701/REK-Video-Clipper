@@ -236,9 +236,111 @@ impl Pen16<'_> {
     }
 }
 
+/// How much larger every icon is drawn than the rectangle it is given (the buttons were laid out for small, thin symbols that
+/// were hard to read), and the weight of its lines on the 16 grid.
+const GROWTH: f32 = 1.22;
+const LINE: f32 = 1.4;
+
+/// Icons that stay as small as asked: markers and disclosure arrows, which sit beside text or on a clip.
+fn keeps_its_size(icon: Icon) -> bool {
+    matches!(icon, Icon::ChevronDown | Icon::ChevronRight | Icon::Keyframe | Icon::ChevronLeft)
+}
+
+/// The colour a kind of item has in the bins and wherever the kinds are listed (Video, Sequence, Audio, Image, Graphic and
+/// Adjustment Layer, Bin): none for any other icon. Colour tells them apart before the shape does.
+pub fn type_color(icon: Icon) -> Option<Color32> {
+    Some(match icon {
+        Icon::Film => Color32::from_rgb(0x3a, 0x96, 0xff),
+        Icon::Sequence => Color32::from_rgb(0x6f, 0xd1, 0x3b),
+        Icon::Audio => Color32::from_rgb(0xff, 0x9a, 0x3c),
+        Icon::Image => Color32::from_rgb(0xe8, 0x62, 0xb8),
+        Icon::Adjust => Color32::from_rgb(0xb3, 0x6b, 0xff),
+        Icon::Folder => Color32::from_rgb(0x2f, 0xcf, 0xbd),
+        _ => return None,
+    })
+}
+
+/// Blend `c` towards grey by `k` (0 = as is, 1 = grey): a kind's colour, quietened (a placeholder behind a thumbnail).
+fn muted(c: Color32, k: f32) -> Color32 {
+    let m = |v: u8| (v as f32 + (110.0 - v as f32) * k).round() as u8;
+    Color32::from_rgb(m(c.r()), m(c.g()), m(c.b()))
+}
+
+/// Paint the kind-of-item icon `icon` (see [`type_color`]) as a filled, coloured tile with its own mark in it: a film strip
+/// with sprocket holes and a play mark for video, a timeline of clips with a playhead for a sequence, a waveform for audio, a
+/// landscape for a picture, sliders for a graphic or adjustment layer, a folder for a bin. Any other icon is drawn as
+/// [`paint`] does. `quiet` mutes the colours (a placeholder where the thumbnail has not arrived).
+pub fn paint_type(painter: &Painter, rect: Rect, icon: Icon, quiet: bool) {
+    let Some(base) = type_color(icon) else { return paint(painter, rect, icon, Color32::GRAY) };
+    let body = if quiet { muted(base, 0.55) } else { base };
+    // the marks: near white, tinted with the body so they sit in it; and a dark of the same hue for holes
+    let ink = Color32::from_rgb(
+        (body.r() as f32 * 0.25 + 255.0 * 0.75) as u8,
+        (body.g() as f32 * 0.25 + 255.0 * 0.75) as u8,
+        (body.b() as f32 * 0.25 + 255.0 * 0.75) as u8,
+    );
+    let dark = Color32::from_rgb((body.r() as f32 * 0.22) as u8, (body.g() as f32 * 0.22) as u8, (body.b() as f32 * 0.22) as u8);
+    let pen = Pen16 { painter, rect, color: body, width: LINE };
+    let tile = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32, c: Color32| {
+        painter.rect_filled(Rect::from_min_max(pen.p(x0, y0), pen.p(x1, y1)), r * pen.s(), c);
+    };
+    let poly = |pts: &[(f32, f32)], c: Color32| {
+        painter.add(PathShape::convex_polygon(pts.iter().map(|(x, y)| pen.p(*x, *y)).collect(), c, Stroke::NONE));
+    };
+    match icon {
+        Icon::Film => {
+            tile(0.5, 2.0, 15.5, 14.0, 2.0, body);
+            // sprocket holes down both edges
+            for y in [3.3, 6.0, 8.7, 11.4] {
+                tile(1.6, y, 3.2, y + 1.3, 0.4, dark);
+                tile(12.8, y, 14.4, y + 1.3, 0.4, dark);
+            }
+            // the frame, with a play mark
+            tile(4.4, 3.4, 11.6, 12.6, 0.8, ink);
+            poly(&[(6.9, 5.7), (6.9, 10.3), (10.0, 8.0)], dark);
+        }
+        Icon::Sequence => {
+            tile(0.5, 2.0, 15.5, 14.0, 2.0, body);
+            // the clips on three tracks, and the playhead across them
+            tile(2.2, 4.0, 8.4, 6.0, 0.6, ink);
+            tile(5.4, 7.0, 13.6, 9.0, 0.6, ink);
+            tile(2.2, 10.0, 10.0, 12.0, 0.6, ink);
+            tile(10.6, 3.0, 11.6, 13.0, 0.3, dark);
+            poly(&[(9.9, 2.6), (12.3, 2.6), (11.1, 4.2)], dark);
+        }
+        Icon::Audio => {
+            tile(0.5, 2.0, 15.5, 14.0, 2.0, body);
+            for (i, h) in [3.0f32, 6.0, 9.0, 5.0, 8.0, 4.0, 2.0].iter().enumerate() {
+                let x = 2.2 + i as f32 * 1.8;
+                tile(x, 8.0 - h / 2.0, x + 1.1, 8.0 + h / 2.0, 0.5, ink);
+            }
+        }
+        Icon::Image => {
+            tile(0.5, 2.0, 15.5, 14.0, 2.0, body);
+            painter.circle_filled(pen.p(11.4, 5.9), 1.5 * pen.s(), ink);
+            poly(&[(2.0, 12.6), (6.0, 6.6), (9.2, 11.0), (10.6, 9.4), (14.0, 12.6)], ink);
+        }
+        Icon::Adjust => {
+            tile(0.5, 2.0, 15.5, 14.0, 2.0, body);
+            for (y, x) in [(5.0, 10.4), (8.0, 5.4), (11.0, 9.0)] {
+                tile(2.6, y - 0.5, 13.4, y + 0.5, 0.4, ink);
+                painter.circle_filled(pen.p(x, y), 1.7 * pen.s(), dark);
+                painter.circle_filled(pen.p(x, y), 1.0 * pen.s(), ink);
+            }
+        }
+        _ => {
+            // a bin: a folder with its tab
+            poly(&[(0.5, 3.6), (6.2, 3.6), (7.8, 5.2), (15.5, 5.2), (15.5, 13.4), (0.5, 13.4)], body);
+            tile(0.5, 6.4, 15.5, 13.4, 1.4, ink);
+            tile(1.2, 7.1, 14.8, 13.4, 1.0, body);
+        }
+    }
+}
+
 /// Paint `icon` centred in `rect`.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    let pen = Pen16 { painter, rect, color, width: 1.25 };
+    let rect = if keeps_its_size(icon) { rect } else { Rect::from_center_size(rect.center(), rect.size() * GROWTH) };
+    let pen = Pen16 { painter, rect, color, width: LINE };
     use Icon::*;
     match icon {
         Selection => pen.fill(&[(4.0, 2.0), (4.0, 13.0), (6.8, 10.4), (8.8, 14.6), (10.4, 13.9), (8.5, 9.8), (12.2, 9.6)]),

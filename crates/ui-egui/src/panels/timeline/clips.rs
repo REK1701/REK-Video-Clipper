@@ -105,6 +105,13 @@ pub(super) fn paint_duplicate_stripes(
     }
 }
 
+/// The colour of a clip's name on `fill`: the usual light grey, or near black where the label colour is light.
+fn name_color(fill: Color32) -> Color32 {
+    // relative luminance of the sRGB colour (Rec. 709 weights, on the encoded values: enough to pick between two text colours)
+    let y = (0.2126 * fill.r() as f32 + 0.7152 * fill.g() as f32 + 0.0722 * fill.b() as f32) / 255.0;
+    if y > 0.52 { Color32::from_rgb(0x14, 0x14, 0x14) } else { Color32::from_rgb(0xd9, 0xd9, 0xd9) }
+}
+
 fn lighten(c: Color32, f: f32) -> Color32 {
     let l = |v: u8| (v as f32 + (255.0 - v as f32) * f).round() as u8;
     Color32::from_rgb(l(c.r()), l(c.g()), l(c.b()))
@@ -265,7 +272,7 @@ pub(super) fn draw_clip(
                 Align2::LEFT_CENTER,
                 label,
                 Tokens::ui(11.5),
-                if it.enabled { Color32::from_rgb(0xd9, 0xd9, 0xd9) } else { t.text_faint },
+                if it.enabled { name_color(fill) } else { t.text_faint },
             );
         }
     }

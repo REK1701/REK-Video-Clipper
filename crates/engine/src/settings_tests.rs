@@ -930,3 +930,34 @@ fn builtin_label_presets_are_complete_and_distinct() {
     }
     assert!(!settings::is_builtin_label_preset("Team"));
 }
+
+/// Label colours changed in version 3 of the preferences file: a saved colour that is still the old default was never chosen
+/// by the user and becomes the new one; a colour the user chose stays.
+#[test]
+fn old_default_label_colours_become_the_new_ones_and_chosen_ones_stay() {
+    use filmcraft_project::Label;
+    let old = json!({
+        "version": 2,
+        "labels": {"colors": {
+            "iris": {"name": "Iris", "color": "#1d4a64"},
+            "yellow": {"name": "Yellow", "color": "#6E6628"},
+            "rose": {"name": "Rose", "color": "#123456"},
+            "mango": {"name": "Orange", "color": "#803f17"},
+        }},
+    });
+    let p = crate::autosave::Preferences::from_value(old);
+    assert_eq!(p.labels.rgb(Label::Iris), [0x00, 0x65, 0x8e], "an unchanged default takes the new colour");
+    assert_eq!(p.labels.rgb(Label::Yellow), [0xb6, 0xb4, 0x00], "whatever the case it was written in");
+    assert_eq!(p.labels.rgb(Label::Rose), [0x12, 0x34, 0x56], "a colour the user chose stays");
+    assert_eq!(p.labels.name(Label::Mango), "Orange", "and a name the user gave");
+    assert_eq!(p.labels.rgb(Label::Mango), [0x80, 0x3f, 0x17], "a colour that did not change is the same");
+    assert_eq!(p.version, settings::PREFS_VERSION);
+    // a file that already is version 3 is not changed again (a user may pick the old colour on purpose)
+    let again = crate::autosave::Preferences::from_value(json!({"version": 3, "labels": {"colors": {"iris": {"name": "Iris", "color": "#1d4a64"}}}}));
+    assert_eq!(again.labels.rgb(Label::Iris), [0x1d, 0x4a, 0x64]);
+    // a missing file starts with the new colours everywhere
+    let fresh = crate::autosave::Preferences::default();
+    for l in Label::ALL {
+        assert_eq!(fresh.labels.rgb(l), l.rgb());
+    }
+}

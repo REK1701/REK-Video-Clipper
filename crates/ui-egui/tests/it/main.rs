@@ -98,6 +98,7 @@ mod transform_handles_ui;
 mod transition_drop_ui;
 mod transitions_ui;
 mod tts_ui;
+mod type_icons_ui;
 mod ui_control_input;
 mod ui_dock_resize;
 mod ui_keyboard_focus;

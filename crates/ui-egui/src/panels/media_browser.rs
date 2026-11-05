@@ -561,9 +561,9 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], c
                         "caption" => Icon::Captions,
                         _ => Icon::Sequence,
                     };
-                    let col = if e.is_dir { Color32::from_rgb(0x34, 0xd8, 0xc4) } else { t.icon };
-                    icons::paint(&p, Rect::from_center_size(pos2(cr.min.x + 9.0, cr.center().y), vec2(14.0, 14.0)), icon, col);
-                    p.text(pos2(cr.min.x + 22.0, cr.center().y), Align2::LEFT_CENTER, &e.name, Tokens::ui(12.0), t.text);
+                    let icon = if e.is_dir { Icon::Folder } else { icon };
+                    icons::paint_type(&p, Rect::from_center_size(pos2(cr.min.x + 12.0, cr.center().y), vec2(19.0, 19.0)), icon, false);
+                    p.text(pos2(cr.min.x + 28.0, cr.center().y), Align2::LEFT_CENTER, &e.name, Tokens::ui(12.0), t.text);
                 } else {
                     p.text(pos2(cr.min.x + 4.0, cr.center().y), Align2::LEFT_CENTER, mb::column_text(e, c, info.as_ref()), Tokens::ui(11.5), t.text_dim);
                 }
@@ -671,12 +671,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Ent
                     ui.painter().rect_stroke(tr, 3.0, Stroke::new(2.0, t.accent), StrokeKind::Outside);
                 }
                 if e.is_dir {
-                    icons::paint(
-                        ui.painter(),
-                        Rect::from_center_size(tr.center(), vec2(th_h * 0.6, th_h * 0.6)),
-                        Icon::Folder,
-                        Color32::from_rgb(0x34, 0xd8, 0xc4),
-                    );
+                    icons::paint_type(ui.painter(), Rect::from_center_size(tr.center(), vec2(th_h * 0.7, th_h * 0.7)), Icon::Folder, false);
                 } else {
                     let visible = ui.is_rect_visible(tr);
                     if visible && matches!(e.kind, "video" | "image") && !app.session.browser.probes.contains_key(&e.path) && probes_left > 0 {
@@ -701,7 +696,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Ent
                             "project" => Icon::Sequence,
                             _ => Icon::Film,
                         };
-                        icons::paint(ui.painter(), Rect::from_center_size(tr.center(), vec2(26.0, 26.0)), icon, t.text_faint);
+                        icons::paint_type(ui.painter(), Rect::from_center_size(tr.center(), vec2(32.0, 32.0)), icon, true);
                     }
                     if hover_scrub && resp.hovered() {
                         let x = tr.min.x + tr.width() * frac;
