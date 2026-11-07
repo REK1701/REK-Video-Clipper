@@ -980,3 +980,48 @@ fn max_threads_reaches_the_export_settings() {
     assert!(settings_of(json!({"format": "mjpeg", "path": "out.mov", "maxThreads": -1})).is_err(), "a negative count is refused");
     assert!(settings_of(json!({"format": "mjpeg", "path": "out.mov", "settings": {"maxThread": 2}})).is_err(), "a misspelt setting is refused, not ignored");
 }
+
+/// Max Bitrate off (a checkbox next to the field, as in Lite): the setting round-trips, the summary says there is no maximum,
+/// hardware encoders get a ceiling of four times the target, and the built-in encoder really exports without a buffer limit.
+#[test]
+fn max_bitrate_can_be_switched_off() {
+    let mut s = demo();
+    let on = s.execute("export.resolve", json!({"format": "h264", "bitrateMode": "vbr1Pass", "bitrateKbps": 8000, "maxBitrateKbps": 10_000})).unwrap();
+    assert_eq!(on["output"]["maxKbps"], 10_000);
+    assert_eq!(on["output"]["maxCapped"], true);
+    assert_eq!(on["settings"]["maxBitrateOff"], false);
+    let off = s
+        .execute("export.resolve", json!({"format": "h264", "bitrateMode": "vbr1Pass", "bitrateKbps": 8000, "maxBitrateKbps": 10_000, "maxBitrateOff": true}))
+        .unwrap();
+    assert_eq!(off["settings"]["maxBitrateOff"], true);
+    assert_eq!(off["output"]["maxCapped"], false);
+    assert_eq!(off["output"]["maxKbps"], 32_000, "four times the target, for encoders that need a ceiling");
+    assert!(off["summary"].to_string().contains("no maximum"), "{}", off["summary"]);
+    // setting a maximum again switches the cap back on
+    let again =
+        s.execute("export.resolve", json!({"format": "h264", "bitrateKbps": 8000, "settings": {"maxBitrateOff": true}, "maxBitrateKbps": 12_000})).unwrap();
+    assert_eq!(again["settings"]["maxBitrateOff"], false);
+    // a constant bitrate has no maximum to switch
+    let cbr = s.execute("export.resolve", json!({"format": "h264", "bitrateMode": "cbr", "bitrateKbps": 8000, "maxBitrateOff": true})).unwrap();
+    assert_eq!(cbr["output"]["maxCapped"], false);
+    assert_eq!(cbr["output"]["maxKbps"], 8000);
+}
+
+#[test]
+fn an_export_with_max_bitrate_off_writes_a_playable_file() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-maxoff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (mode, name) in [("vbr1Pass", "one.mp4"), ("vbr2Pass", "two.mp4")] {
+        let mut s = demo();
+        let path = dir.join(name);
+        s.execute(
+            "file.exportMedia",
+            json!({"format": "h264", "bitrateMode": mode, "bitrateKbps": 2000, "maxBitrateOff": true, "path": path.to_string_lossy(), "range": "custom", "startSeconds": 0.0, "endSeconds": 0.5, "wait": true}),
+        )
+        .unwrap();
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        assert!(len > 1000, "{name}: {len} bytes");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

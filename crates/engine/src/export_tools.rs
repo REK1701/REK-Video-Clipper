@@ -240,6 +240,10 @@ pub fn settings_from_params(s: &Session, p: &Value, cmd: &str) -> Result<(Option
     }
     if let Some(v) = crate::commands::checked_u32_p(p, "maxBitrateKbps", cmd)? {
         settings.max_bitrate_kbps = Some(v);
+        settings.max_bitrate_off = false;
+    }
+    if let Some(v) = bool_p(p, "maxBitrateOff") {
+        settings.max_bitrate_off = v;
     }
     if let Some(v) = str_p(p, "bitrateMode") {
         settings.bitrate_mode = serde_json::from_value(json!(v)).map_err(|_| bad(cmd, "bitrateMode: cbr | vbr1Pass | vbr2Pass | crf"))?;
@@ -986,7 +990,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
         "frames": f1 - f0,
         "warnings": warnings,
         "output": {"width": r.width, "height": r.height, "fps": r.rate.label(), "sampleRate": r.sample_rate, "channels": r.channels,
-                   "targetKbps": r.target_kbps, "maxKbps": r.max_kbps, "keyframeDistance": r.keyint},
+                   "targetKbps": r.target_kbps, "maxKbps": r.max_kbps, "maxCapped": r.max_capped, "keyframeDistance": r.keyint},
         "summary": summary,
         "source": format!("Sequence, {}x{}, {} fps, {} Hz", w, h, rate.label(), sr),
     }))

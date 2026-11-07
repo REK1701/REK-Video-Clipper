@@ -90,6 +90,8 @@ pub enum RateControl {
     Cbr { kbps: u32 },
     /// Variable bitrate: average `target_kbps`, VBV-limited to `max_kbps`. Use [`Pass`] for 2-pass.
     Vbr { target_kbps: u32, max_kbps: u32 },
+    /// Variable bitrate with no maximum: average `target_kbps`, no VBV, so peaks are not limited (Max Bitrate off).
+    VbrUncapped { target_kbps: u32 },
     /// Constant QP (B frames use QP + 2).
     Qp(u8),
 }
@@ -319,6 +321,7 @@ impl Encoder {
             RateControl::Crf(f) => format!("rc=crf crf={:.1}", f.clamp(0.0, 51.0)),
             RateControl::Cbr { kbps } => format!("rc=cbr bitrate={kbps}"),
             RateControl::Vbr { target_kbps, max_kbps } => format!("rc=vbr bitrate={target_kbps} vbv_maxrate={max_kbps}"),
+            RateControl::VbrUncapped { target_kbps } => format!("rc=vbr bitrate={target_kbps}"),
         };
         let pass = match c.pass {
             Pass::Single => "",
@@ -433,6 +436,10 @@ impl Encoder {
             (RateControl::Cbr { kbps }, Pass::Second(st)) => (Some(*kbps), ratecontrol::RateControl::plan_two_pass(st, *kbps), (Some(*kbps), Some(*kbps))),
             (RateControl::Cbr { kbps }, Pass::First) => (Some(*kbps), RcKind::Abr { kbps: *kbps }, (None, None)),
             (RateControl::Cbr { kbps }, Pass::Single) => (Some(*kbps), RcKind::Abr { kbps: *kbps }, (Some(*kbps), Some(*kbps))),
+            (RateControl::VbrUncapped { target_kbps }, Pass::Second(st)) => {
+                (Some(*target_kbps), ratecontrol::RateControl::plan_two_pass(st, *target_kbps), (None, None))
+            }
+            (RateControl::VbrUncapped { target_kbps }, Pass::First | Pass::Single) => (Some(*target_kbps), RcKind::Abr { kbps: *target_kbps }, (None, None)),
             (RateControl::Vbr { target_kbps, max_kbps }, Pass::Second(st)) => {
                 let buffer = max_kbps.checked_mul(2).ok_or_else(|| Error::InvalidConfig("VBR buffer rate exceeds the supported integer range".into()))?;
                 (Some(*max_kbps), ratecontrol::RateControl::plan_two_pass(st, *target_kbps), (Some(*max_kbps), Some(buffer)))
@@ -443,7 +450,7 @@ impl Encoder {
                 (Some(*max_kbps), RcKind::Abr { kbps: *target_kbps }, (Some(*max_kbps), Some(buffer)))
             }
         };
-        if matches!(cfg.rate, RateControl::Cbr { kbps: 0 } | RateControl::Vbr { target_kbps: 0, .. }) {
+        if matches!(cfg.rate, RateControl::Cbr { kbps: 0 } | RateControl::Vbr { target_kbps: 0, .. } | RateControl::VbrUncapped { target_kbps: 0 }) {
             return Err(Error::InvalidConfig("bitrate must be non-zero".into()));
         }
         let auto = nal::pick_level(mbw as u32, mbh as u32, fps, max_refs as u32, kbps_for_level, high);

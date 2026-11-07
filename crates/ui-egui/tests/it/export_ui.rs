@@ -611,3 +611,22 @@ fn the_status_bar_shows_a_proxy_job_with_its_name() {
     assert!(y > 0.0 && h >= 8.0, "{bar}");
     d.snapshot("status-bar-proxy-job");
 }
+
+#[test]
+fn maximum_bitrate_has_a_checkbox_that_switches_the_maximum_off() {
+    let mut d = Driver::new("max-bitrate");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.ok("ui.set", json!({"export": {"preset": "YouTube 1080p Full HD"}}));
+    d.frames(3);
+    assert!(d.has("export.video.maxOn"), "VBR shows the Maximum Bitrate checkbox");
+    assert!(d.has("export.video.max"), "with a field while the maximum is on");
+    assert!(!d.app().ui.export.settings.max_bitrate_off);
+    d.snapshot("export-max-bitrate-on");
+    d.click("export.video.maxOn");
+    assert!(d.app().ui.export.settings.max_bitrate_off);
+    assert!(!d.has("export.video.max"), "the field goes when the maximum is off");
+    d.snapshot("export-max-bitrate-off");
+    d.click("export.video.maxOn");
+    assert!(!d.app().ui.export.settings.max_bitrate_off);
+    assert!(d.has("export.video.max"));
+}

@@ -571,10 +571,17 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                     }
                 });
                 if s.bitrate_mode != BitrateMode::Cbr {
+                    // a checkbox switches the maximum on or off (off: the bitrate may peak as high as the picture needs)
                     row(ui, t, tl!("Maximum Bitrate"), |ui| {
-                        let mut mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
-                        if drag(ui, reg, "export.video.max", &mut mbps, 0.1..=1000.0, 0.1, " Mbps", 1) {
-                            s.max_bitrate_kbps = Some((mbps * 1000.0).round() as u32);
+                        let mut capped = !s.max_bitrate_off;
+                        if check(ui, reg, "export.video.maxOn", &mut capped, "") {
+                            s.max_bitrate_off = !capped;
+                        }
+                        if capped {
+                            let mut mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
+                            if drag(ui, reg, "export.video.max", &mut mbps, 0.1..=1000.0, 0.1, " Mbps", 1) {
+                                s.max_bitrate_kbps = Some((mbps * 1000.0).round() as u32);
+                            }
                         }
                     });
                 }

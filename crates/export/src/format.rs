@@ -334,6 +334,10 @@ pub struct ExportSettings {
     pub gpu_rendering: GpuRendering,
     /// VBR maximum bitrate (None = 1.5 × target).
     pub max_bitrate_kbps: Option<u32>,
+    /// Max Bitrate switched off: no maximum for the VBR bitrate. The built-in encoder then runs without a buffer limit;
+    /// the hardware encoders, which need a ceiling, are given four times the target.
+    #[serde(default)]
+    pub max_bitrate_off: bool,
     /// Adaptive bitrate (the Match Source presets): bits per pixel per frame; replaces
     /// `bitrate_kbps` with `width × height × fps × bpp / 1000`.
     pub adaptive_bitrate: Option<f32>,
@@ -450,6 +454,7 @@ impl Default for ExportSettings {
             hardware_encoding: HardwareEncoding::default(),
             gpu_rendering: GpuRendering::Off,
             max_bitrate_kbps: None,
+            max_bitrate_off: false,
             adaptive_bitrate: None,
             keyframe_distance: None,
             render_at_max_depth: false,
