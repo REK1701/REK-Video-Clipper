@@ -101,31 +101,45 @@ impl ExportRenderer {
     /// The off-screen device, or `None` when this host has no usable adapter or this build no
     /// wgpu backend.
     pub fn new() -> Option<Self> {
-        // `None` is kept too: a machine without an adapter does not search again on every export
-        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)>> = std::sync::OnceLock::new();
-        let (instance, device, queue) = SHARED
-            .get_or_init(|| {
-                // A build without a wgpu backend for this platform (`cargo build -p filmcraft-cli`
-                // alone: this crate asks for none) has no GPU to offer, and `Instance::default()`
-                // panics there.
-                if wgpu::Instance::enabled_backend_features().is_empty() {
-                    return None;
-                }
-                let instance = crate::adapter::native_instance();
-                // the card chosen in the settings, else wgpu's own pick
-                let adapter = match crate::adapter::export_adapter(&instance) {
-                    Some(a) => a,
-                    None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?,
-                };
-                let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
-                // wgpu's default handler panics on a validation or out-of-memory error; log it and
-                // send the remaining frames to the CPU instead.
-                device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| mark_device_failed(&format!("GPU error: {e}"))));
-                device.set_device_lost_callback(|reason, msg| mark_device_failed(&format!("GPU device lost ({reason:?}): {msg}")));
-                Some((instance, device, queue))
+        // `None` is kept too: a machine without an adapter does not search again on every export. The device is kept for
+        // the card it was opened on; another chosen card (`adapter::set_render_preferred`) opens a new one.
+        type Shared = Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)>;
+        static SHARED: std::sync::Mutex<Option<(Option<String>, Shared)>> = std::sync::Mutex::new(None);
+        let wanted = crate::adapter::render_preferred();
+        let mut shared = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.as_ref().is_some_and(|(name, _)| *name != wanted) {
+            // another card: a failure noted on the old one does not count against it
+            DEVICE_FAILED.store(false, std::sync::atomic::Ordering::SeqCst);
+            *shared = None;
+        }
+        let (instance, device, queue) = shared
+            .get_or_insert_with(|| {
+                let opened: Shared = (|| {
+                    // A build without a wgpu backend for this platform (`cargo build -p filmcraft-cli`
+                    // alone: this crate asks for none) has no GPU to offer, and `Instance::default()`
+                    // panics there.
+                    if wgpu::Instance::enabled_backend_features().is_empty() {
+                        return None;
+                    }
+                    let instance = crate::adapter::native_instance();
+                    // the card chosen in the settings, else wgpu's own pick
+                    let adapter = match crate::adapter::export_adapter(&instance) {
+                        Some(a) => a,
+                        None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?,
+                    };
+                    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+                    // wgpu's default handler panics on a validation or out-of-memory error; log it and
+                    // send the remaining frames to the CPU instead.
+                    device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| mark_device_failed(&format!("GPU error: {e}"))));
+                    device.set_device_lost_callback(|reason, msg| mark_device_failed(&format!("GPU device lost ({reason:?}): {msg}")));
+                    Some((instance, device, queue))
+                })();
+                (wanted.clone(), opened)
             })
+            .1
             .as_ref()?
             .clone();
+        drop(shared);
         if device_failed() {
             return None;
         }

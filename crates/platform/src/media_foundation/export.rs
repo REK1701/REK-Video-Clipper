@@ -36,7 +36,7 @@ pub fn choose_vendor(chosen: Option<&str>, cards: &[(String, u32)]) -> Option<u3
 /// [`choose_vendor`] for this computer and the user's choice.
 fn target() -> Option<u32> {
     let cards: Vec<(String, u32)> = crate::gpu_usage::adapters().iter().map(|a| (a.name.clone(), a.vendor_id)).collect();
-    choose_vendor(super::gpu::preferred_name(), &cards)
+    choose_vendor(super::gpu::preferred_name().as_deref(), &cards)
 }
 
 /// Whether the chosen card has an H.265 hardware encoder (Export > H.265 is available through it).

@@ -51,21 +51,23 @@ impl SurfaceFormat {
 
 /// The graphics card the user chose for editing and rendering, by name: decoding runs on it too, so one
 /// card does the work (the default adapter is the one the monitors are on).
-static PREFERRED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static PREFERRED: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
-/// Set once at start-up, before anything is decoded. `None` (or a name no card has): the default adapter.
+/// Set at start-up, before anything is decoded, and again whenever the card changes (a program that works on the card the user
+/// picks for each job sets it before each one; a decoder or encoder already open keeps the card it opened on). `None` (or a name
+/// no card has): the default adapter.
 pub fn set_preferred_adapter(name: Option<String>) {
-    let _ = PREFERRED.set(name.filter(|n| !n.trim().is_empty()));
+    *PREFERRED.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name.filter(|n| !n.trim().is_empty());
 }
 
 /// The name of the card the user chose, if any.
-pub(super) fn preferred_name() -> Option<&'static str> {
-    PREFERRED.get().and_then(|n| n.as_deref())
+pub(super) fn preferred_name() -> Option<String> {
+    PREFERRED.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
 }
 
 /// The chosen card's DXGI adapter, when one was chosen and is present.
 fn preferred_adapter() -> Option<IDXGIAdapter> {
-    let wanted = PREFERRED.get()?.as_deref()?.trim().to_ascii_lowercase();
+    let wanted = preferred_name()?.trim().to_ascii_lowercase();
     // SAFETY: plain DXGI calls; the factory and adapters are COM objects released when dropped.
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
     for index in 0..16 {
@@ -275,7 +277,7 @@ impl Gpu {
 pub(super) fn device_for_vendor(api: &MfApi, vendor: u32) -> Result<(ID3D11Device, IMFDXGIDeviceManager), String> {
     // SAFETY: plain DXGI calls; the factory and adapters are COM objects released when dropped.
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(|e| format!("no DXGI: {e}"))?;
-    let wanted = preferred_name().map(str::to_ascii_lowercase);
+    let wanted = preferred_name().map(|n| n.to_ascii_lowercase());
     let mut found: Option<IDXGIAdapter> = None;
     for index in 0..16 {
         // SAFETY: `EnumAdapters1` only reads the factory; past the last card it is an error.

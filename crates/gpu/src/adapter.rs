@@ -160,14 +160,17 @@ pub fn preferred() -> Option<&'static str> {
 /// The graphics card for the work (the export renderer), by name (`None`: as for the window). The
 /// window is drawn by [`preferred`], which is the card the monitors are on unless the user moved it:
 /// a window drawn on another card makes the monitors' card copy every picture across.
-static RENDER_PREFERRED: OnceLock<Option<String>> = OnceLock::new();
+///
+/// It can be changed while the program runs (a program that renders on the card the user picks for each job): the export
+/// renderer opens a new device when the name changes.
+static RENDER_PREFERRED: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 pub fn set_render_preferred(name: Option<String>) {
-    let _ = RENDER_PREFERRED.set(name.filter(|n| !n.trim().is_empty()));
+    *RENDER_PREFERRED.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name.filter(|n| !n.trim().is_empty());
 }
 
-pub fn render_preferred() -> Option<&'static str> {
-    RENDER_PREFERRED.get().and_then(|n| n.as_deref()).or_else(preferred)
+pub fn render_preferred() -> Option<String> {
+    RENDER_PREFERRED.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone().or_else(|| preferred().map(str::to_string))
 }
 
 /// [`choose`], except that the first usable adapter called `name` is taken when there is one (a
@@ -194,7 +197,7 @@ pub fn list() -> Vec<Candidate> {
 
 /// The adapter for the export renderer: the chosen card when there is one and it is present.
 pub fn export_adapter(instance: &wgpu::Instance) -> Option<Adapter> {
-    export_adapter_named(instance, render_preferred()?)
+    export_adapter_named(instance, &render_preferred()?)
 }
 
 fn export_adapter_named(instance: &wgpu::Instance, name: &str) -> Option<Adapter> {
@@ -234,6 +237,27 @@ pub fn pick(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPre
     }
     log::info!("graphics adapter chosen: {chosen}");
     Ok(adapter.clone())
+}
+
+/// The names of the graphics adapters wgpu lists on this computer (what [`set_render_preferred`] matches), empty without a backend.
+pub fn adapter_names() -> Vec<String> {
+    if wgpu::Instance::enabled_backend_features().is_empty() {
+        return Vec::new();
+    }
+    let instance = native_instance();
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY)).iter().map(|a| a.get_info().name).collect()
+}
+
+/// The name of the adapter the export renderer would open now (the chosen card, else wgpu's own pick); `None` without one.
+pub fn export_adapter_name() -> Option<String> {
+    if wgpu::Instance::enabled_backend_features().is_empty() {
+        return None;
+    }
+    let instance = native_instance();
+    match export_adapter(&instance) {
+        Some(a) => Some(a.get_info().name),
+        None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok().map(|a| a.get_info().name),
+    }
 }
 
 #[cfg(test)]
