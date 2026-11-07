@@ -293,22 +293,37 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
             }
         });
         row(ui, &t, tl!("Format"), |ui| {
-            // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
-            let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
-            if let Some(i) = combo_why(ui, &mut reg, "export.format", ex.settings.format.label(), &labels, ui.available_width() - 4.0) {
-                let f = Format::ALL[i];
-                if f != ex.settings.format {
-                    // a format switch starts from that format's defaults (keeping size / rate / range)
-                    let keep = ex.settings.clone();
-                    ex.settings = ExportSettings {
-                        format: f,
-                        frame_size: keep.frame_size,
-                        frame_rate: keep.frame_rate,
-                        effects: keep.effects,
-                        metadata: keep.metadata,
-                        gpu_rendering: keep.gpu_rendering,
-                        ..Default::default()
+            // the same names, in the same order, as Media Converter Lite lists them (`format_menu`); the ones only ffmpeg writes are
+            // listed greyed out, and so is a format this machine has no encoder for (H.265 and AV1 need a hardware encoder)
+            let ffmpeg_only = tl!("Written by ffmpeg, which REK Video Clipper does not use. Media Converter Lite writes it.");
+            let labels: Vec<(String, Option<&str>)> = filmcraft_engine::export::format_menu::FORMAT_MENU
+                .iter()
+                .map(|e| {
+                    let why = match e.choice {
+                        filmcraft_engine::export::format_menu::Choice::FfmpegOnly => Some(ffmpeg_only),
+                        filmcraft_engine::export::format_menu::Choice::Rust { format, .. } => unavailable_why(format),
                     };
+                    (e.name.to_string(), why)
+                })
+                .collect();
+            let current = filmcraft_engine::export::format_menu::entry_of(&ex.settings).map_or_else(|| ex.settings.format.label(), |e| e.name);
+            if let Some(i) = combo_why(ui, &mut reg, "export.format", current, &labels, ui.available_width() - 4.0) {
+                let entry = &filmcraft_engine::export::format_menu::FORMAT_MENU[i];
+                if let filmcraft_engine::export::format_menu::Choice::Rust { format: f, .. } = entry.choice {
+                    if f != ex.settings.format {
+                        // a format switch starts from that format's defaults (keeping size / rate / range)
+                        let keep = ex.settings.clone();
+                        ex.settings = ExportSettings {
+                            format: f,
+                            frame_size: keep.frame_size,
+                            frame_rate: keep.frame_rate,
+                            effects: keep.effects,
+                            metadata: keep.metadata,
+                            gpu_rendering: keep.gpu_rendering,
+                            ..Default::default()
+                        };
+                    }
+                    filmcraft_engine::export::format_menu::apply(entry, &mut ex.settings);
                 }
             }
         });

@@ -18,6 +18,7 @@ use std::io::Write;
 mod aac_out;
 mod audio_out;
 mod deflate;
+pub mod format_menu;
 mod job;
 mod mxf_out;
 mod pace;

@@ -296,15 +296,16 @@ fn h265_shows_the_h264_family_controls_without_the_h264_only_ones() {
     let why = d.ok("ui.elements", json!({"prefix": "export.format.unavailable"}))[0]["label"].as_str().unwrap().to_string();
     assert!(why.contains("hardware encoder") && why.contains("H.265") && why.contains("H.264 or ProRes"), "{why}");
     d.click("export.format");
-    let hevc = Format::ALL.iter().position(|f| *f == Format::Hevc).unwrap();
+    // the Format list is the one Media Converter Lite shows (`format_menu`)
+    let hevc = filmcraft_engine::export::format_menu::FORMAT_MENU.iter().position(|e| e.name == "MP4 / H265 HEVC").unwrap();
     let entries = d.ok("ui.elements", json!({"prefix": format!("export.format.option.{hevc}")}));
-    assert_eq!(entries[0]["label"], "H.265 (HEVC)", "{entries}");
+    assert_eq!(entries[0]["label"], "MP4 / H265 HEVC", "{entries}");
     d.ok("ui.key", json!({"key": "Escape"}));
     d.snapshot("export-h265");
 }
 
 /// A drop-down shows every row the screen has room for, not egui's 200 px: the Format list (21 rows)
-/// was cut off after eight in a window with plenty of space left.
+/// was cut off after eight in a window with plenty of space left (it is Media Converter Lite's list now: 33 lines).
 #[test]
 fn the_format_list_shows_every_option_the_window_has_room_for() {
     let mut d = Driver::new("format-list");
@@ -312,13 +313,27 @@ fn the_format_list_shows_every_option_the_window_has_room_for() {
     d.frames(3);
     d.click("export.format");
     // a row the menu clips cannot be clicked: choose the last format that can be exported
-    let all = filmcraft_engine::export::Format::ALL;
-    let last = all.iter().rposition(|f| filmcraft_engine::export::available(*f)).unwrap();
-    assert!(last > 8, "more formats than a 200 px list shows are available: {last}");
+    // a row the menu clips cannot be clicked: choose the last available format whose row is fully inside the window (33 rows are taller
+    // than the window, so the list scrolls)
+    let menu = filmcraft_engine::export::format_menu::FORMAT_MENU;
+    let shown_options = d.ok("ui.elements", json!({"prefix": "export.format.option."}));
+    let last = shown_options
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| {
+            let i: usize = e["id"].as_str()?.rsplit('.').next()?.parse().ok()?;
+            let r = e["rect"].as_array()?;
+            let bottom = r[1].as_f64()? + r[3].as_f64()?;
+            (bottom <= 960.0 && menu.get(i)?.available()).then_some(i)
+        })
+        .max()
+        .unwrap();
+    assert!(last > 8, "more formats than a 200 px list shows are on screen: {last}");
     d.click(&format!("export.format.option.{last}"));
     let shown = d.ok("ui.elements", json!({"prefix": "export.format"}));
     let label = shown.as_array().unwrap().iter().find(|e| e["id"] == json!("export.format")).map(|e| e["label"].clone()).unwrap();
-    assert_eq!(label, json!(all[last].label()), "the last format was chosen from the list: {shown}");
+    assert_eq!(label, json!(menu[last].name), "the last visible format was chosen from the list: {shown}");
     d.ok("ui.key", json!({"key": "Escape"}));
 }
 
