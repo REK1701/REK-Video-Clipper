@@ -19,6 +19,7 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect
     let body = Rect::from_min_max(pos2(rect.min.x + 8.0, qtop + 14.0), pos2(rect.max.x - 8.0, rect.max.y - 40.0));
     let items: Vec<Value> = app.session.execute("export.queue.list", json!({})).ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
     let mut action: Option<(&'static str, Value)> = None;
+    let lite = lite_jobs(app, ui.ctx());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("export-queue"));
     egui::ScrollArea::vertical().id_salt("export-queue-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
         if items.is_empty() {
@@ -75,6 +76,42 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect
                 .response;
             reg.add(format!("export.queue.item.{id}"), r.rect, status);
         }
+        if !lite.is_empty() {
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(tlf!("Media Converter Lite ({n})", n = lite.len())).strong().size(12.5).color(t.text));
+            for (i, j) in lite.iter().enumerate() {
+                let state = j["state"].as_str().unwrap_or("");
+                let st = &j["status"];
+                let frame = egui::Frame::NONE.fill(if i % 2 == 0 { t.row_alt } else { Color32::TRANSPARENT }).inner_margin(egui::Margin::same(6));
+                let r = frame
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(egui::RichText::new(j["label"].as_str().unwrap_or("")).size(12.0).color(t.text));
+                        let error = st["error"].as_str().or_else(|| st["outputs"][0]["error"].as_str()).unwrap_or("");
+                        let (text, col) = match state {
+                            "sent" => (tl!("Sent. Open Media Converter Lite.").to_string(), t.text_dim),
+                            "waiting" => (tl!("Taken by Lite, waiting for it to report").to_string(), t.text_dim),
+                            "queued" => (tl!("Queued in Lite. Press Start there.").to_string(), t.text_dim),
+                            "running" => (tlf!("Encoding {n}%", n = format!("{:.0}", st["progress"].as_f64().unwrap_or(0.0) * 100.0)), t.accent),
+                            "done" => (tl!("Done").to_string(), t.render_green),
+                            "failed" => (tlf!("Failed: {e}", e = error), t.danger),
+                            "rejected" => (tlf!("Rejected: {e}", e = error), t.danger),
+                            _ => (tl!("Cancelled").to_string(), t.text_faint),
+                        };
+                        ui.label(egui::RichText::new(text).size(11.0).color(col));
+                        if state == "running" {
+                            ui.add(egui::ProgressBar::new(st["progress"].as_f64().unwrap_or(0.0) as f32).desired_height(6.0));
+                        }
+                        if state == "done"
+                            && let Some(file) = st["outputs"][0]["path"].as_str().and_then(|p| std::path::Path::new(p).file_name())
+                        {
+                            ui.label(egui::RichText::new(file.to_string_lossy()).size(11.0).color(t.text_dim));
+                        }
+                    })
+                    .response;
+                reg.add(format!("export.lite.job.{i}"), r.rect, state);
+            }
+        }
     });
     // footer
     let running = app.session.export_queue.running;
@@ -103,4 +140,28 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect
     {
         app.ui.status = e.to_string();
     }
+}
+
+/// The jobs sent to Media Converter Lite in this session with what it last reported for each, read from its status files at
+/// most once a second (a few small files); the panel keeps repainting while any of them is still open.
+fn lite_jobs(app: &mut FilmcraftApp, ctx: &egui::Context) -> Vec<Value> {
+    if app.session.lite_sent.is_empty() {
+        return Vec::new();
+    }
+    let id = egui::Id::unique("export-lite-jobs");
+    let now = ctx.input(|i| i.time);
+    let cached: Option<(f64, usize, Vec<Value>)> = ctx.data(|d| d.get_temp(id));
+    if let Some((at, n, jobs)) = cached
+        && now - at < 1.0
+        && n == app.session.lite_sent.len()
+    {
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        return jobs;
+    }
+    let jobs: Vec<Value> = app.session.execute("export.lite.status", json!({})).ok().and_then(|v| v["jobs"].as_array().cloned()).unwrap_or_default();
+    ctx.data_mut(|d| d.insert_temp(id, (now, app.session.lite_sent.len(), jobs.clone())));
+    if filmcraft_engine::lite_handoff::any_open(&app.session) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+    jobs
 }

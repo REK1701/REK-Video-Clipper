@@ -35,6 +35,7 @@ mod interface_zoom_ui;
 mod keyboard_ui;
 mod keyframes_ui;
 mod links_ui;
+mod lite_send_ui;
 mod marked_playback_position;
 mod mask_roundness_ui;
 mod masks_ui;

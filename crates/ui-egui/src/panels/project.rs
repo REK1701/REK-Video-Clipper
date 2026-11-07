@@ -940,6 +940,27 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             app.ui.project_panel.dialog = Some(ProjectDialog::SaveArrangement { name: String::new(), bin });
             Ok(Value::Null)
         }
+        "sendToLite" => {
+            // each chosen file as its own job for Media Converter Lite, with the Export tab's settings
+            let ids: Vec<u64> = params["items"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+            if ids.is_empty() {
+                return Some(Err("select a media file first".into()));
+            }
+            let (mut sent, mut failed) = (Vec::new(), Vec::new());
+            for id in ids {
+                let p = crate::panels::export_mode::lite_file_params(app, id);
+                match app.session.execute("media.sendToLite", p) {
+                    Ok(v) => sent.push(v),
+                    Err(e) => failed.push(e.to_string()),
+                }
+            }
+            if let Some(e) = failed.first() {
+                app.ui.status = e.clone();
+            } else {
+                app.ui.status = tlf!("Sent {n} to Media Converter Lite. Open it and press Start there.", n = sent.len());
+            }
+            if sent.is_empty() { Err(failed.join("; ")) } else { Ok(json!({"sent": sent, "errors": failed})) }
+        }
         "revealProject" => {
             let Some(p) = app.session.path.clone() else { return Some(Err("the project has not been saved".into())) };
             crate::panels::menu_dialogs::open_path(app, ctx, &p, true).map(|_| json!({"path": p}))

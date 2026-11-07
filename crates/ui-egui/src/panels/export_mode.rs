@@ -169,6 +169,21 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
     p
 }
 
+/// Engine params for sending the file of project item `item` to REK Media Converter Lite with the Export settings as they are
+/// now (`media.sendToLite`): the output goes to the Export location, named after the file.
+pub fn lite_file_params(app: &FilmcraftApp, item: u64) -> Value {
+    let ex = &app.ui.export;
+    let mut p = json!({"item": item, "settings": settings_json(&ex.settings)});
+    let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
+    if !dir.is_empty() {
+        p["path"] = json!(format!("{}{}", dir.trim_end_matches(['/', '\\']), std::path::MAIN_SEPARATOR));
+    }
+    if ex.preset != CUSTOM {
+        p["preset"] = json!(ex.preset);
+    }
+    p
+}
+
 fn sync_sequence(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.state.active_sequence else { return };
     if app.ui.export.for_sequence != Some(seq.0) || app.ui.export.file_name.is_empty() {

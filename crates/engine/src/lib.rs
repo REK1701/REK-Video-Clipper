@@ -28,6 +28,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod lite_handoff;
 mod marker_export;
 pub mod masks;
 pub mod media_browser;
@@ -526,6 +527,10 @@ pub struct Session {
     pub caption_looks: caption_looks::CaptionLookLibrary,
     /// The export queue (session state, not saved with the project).
     pub export_queue: export_tools::ExportQueue,
+    /// Jobs handed to REK Media Converter Lite in this session (`lite_handoff`).
+    pub lite_sent: Vec<lite_handoff::Sent>,
+    /// Where hand-offs to Lite are written instead of the usual folder (tests).
+    pub lite_root: Option<std::path::PathBuf>,
     /// Exports run a batch at a time by [`Session::pump_jobs`] (hosts without threads: web).
     pub stepped: Vec<SteppedJob>,
     /// Speech recogniser for `transcript.generate` (None = the Whisper model named by the command,
@@ -633,6 +638,8 @@ impl Session {
             export_presets: Default::default(),
             caption_looks: Default::default(),
             export_queue: Default::default(),
+            lite_sent: Vec::new(),
+            lite_root: None,
             stepped: Vec::new(),
             transcriber: None,
             log: Default::default(),
@@ -1380,6 +1387,8 @@ mod keyboard_tests;
 mod linked_speed_tests;
 #[cfg(test)]
 mod linked_trim_tests;
+#[cfg(test)]
+mod lite_handoff_tests;
 #[cfg(test)]
 mod locked_clip_edits_tests;
 #[cfg(test)]

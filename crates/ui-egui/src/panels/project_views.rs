@@ -347,6 +347,14 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     }
     if matches!(kind, ItemKind::Media(m) if matches!(m.media, filmcraft_project::MediaRef::File { .. })) {
         ui.separator();
+        let b = ui.button(tl!("Send to Media Converter Lite")).on_hover_text(tl!(
+            "Encode this file in Media Converter Lite with the Export tab's current settings. It waits in Lite's queue until you press Start there."
+        ));
+        app.auto.add("project.itemMenu.sendToLite", b.rect, "Send to Media Converter Lite");
+        if b.clicked() {
+            actions.push(("projectPanel.sendToLite".into(), json!({"items": group})));
+            ui.close();
+        }
         for (label, cmd) in [(tl!("Link Media…"), "media.linkMedia"), (tl!("Make Offline…"), "media.makeOffline")] {
             if ui.button(label).clicked() {
                 actions.push(("project.select".into(), sel()));

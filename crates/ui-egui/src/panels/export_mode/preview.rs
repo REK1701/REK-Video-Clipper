@@ -139,6 +139,12 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
     // buttons
     let go = Rect::from_min_size(pos2(rect.max.x - 120.0, rect.max.y - 44.0), vec2(104.0, 30.0));
     let queue = Rect::from_min_size(pos2(go.min.x - 132.0, go.min.y), vec2(122.0, 30.0));
+    // hand the sequence to REK Media Converter Lite: it queues the job and the user starts it there
+    let lite = Rect::from_min_size(pos2(rect.max.x - 16.0 - 236.0, go.min.y - 36.0), vec2(236.0, 26.0));
+    let lresp = ui.interact(lite, egui::Id::unique("export-lite-send"), Sense::click());
+    ui.painter().rect_stroke(lite, 13.0, egui::Stroke::new(1.0, if lresp.hovered() { t.text } else { t.text_dim }), egui::StrokeKind::Inside);
+    ui.painter().text(lite.center(), Align2::CENTER_CENTER, tl!("Send to Media Converter Lite"), Tokens::semibold(12.0), t.text);
+    reg.add("export.sendToLite", lite, "Send to Media Converter Lite");
     let qresp = ui.interact(queue, egui::Id::unique("export-queue-send"), Sense::click());
     ui.painter().rect_stroke(queue, 15.0, egui::Stroke::new(1.0, if qresp.hovered() { t.text } else { t.text_dim }), egui::StrokeKind::Inside);
     ui.painter().text(queue.center(), Align2::CENTER_CENTER, tl!("Send to Queue"), Tokens::semibold(12.5), t.text);
@@ -152,6 +158,19 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         let r = app.session.execute("file.exportMedia", export_params(app));
         match r {
             Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
+            Err(e) => app.ui.status = e.to_string(),
+        }
+    }
+    if lresp.clicked() {
+        let mut p = export_params(app);
+        if app.ui.export.preset != CUSTOM {
+            p["preset"] = json!(app.ui.export.preset);
+        }
+        match app.session.execute("export.sendToLite", p) {
+            Ok(v) => {
+                let file = std::path::Path::new(v["path"].as_str().unwrap_or("")).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                app.ui.status = tlf!("Sent {file} to Media Converter Lite. Open it and press Start there.", file = file);
+            }
             Err(e) => app.ui.status = e.to_string(),
         }
     }

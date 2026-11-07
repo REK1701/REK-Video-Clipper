@@ -458,10 +458,19 @@ fn is_folder(x: &str) -> bool {
 /// `<default dir>/<sequence name>.<ext>`; `suffix` distinguishes several items.
 fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, suffix: Option<usize>) -> String {
     let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
+    output_path_for_name_suffix(s, p, &name, settings, suffix)
+}
+
+/// [`output_path`] for something named `name` (a file being sent elsewhere, not a sequence of the project).
+pub(crate) fn output_path_for_name(s: &Session, p: &Value, name: &str, settings: &ExportSettings) -> String {
+    output_path_for_name_suffix(s, p, name, settings, None)
+}
+
+fn output_path_for_name_suffix(s: &Session, p: &Value, name: &str, settings: &ExportSettings, suffix: Option<usize>) -> String {
     let base = match str_p(p, "path").map(expand_home) {
-        Some(x) if is_folder(&x) => Path::new(&x).join(file_safe(&name)).to_string_lossy().to_string(),
+        Some(x) if is_folder(&x) => Path::new(&x).join(file_safe(name)).to_string_lossy().to_string(),
         Some(x) => x,
-        None => default_export_dir(s).join(file_safe(&name)).to_string_lossy().to_string(),
+        None => default_export_dir(s).join(file_safe(name)).to_string_lossy().to_string(),
     };
     let path = with_extension(&base, settings);
     match suffix {
