@@ -29,6 +29,7 @@ pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
 pub mod lite_handoff;
+mod marker_edit;
 mod marker_export;
 pub mod masks;
 pub mod media_browser;
@@ -42,6 +43,7 @@ pub mod panels;
 pub mod paste_media;
 pub mod peak_cache;
 pub mod perf;
+pub mod palette;
 pub mod presets;
 pub mod prfpset;
 pub mod previews;
@@ -431,6 +433,9 @@ pub struct EditorState {
     /// Marker colours hidden in the Markers panel (Show All Marker Colors clears this).
     #[serde(default)]
     pub hidden_marker_colors: Vec<filmcraft_project::Label>,
+    /// Custom (hex) marker colours hidden in the Markers panel.
+    #[serde(default)]
+    pub hidden_custom_marker_colors: Vec<filmcraft_project::HexColor>,
     /// Sequence markers copied with the clipboard clips (start relative to the copied range).
     #[serde(skip)]
     pub clipboard_markers: Vec<filmcraft_project::Marker>,
@@ -686,6 +691,8 @@ impl Session {
     pub fn start_autosave(&mut self, cfg: autosave::AutosaveConfig) -> std::io::Result<()> {
         let prefs_path = cfg.data_dir.join("preferences.json");
         self.prefs = autosave::Preferences::load(&prefs_path);
+        // a restart restores the persisted Selection Follows Playhead toggle (#3089)
+        self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         self.prefs.apply_hardware_decoding();
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
@@ -761,6 +768,8 @@ impl Session {
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
         self.prefs = p;
+        // the session mirrors the persisted Selection Follows Playhead toggle (#3089)
+        self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         self.prefs.apply_hardware_decoding();
         if cache_changed {
             self.apply_media_cache();
