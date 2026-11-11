@@ -2987,7 +2987,7 @@ fn build() -> Vec<CommandSpec> {
                 let dur = p.get("durationFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)).unwrap_or_default();
                 let id = s.edit_sequence("Add Marker", |q, ctx, _| {
                     let id = MarkerId(ctx.alloc());
-                    q.markers.push(Marker { id, start: t, duration: dur, name, comment, kind: MarkerKind::Comment, color });
+                    q.markers.push(Marker { url: String::new(), author: String::new(), custom_color: None, id, start: t, duration: dur, name, comment, kind: MarkerKind::Comment, color });
                     q.markers.sort_by_key(|m| m.start);
                     Ok(id)
                 })?;

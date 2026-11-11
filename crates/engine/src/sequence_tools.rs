@@ -1105,7 +1105,7 @@ fn add_marker(s: &mut Session, cmd: &str, label: &str, t: Tick, dur: Tick, kind:
     let color = marker_color_p(p, cmd)?.unwrap_or(Label::Green);
     s.edit_sequence(label, |q, ctx, _| {
         let id = MarkerId(ctx.alloc());
-        q.markers.push(Marker { id, start: t, duration: dur, name, comment, kind, color });
+        q.markers.push(Marker { url: String::new(), author: String::new(), custom_color: None, id, start: t, duration: dur, name, comment, kind, color });
         q.markers.sort_by_key(|m| m.start);
         Ok(id)
     })

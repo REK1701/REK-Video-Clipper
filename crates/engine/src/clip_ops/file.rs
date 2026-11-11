@@ -141,7 +141,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
         name: file_name.clone(),
         kind: if has_v { filmcraft_media::MediaKind::Movie } else { filmcraft_media::MediaKind::AudioOnly },
         duration,
-        video: has_v.then(|| filmcraft_media::VideoStreamInfo {
+        video: has_v.then(|| filmcraft_media::VideoStreamInfo { color_assumed: false,
             width,
             height,
             frame_rate: rate,
