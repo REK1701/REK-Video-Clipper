@@ -82,8 +82,7 @@ pub fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, params: Value, prefix: &s
     let response = ui.button(tl!("Add custom color…"));
     app.auto.add_response(&format!("{prefix}.addColor"), &response, tl!("Add custom color"));
     if response.clicked() {
-        app.ui.custom_label_color =
-            Some(Draft { project: app.session.document_epoch, color: ColorDraft::new([128, 128, 128]), params, error: String::new() });
+        app.ui.custom_label_color = Some(Draft { project: app.session.document_epoch, color: ColorDraft::new([128, 128, 128]), params, error: String::new() });
         ui.close();
     }
 }
