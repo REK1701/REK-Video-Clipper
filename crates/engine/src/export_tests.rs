@@ -1075,3 +1075,18 @@ fn reads_the_file_lite_wrote() {
     assert!(web.builtin);
     assert_eq!(lib.find("Lite ProRes").expect("listed").settings.format, filmcraft_export::Format::ProRes);
 }
+
+/// The flat `h264Profile` / `h264IntraOnly` parameters (and the same keys in `settings`) choose
+/// High 10 and all-intra; a profile that does not exist is an error (#1221).
+#[test]
+fn h264_profile_and_intra_parameters() {
+    let mut s = demo();
+    let r = s.execute("export.resolve", json!({"format": "h264", "h264Profile": "high10", "h264IntraOnly": true})).unwrap();
+    assert_eq!((r["settings"]["h264Profile"].as_str(), r["settings"]["h264IntraOnly"].as_bool()), (Some("high10"), Some(true)));
+    let r = s.execute("export.resolve", json!({"format": "h264", "settings": {"h264Profile": "high10"}})).unwrap();
+    assert_eq!(r["settings"]["h264Profile"], "high10");
+    assert_eq!(r["settings"]["h264IntraOnly"], false);
+    for bad in [json!({"h264Profile": "high12"}), json!({"settings": {"h264Profile": "high444"}})] {
+        assert!(s.execute("export.resolve", bad.clone()).is_err(), "{bad}");
+    }
+}

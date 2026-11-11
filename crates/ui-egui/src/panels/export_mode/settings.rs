@@ -537,11 +537,15 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                 }
             } else {
                 row(ui, t, tl!("Profile"), |ui| {
-                    let o = [H264Profile::Baseline, H264Profile::Main, H264Profile::High];
+                    // High 10: 10-bit colour, always the software encoder
+                    let o = [H264Profile::Baseline, H264Profile::Main, H264Profile::High, H264Profile::High10];
                     let labels: Vec<(String, bool)> = o.iter().map(|p| (p.label().to_string(), true)).collect();
-                    if let Some(i) = combo(ui, reg, "export.video.profile", s.h264_profile.label(), &labels, 120.0) {
-                        s.h264_profile = o[i];
+                    if let Some(p) = combo(ui, reg, "export.video.profile", s.h264_profile.label(), &labels, 120.0).and_then(|i| o.get(i)) {
+                        s.h264_profile = *p;
                     }
+                });
+                row(ui, t, tl!("All Intra"), |ui| {
+                    check(ui, reg, "export.video.intraOnly", &mut s.h264_intra_only, tl!("Every frame a keyframe (edit-friendly, larger files)"));
                 });
                 row(ui, t, tl!("Level"), |ui| {
                     let levels: [Option<u8>; 13] =
@@ -602,6 +606,10 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                 }
             }
             row(ui, t, tl!("Key Frame Distance"), |ui| {
+                // All Intra makes every frame a keyframe: the distance has nothing to set
+                if !hevc && s.h264_intra_only {
+                    ui.disable();
+                }
                 let mut on = s.keyframe_distance.is_some();
                 if check(ui, reg, "export.video.keyframeOn", &mut on, "") {
                     s.keyframe_distance = on.then_some(48);
@@ -704,6 +712,7 @@ fn audio_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
         let fixed = audio_only || s.format.is_mxf();
         let cur = match s.audio_codec() {
             AudioCodec::Aac => "AAC",
+            AudioCodec::Mp3 => "MP3",
             AudioCodec::Flac => tl!("FLAC (lossless)"),
             _ => tl!("Uncompressed (PCM)"),
         };
@@ -738,12 +747,13 @@ fn audio_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
             s.audio.channels = [1, 2, 6][i.min(2)];
         }
     });
-    if s.audio_codec() == AudioCodec::Aac {
+    if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3) {
         row(ui, t, tl!("Audio Bitrate"), |ui| {
-            let rates = [128u32, 160, 192, 256, 320];
+            // MP3 bit rates are Layer III's (16-24 kHz streams stop at 160 kbps)
+            let rates: &[u32] = if s.audio_codec() == AudioCodec::Mp3 { &[64, 96, 128, 160, 192, 256, 320] } else { &[128, 160, 192, 256, 320] };
             let labels: Vec<(String, bool)> = rates.iter().map(|r| (format!("{r} kbps"), true)).collect();
-            if let Some(i) = combo(ui, reg, "export.audio.bitrate", &format!("{} kbps", s.audio.bitrate_kbps), &labels, 120.0) {
-                s.audio.bitrate_kbps = rates[i];
+            if let Some(&r) = combo(ui, reg, "export.audio.bitrate", &format!("{} kbps", s.audio.bitrate_kbps), &labels, 120.0).and_then(|i| rates.get(i)) {
+                s.audio.bitrate_kbps = r;
             }
         });
     } else {

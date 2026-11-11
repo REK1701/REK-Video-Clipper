@@ -645,3 +645,40 @@ fn maximum_bitrate_has_a_checkbox_that_switches_the_maximum_off() {
     assert!(!d.app().ui.export.settings.max_bitrate_off);
     assert!(d.has("export.video.max"));
 }
+
+/// Upstream 0.17: H.264 High 10 (10-bit colour) and All Intra are in the Profile row, All Intra greys out the Key Frame Distance,
+/// and MP3 (the Rust MP3 encoder) shows its own Layer III bitrates.
+#[test]
+fn high_10_all_intra_and_mp3_bitrates_are_in_the_settings() {
+    use filmcraft_engine::export::{AudioCodec, ExportSettings, Format, H264Profile};
+    let mut d = Driver::new("high10-mp3");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    d.click("export.video.profile");
+    let high10 = d.ok("ui.elements", json!({"prefix": "export.video.profile.option.3"}));
+    assert_eq!(high10[0]["label"], "High 10", "{high10}");
+    d.click("export.video.profile.option.3");
+    d.frames(2);
+    assert_eq!(d.app().ui.export.settings.h264_profile, H264Profile::High10);
+    let sum = d.ok("ui.elements", json!({"prefix": "export.summary"}))[0]["label"].as_str().unwrap().to_string();
+    assert!(sum.contains("High 10"), "{sum}");
+
+    assert!(d.has("export.video.intraOnly"), "H.264 has the All Intra checkbox");
+    d.click("export.video.intraOnly");
+    d.frames(2);
+    assert!(d.app().ui.export.settings.h264_intra_only);
+    let sum = d.ok("ui.elements", json!({"prefix": "export.summary"}))[0]["label"].as_str().unwrap().to_string();
+    assert!(sum.contains("every frame a keyframe"), "{sum}");
+    d.snapshot("export-high10-intra");
+
+    d.app().ui.export.settings = ExportSettings { format: Format::Mp3, ..Default::default() };
+    d.frames(4);
+    assert_eq!(d.app().ui.export.settings.audio_codec(), AudioCodec::Mp3);
+    d.click("export.audio.bitrate");
+    let low = d.ok("ui.elements", json!({"prefix": "export.audio.bitrate.option.0"}));
+    assert_eq!(low[0]["label"], "64 kbps", "MP3 lists Layer III's rates from 64: {low}");
+    d.click("export.audio.bitrate.option.0");
+    d.frames(2);
+    assert_eq!(d.app().ui.export.settings.audio.bitrate_kbps, 64);
+    d.snapshot("export-mp3");
+}
