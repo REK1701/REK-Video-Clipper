@@ -34,7 +34,7 @@ const fn entry(name: &'static str, choice: Choice) -> MenuEntry {
 }
 
 /// The Format menu, in order.
-pub const FORMAT_MENU: [MenuEntry; 33] = [
+pub const FORMAT_MENU: [MenuEntry; 34] = [
     entry("Direct Source (Same as Original)", Choice::FfmpegOnly),
     entry("MP4 / H.264 (Most Common)", rust(Format::H264)),
     entry("MP4 / H265 HEVC", rust(Format::Hevc)),
@@ -75,6 +75,7 @@ pub const FORMAT_MENU: [MenuEntry; 33] = [
     entry("WAV / PCM", rust(Format::Wav)),
     entry("MP3", Choice::FfmpegOnly),
     entry("AAC Audio", rust(Format::Aac)),
+    entry("MP3 Audio", rust(Format::Mp3)),
     entry("AIFF Audio", rust(Format::Aiff)),
     entry("FLAC Audio", rust(Format::Flac)),
 ];
