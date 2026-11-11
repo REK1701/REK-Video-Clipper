@@ -178,7 +178,8 @@ pub fn register_reader_opener(f: filmcraft_media::ReaderOpener) {
     }
 }
 
-/// A media reader as the demuxers' byte source.
+/// A media reader as the demuxers' byte source. The ISO BMFF and Matroska demuxers share one
+/// `ByteSource` trait (craft-media), so one impl serves both.
 #[derive(Clone)]
 pub(crate) struct Src(pub filmcraft_media::SharedReader);
 
@@ -200,6 +201,8 @@ impl filmcraft_avi::ByteSource for Src {
     }
 }
 
+// REK: our craft-libs revision (92d392c) still has one ByteSource trait per demuxer; with the newer shared library
+// (1b34eba) the Matroska and ISO BMFF traits are one and this impl must go (it would be a duplicate).
 impl filmcraft_matroska::ByteSource for Src {
     fn len(&self) -> u64 {
         self.0.len()

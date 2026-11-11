@@ -201,7 +201,7 @@ fn build_demo(pool: &MediaPool) -> Option<(Project, ItemId)> {
             .iter()
             .enumerate()
     {
-        s.markers.push(Marker {
+        s.markers.push(Marker { url: String::new(), author: String::new(), custom_color: None,
             id: MarkerId(800_000 + i as u64),
             start: r.snap(Tick::from_seconds_f64(*sec)),
             duration: Tick::ZERO,

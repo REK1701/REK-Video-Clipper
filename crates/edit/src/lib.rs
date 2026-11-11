@@ -176,13 +176,16 @@ pub fn track_range_empty(track: &Track, range: TimeRange) -> bool {
     !track.items.iter().any(|i| i.range().overlaps(&range))
 }
 
-/// Drop transitions whose clips no longer exist or are no longer adjacent to them.
+/// Drop transitions whose clips no longer exist or are no longer adjacent to them (a transition
+/// between two clips must sit on their cut: the outgoing clip's end = the incoming clip's start).
+/// A one-sided fade needs only its clip. `Session::edit` runs this on every sequence an edit
+/// changed, so commands need not call it themselves.
 pub fn remove_orphan_transitions(track: &mut Track) {
     let ids: HashMap<ClipId, (Tick, Tick)> = track.items.iter().map(|i| (i.id, (i.start, i.end()))).collect();
-    track.transitions.retain(|tr| {
-        let from_ok = tr.from.is_none_or(|f| ids.contains_key(&f));
-        let to_ok = tr.to.is_none_or(|t| ids.contains_key(&t));
-        from_ok && to_ok && (tr.from.is_some() || tr.to.is_some())
+    track.transitions.retain(|tr| match (tr.from, tr.to) {
+        (Some(f), Some(t)) => matches!((ids.get(&f), ids.get(&t)), (Some(&(_, end)), Some(&(start, _))) if end == start),
+        (Some(c), None) | (None, Some(c)) => ids.contains_key(&c),
+        (None, None) => false,
     });
 }
 
@@ -516,6 +519,9 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
             }
             shift_track_from(tr, span.end(), -span.duration);
         }
+        for ct in work.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+            captions::extract_range(ct, *span);
+        }
     }
     *seq = work;
     Ok(spans)
@@ -523,6 +529,22 @@ pub fn ripple_delete_items(seq: &mut Sequence, items: &[ClipId]) -> Result<Vec<T
 
 /// Close the gap containing `t` on a track (Ripple Delete on a gap).
 pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
+    let gap = closable_gap(seq, track, t)?;
+    let mut work = seq.clone();
+    for tr in work.all_tracks_mut() {
+        if tr.locked || (tr.id != track && !tr.sync_lock) {
+            continue;
+        }
+        shift_track_from(tr, gap.end(), -gap.duration);
+    }
+    *seq = work;
+    Ok(())
+}
+
+/// The gap on `track` at `t` that [`close_gap`] would close, or why it can't (a locked track, no
+/// gap there, a sync-locked track with a clip in the way). Changes nothing, so menus can grey out
+/// Ripple Delete on a gap that won't close (#2960), as Premiere Pro does.
+pub fn closable_gap(seq: &Sequence, track: TrackId, t: Tick) -> Result<TimeRange> {
     let tr = seq.track(track).ok_or(EditError::NoTrack(track))?;
     if tr.locked {
         // the other tracks would move while this one stayed put
@@ -534,23 +556,10 @@ pub fn close_gap(seq: &mut Sequence, track: TrackId, t: Tick) -> Result<()> {
     let prev_end = tr.items.iter().filter(|i| i.end() <= t).map(|i| i.end()).max().unwrap_or(Tick::ZERO);
     let next_start = tr.items.iter().filter(|i| i.start > t).map(|i| i.start).min().ok_or(EditError::Nothing)?;
     let gap = TimeRange::from_bounds(prev_end, next_start);
-    let mut work = seq.clone();
-    for tr in work.all_tracks_mut() {
-        if tr.locked {
-            continue;
-        }
-        if tr.id != track {
-            if !tr.sync_lock {
-                continue;
-            }
-            if !track_range_empty(tr, gap) {
-                return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
-            }
-        }
-        shift_track_from(tr, gap.end(), -gap.duration);
+    if let Some(tr) = seq.all_tracks().find(|tr| tr.id != track && !tr.locked && tr.sync_lock && !track_range_empty(tr, gap)) {
+        return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
     }
-    *seq = work;
-    Ok(())
+    Ok(gap)
 }
 
 /// Move items by (track, time) offsets with overwrite (default drag) or insert (Cmd-drag) semantics.
@@ -690,6 +699,13 @@ fn media_len(ctx: &EditCtx, item: &TrackItem) -> Option<Tick> {
 
 /// Media available before a clip's source In (its head handle, media ticks).
 fn head(ctx: &EditCtx, item: &TrackItem) -> Tick {
+    // media with no length (an image, graphic, or adjustment layer, ..) has no set time,
+    // therefore head limit does not apply, like its tail.
+    // its source_in may go below 0, which keeps its keyframes true to timeline position (#3367).
+    // checked before frame hold, so a held one with a negative source_in still has no limit.
+    if (ctx.media_duration)(item.item).is_none() {
+        return Tick::MAX;
+    }
     if item.frame_hold.is_some() {
         return item.source_in;
     }
@@ -724,10 +740,7 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
             let handle = match (it.reverse, media) {
                 (true, Some(m)) => (m - it.source_out()).max(Tick::ZERO),
                 (true, None) => Tick::MAX,
-                // a still, matte, generator, adjustment layer or title has no start to run out of:
-                // its head can be pulled earlier as far as the previous clip (or time zero) allows
-                (false, None) => Tick::MAX,
-                (false, Some(_)) => head(ctx, it),
+                (false, _) => head(ctx, it),
             };
             let max_ext = if handle == Tick::MAX { Tick::MAX } else { Tick((handle.0 as f64 / speed).floor() as i64) };
             let lo = if mode == TrimMode::Regular { (-(it.start - prev_end)).max(-max_ext) } else { -max_ext };
@@ -765,9 +778,7 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
     match edge {
         Edge::In => {
             if !it.reverse && it.frame_hold.is_none() {
-                // never before media time zero: an item with no real media (a still, matte or
-                // adjustment layer) extends past its In point and keeps it at zero
-                it.source_in = (it.source_in + src_of(d, speed)).max(Tick::ZERO);
+                it.source_in += src_of(d, speed);
             }
             it.duration -= d;
             if move_start {
@@ -1009,7 +1020,15 @@ pub fn slip(seq: &mut Sequence, clip: ClipId, delta_media: Tick, ctx: &mut EditC
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let used = src_of(it.duration, it.speed);
     let max_in = media_len(ctx, it).map(|m| m - used).unwrap_or(Tick::MAX);
-    let lo = if it.frame_hold.is_some() { Tick::ZERO } else { (ctx.media_start)(it.item) };
+    let lo = if (ctx.media_duration)(it.item).is_none() {
+        // media with no length has no set time, therefore no floor either.
+        // its source_in can already be below 0 from a left extension (#3367).
+        Tick::MIN
+    } else if it.frame_hold.is_some() {
+        Tick::ZERO
+    } else {
+        (ctx.media_start)(it.item)
+    };
     let new_in = (it.source_in + delta_media).clamp(lo, max_in.max(lo));
     let d = new_in - it.source_in;
     let (_, it) = seq.find_item_mut(clip).ok_or(EditError::NoItem(clip))?;

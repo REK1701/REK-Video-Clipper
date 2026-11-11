@@ -848,7 +848,7 @@ fn subclip_source_monitor_trims_and_markers() {
     let mut p = (*s.project).clone();
     if let Some(ItemKind::Media(m)) = p.item_mut(ocean).map(|i| &mut i.kind) {
         for (k, n) in [10, 30, 60, 90].into_iter().enumerate() {
-            m.markers.push(filmcraft_project::Marker {
+            m.markers.push(filmcraft_project::Marker { url: String::new(), author: String::new(), custom_color: None,
                 id: filmcraft_project::MarkerId(9000 + k as u64),
                 start: f(n),
                 duration: Tick::ZERO,
@@ -1381,7 +1381,7 @@ fn matte_and_adjustment_layer_heads_extend_left() {
         let got = clip(&s, c.id.0);
         assert_eq!(got.start, c.start - rate.tick_of(20), "head moved 20 frames earlier");
         assert_eq!(got.end(), end, "the tail stayed");
-        assert_eq!(got.source_in, Tick::ZERO);
+        assert_eq!(got.source_in, -rate.tick_of(20), "the In point follows the head, so keyframes stay where they were");
         // far beyond the start of the timeline: stops at zero
         s.execute("timeline.trim", json!({"clip": c.id.0, "edge": "in", "mode": "regular", "deltaFrames": -100000})).unwrap();
         assert_eq!(clip(&s, c.id.0).start, Tick::ZERO, "stops at the start of the timeline");

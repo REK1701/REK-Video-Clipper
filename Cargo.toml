@@ -37,6 +37,7 @@ filmcraft-dng = { path = "crates/dng" }
 filmcraft-av1 = { path = "crates/av1" }
 filmcraft-aac = { path = "crates/aac" }
 filmcraft-flac = { path = "crates/flac" }
+filmcraft-mp3enc = { path = "crates/mp3enc" }
 filmcraft-opus = { path = "crates/opus" }
 filmcraft-h264enc = { path = "crates/h264enc" }
 filmcraft-audio-dsp = { path = "crates/audio-dsp" }
@@ -85,6 +86,9 @@ craft-ui = { version = "0.1.0", git = "https://github.com/storytold/craft-libs",
 egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
 eframe = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
+# Resizable table columns (About > Contributors / Models); no image loaders.
+egui_extras = { version = "0.37", default-features = false }
+url = "2.5.8"
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "92d392cff132eaf53e13afff77f38b5c11b73aa0", features = ["egui"] }
 rfd = "0.17"
 
@@ -137,6 +141,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.filmcraft-flac]
+opt-level = 3
+
+[profile.dev.package.filmcraft-mp3enc]
 opt-level = 3
 
 # Audio effects: realtime-factor tests and long convolution / spectral runs.

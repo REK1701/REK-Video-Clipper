@@ -37,7 +37,7 @@ fn halves(w: u32, h: u32, par: (u32, u32)) -> Halves {
         name: "halves".into(),
         kind: MediaKind::Movie,
         duration: Tick(10 * TICKS_PER_SECOND),
-        video: Some(VideoStreamInfo {
+        video: Some(VideoStreamInfo { color_assumed: None,
             width: w,
             height: h,
             frame_rate: FPS,

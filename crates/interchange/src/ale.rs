@@ -209,6 +209,14 @@ mod tests {
     use filmcraft_project::{ItemKind, Label, MediaClip};
     use filmcraft_time::TimeRange;
 
+    #[test]
+    fn non_positive_or_non_finite_fps_is_rejected() {
+        for fps in ["0", "-24", "nan", "inf", "1e300", "0.0001"] {
+            let doc = parse(&format!("Heading\nFPS\t{fps}\n\nColumn\nName\tStart\tEnd\n\nData\nA\t01:00:00:00\t01:00:10:00\n")).unwrap();
+            assert!(doc.rate().is_none(), "FPS {fps} accepted as {:?}", doc.rate());
+        }
+    }
+
     fn media(p: &mut Project, name: &str, rate: FrameRate, seconds: i64, tc: Option<i64>, audio: u32) -> ItemId {
         let info = MediaInfo {
             name: name.into(),
@@ -225,6 +233,7 @@ mod tests {
                 has_alpha: false,
                 bitrate: None,
                 hdr: None,
+                color_assumed: None,
             }),
             audio_streams: (audio > 0)
                 .then(|| AudioStreamInfo { sample_rate: 48_000, channels: audio, codec: "aac".into(), bits_per_sample: None })
@@ -297,5 +306,29 @@ mod tests {
         assert_eq!(fps_text(FrameRate::FPS_59_94), "59.94");
         assert_eq!(video_format(576), "PAL");
         assert_eq!(video_format(2160), "CUSTOM");
+    }
+
+    #[test]
+    fn exports_chained_subclips_and_skips_cyclic_subclips_without_hanging() {
+        let mut p = Project::new("ALE");
+        let r = FrameRate::FPS_23_976;
+        let a = media(&mut p, "Clip.mp4", r, 10, Some(86_400), 2);
+        let sub1 =
+            p.add_item("Sub 1", Label::Iris, ItemKind::Subclip { parent: a, range: TimeRange::new(r.tick_of(24), r.tick_of(48)), restrict_trims: false }, None);
+        let sub2 = p.add_item(
+            "Sub 2",
+            Label::Iris,
+            ItemKind::Subclip { parent: sub1, range: TimeRange::new(r.tick_of(10), r.tick_of(20)), restrict_trims: false },
+            None,
+        );
+        // Cyclic subclip
+        let cycle = p.add_item("Cycle", Label::Iris, ItemKind::Subclip { parent: ItemId(999), range: TimeRange::default(), restrict_trims: false }, None);
+        p.item_mut(cycle).unwrap().kind = ItemKind::Subclip { parent: cycle, range: TimeRange::default(), restrict_trims: false };
+
+        let doc = export_items(&p, &[sub2, cycle]);
+        // Chained subclip succeeds, cyclic subclip is cleanly skipped
+        assert_eq!(doc.rows.len(), 1);
+        assert_eq!(doc.get(0, "Name"), Some("Sub 2"));
+        assert_eq!(doc.get(0, "Source File"), Some("/media/Clip.mp4"));
     }
 }
