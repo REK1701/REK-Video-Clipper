@@ -24,7 +24,7 @@
 //! - Frame Hold Options `frameHold.*`: `enabled`, `holdOn.<in|out|playhead|sourceTimecode|sequenceTime>`,
 //!   `timecode`, `holdFilters`;
 //! - Field Options `fieldOptions.*`: `reverseFieldDominance`, `processing.<none|alwaysDeinterlace|flickerRemoval>`;
-//! - Clip Speed / Duration `speedDuration.*`: `speed`, `reverse`, `ripple`,
+//! - Clip Speed / Duration `speedDuration.*`: `speed`, `reverse`, `maintainPitch`, `ripple`,
 //!   `interpolation.<frameSampling|frameBlending|opticalFlow>`;
 //! - Create Captions `createCaptions.*`: `maxChars`, `minSeconds`, `gapFrames`, `lines.<1|2>`;
 //! - Close Project `closeProject.save`, `closeProject.dontSave`, `closeProject.cancel`;
@@ -264,9 +264,12 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let fps = q.map(|q| q.settings.frame_rate.as_f64()).unwrap_or(24.0);
             let speed = it.as_ref().map_or(1.0, |i| i.speed);
             let interp = it.as_ref().map_or(filmcraft_project::TimeInterpolation::default(), |i| i.time_interpolation);
+            let maintain_pitch = it.as_ref().is_some_and(|i| i.maintain_pitch);
             (
-                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "reverse": speed < 0.0, "ripple": false, "interpolation": interp.name()}),
-                json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps}),
+                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "reverse": speed < 0.0, "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
+                // the setting the checkbox starts at: sent on OK only when changed, so a selection whose
+                // clips differ keeps each clip's own setting unless the checkbox is used
+                json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps, "maintainPitch": maintain_pitch}),
             )
         }
         _ => (json!({}), Value::Null),
@@ -697,6 +700,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     });
                 }
                 check(ui, &mut elems, pre, p, "reverse", tl!("Reverse Speed"), true);
+                check(ui, &mut elems, pre, p, "maintainPitch", tl!("Maintain Audio Pitch"), true);
                 check(ui, &mut elems, pre, p, "ripple", tl!("Ripple Edit, Shifting Trailing Clips"), true);
                 ui.label(RichText::new(tl!("Time Interpolation")).strong());
                 for m in filmcraft_project::TimeInterpolation::ALL {
@@ -812,6 +816,11 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 fn finish(d: &ClipDialogDraft) -> Value {
     let mut p = d.params.clone();
     match d.command.as_str() {
+        // Maintain Audio Pitch is sent only when the checkbox changed: left out, every selected clip
+        // keeps its own setting
+        "clip.speedDuration" if p.get("maintainPitch") == d.info.get("maintainPitch") => {
+            p.as_object_mut().map(|m| m.remove("maintainPitch"));
+        }
         "file.newOfflineFile" if p["name"].as_str().is_some_and(str::is_empty) => {
             p.as_object_mut().map(|m| m.remove("name"));
         }

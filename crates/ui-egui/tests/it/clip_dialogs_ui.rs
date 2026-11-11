@@ -283,10 +283,18 @@ fn speed_duration_from_the_clip_menu_opens_the_dialog() {
         dlg.params["speed"] = json!(200.0);
     }
     d.click("speedDuration.interpolation.frameBlending");
+    assert!(d.has("speedDuration.maintainPitch"), "upstream 0.17: Maintain Audio Pitch");
+    d.click("speedDuration.maintainPitch");
     d.click("speedDuration.ok");
     let got = d.v1(0);
     assert_eq!(got.speed, 2.0);
     assert_eq!(got.time_interpolation, filmcraft_project::TimeInterpolation::FrameBlending);
+    assert!(got.maintain_pitch, "the checkbox turned Maintain Audio Pitch on");
+    // reopened, it shows the clip's setting; OK without touching it leaves it as it is
+    d.menu("clip.speedDuration");
+    assert_eq!(d.app().ui.clip_dialog.as_ref().map(|g| g.params["maintainPitch"].clone()), Some(json!(true)));
+    d.click("speedDuration.ok");
+    assert!(d.v1(0).maintain_pitch);
 }
 
 /// #786: the clip's right-click Label menu lists the labels by the user's names (with their
