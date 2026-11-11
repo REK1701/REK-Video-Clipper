@@ -52,6 +52,22 @@ struct PresetFile {
     favorites: Vec<String>,
 }
 
+/// The folder other REK programs leave export presets in for this one: `%APPDATA%REK App SharedExport Presets`. Every
+/// `*.json` file in it is an export preset file (the same format as import / export). REK Media Converter Lite writes its own user
+/// presets there (`Media Converter Lite.json`), which is how a preset made in Lite shows up here.
+pub fn default_shared_presets_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(crate::temp_dir);
+    base.join("REK App Shared").join("Export Presets")
+}
+
+/// The presets read from the shared folder, and what they were read from (re-read when a file changes).
+#[derive(Default)]
+struct SharedCache {
+    checked: Option<std::time::Instant>,
+    stamp: Vec<(PathBuf, std::time::SystemTime, u64)>,
+    presets: Vec<ExportPreset>,
+}
+
 /// User export presets and favourites (+ where they persist).
 #[derive(Default)]
 pub struct ExportPresetLibrary {
@@ -59,12 +75,18 @@ pub struct ExportPresetLibrary {
     /// Favourite preset names (built-in or user).
     pub favorites: Vec<String>,
     dir: Option<PathBuf>,
+    /// Where presets from other REK programs are read (set with [`set_dir`](Self::set_dir); `None` = none are read).
+    shared_dir: Option<PathBuf>,
+    shared: std::sync::Mutex<SharedCache>,
 }
 
 impl ExportPresetLibrary {
     /// Persist in `data_dir` (and load what is there).
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
+        if self.shared_dir.is_none() {
+            self.shared_dir = Some(default_shared_presets_dir());
+        }
         let path = data_dir.join(LIBRARY_FILE);
         if let Ok(bytes) = std::fs::read(&path) {
             match parse_file(&bytes) {
@@ -81,6 +103,48 @@ impl ExportPresetLibrary {
         self.dir.as_deref()
     }
 
+    /// Reads presets from another folder than the default (tests).
+    pub fn set_shared_dir(&mut self, dir: &Path) {
+        self.shared_dir = Some(dir.to_path_buf());
+        if let Ok(mut c) = self.shared.lock() {
+            *c = SharedCache::default();
+        }
+    }
+
+    /// Presets other REK programs left in the shared folder. Checked at most once a second (the Export tab asks for the list every
+    /// frame) and re-read only when a file's size or time changed. A file that is not an export preset file is ignored.
+    fn shared_presets(&self) -> Vec<ExportPreset> {
+        let Some(dir) = &self.shared_dir else { return Vec::new() };
+        let Ok(mut cache) = self.shared.lock() else { return Vec::new() };
+        if cache.checked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
+            return cache.presets.clone();
+        }
+        cache.checked = Some(std::time::Instant::now());
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect())
+            .unwrap_or_default();
+        files.sort();
+        let stamp: Vec<(PathBuf, std::time::SystemTime, u64)> =
+            files.iter().filter_map(|p| std::fs::metadata(p).ok().map(|m| (p.clone(), m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()))).collect();
+        if stamp != cache.stamp {
+            let mut presets: Vec<ExportPreset> = Vec::new();
+            for (p, _, _) in &stamp {
+                if let Some(f) = std::fs::read(p).ok().and_then(|b| parse_file(&b).ok()) {
+                    for mut preset in f.presets {
+                        // another program's presets are read only here: they cannot be deleted from this program
+                        preset.builtin = true;
+                        if !presets.iter().any(|x| preset_key(&x.name) == preset_key(&preset.name)) {
+                            presets.push(preset);
+                        }
+                    }
+                }
+            }
+            cache.stamp = stamp;
+            cache.presets = presets;
+        }
+        cache.presets.clone()
+    }
+
     fn persist(&self) -> std::result::Result<(), String> {
         let Some(d) = &self.dir else { return Ok(()) };
         let _ = std::fs::create_dir_all(d);
@@ -92,12 +156,23 @@ impl ExportPresetLibrary {
         let mut v: Vec<ExportPreset> =
             filmcraft_export::builtin_presets().into_iter().filter(|b| !self.user.iter().any(|u| preset_key(&u.name) == preset_key(&b.name))).collect();
         v.extend(self.user.iter().cloned());
+        // after the built-in and the user's own: a shared preset never takes the name of one of those
+        for p in self.shared_presets() {
+            if !v.iter().any(|x| preset_key(&x.name) == preset_key(&p.name)) {
+                v.push(p);
+            }
+        }
         v
     }
 
     pub fn find(&self, name: &str) -> Option<ExportPreset> {
         let k = preset_key(name);
-        self.user.iter().find(|p| preset_key(&p.name) == k).cloned().or_else(|| filmcraft_export::presets::find_builtin(name))
+        self.user
+            .iter()
+            .find(|p| preset_key(&p.name) == k)
+            .cloned()
+            .or_else(|| filmcraft_export::presets::find_builtin(name))
+            .or_else(|| self.shared_presets().into_iter().find(|p| preset_key(&p.name) == k))
     }
 
     pub fn is_favorite(&self, name: &str) -> bool {

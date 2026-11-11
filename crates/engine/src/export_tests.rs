@@ -1025,3 +1025,53 @@ fn an_export_with_max_bitrate_off_writes_a_playable_file() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn presets_left_in_the_shared_folder_by_another_program_are_listed_and_kept_read_only() {
+    let d = crate::media_test_util::tmp_dir("shared-presets");
+    let write = |file: &str, names: &[&str]| {
+        let base = filmcraft_export::presets::find_builtin("Match Source – Adaptive High Bitrate").expect("a built-in");
+        let presets: Vec<Value> = names
+            .iter()
+            .map(|n| {
+                let mut p = base.clone();
+                p.name = (*n).into();
+                p.category = "Media Converter Lite".into();
+                serde_json::to_value(&p).expect("serializes")
+            })
+            .collect();
+        std::fs::write(d.join(file), serde_json::to_vec(&json!({"format": crate::export_tools::FILE_FORMAT, "version": 1, "presets": presets})).expect("json"))
+            .expect("write");
+    };
+    let mut lib = crate::export_tools::ExportPresetLibrary::default();
+    lib.set_shared_dir(&d);
+    assert!(lib.all().iter().all(|p| p.category != "Media Converter Lite"), "an empty folder adds nothing");
+    write("Media Converter Lite.json", &["Lite Proxy", "Match Source – Adaptive High Bitrate"]);
+    std::fs::write(d.join("notes.json"), b"{\"not\": \"presets\"}").expect("write");
+    lib.set_shared_dir(&d); // forgets the last look (it is otherwise repeated at most once a second)
+    let all = lib.all();
+    let lite: Vec<&filmcraft_export::ExportPreset> = all.iter().filter(|p| p.category == "Media Converter Lite").collect();
+    assert_eq!(lite.len(), 1, "one preset; the one named like a built-in is not added, a file that is not presets is ignored");
+    assert_eq!(lite[0].name, "Lite Proxy");
+    assert!(lite[0].builtin, "read only here");
+    assert!(lib.find("lite proxy").is_some());
+    // the file changes: the list follows (after the once-a-second look)
+    write("Media Converter Lite.json", &["Lite Proxy", "Lite Archive"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(lib.find("Lite Archive").is_some());
+}
+
+/// With `REK_E2E_SHARED_OUT=<dir>` (where Lite's `write_presets_for_clippers_library_to_read` wrote its file): the file Lite really writes
+/// is read by this program's own library.
+#[test]
+fn reads_the_file_lite_wrote() {
+    let Some(dir) = std::env::var_os("REK_E2E_SHARED_OUT").map(PathBuf::from) else { return };
+    let mut lib = crate::export_tools::ExportPresetLibrary::default();
+    lib.set_shared_dir(&dir);
+    let web = lib.find("Lite Web 6 Mbps").expect("Lite's preset is listed");
+    assert_eq!(web.settings.format, filmcraft_export::Format::H264);
+    assert_eq!(web.settings.bitrate_kbps, 6000);
+    assert_eq!(web.category, "Media Converter Lite");
+    assert!(web.builtin);
+    assert_eq!(lib.find("Lite ProRes").expect("listed").settings.format, filmcraft_export::Format::ProRes);
+}
