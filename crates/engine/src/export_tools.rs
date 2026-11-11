@@ -63,7 +63,7 @@ pub fn default_shared_presets_dir() -> PathBuf {
 /// The presets read from the shared folder, and what they were read from (re-read when a file changes).
 #[derive(Default)]
 struct SharedCache {
-    checked: Option<std::time::Instant>,
+    checked: Option<web_time::Instant>,
     stamp: Vec<(PathBuf, std::time::SystemTime, u64)>,
     presets: Vec<ExportPreset>,
 }
@@ -119,7 +119,7 @@ impl ExportPresetLibrary {
         if cache.checked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
             return cache.presets.clone();
         }
-        cache.checked = Some(std::time::Instant::now());
+        cache.checked = Some(web_time::Instant::now());
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect())
             .unwrap_or_default();
