@@ -54,6 +54,13 @@ pub fn top_menu(app: &mut FilmcraftApp, resp: &egui::Response) -> Option<(String
             action = Some(("presets.import".to_string(), String::new()));
             ui.close();
         }
+        // `<data dir>/Effect Presets`: Premiere .prfpset and preset .json files dropped there load by themselves
+        let b = ui.button(tl!("Scan Presets Folder"));
+        app.auto.add("effects.presetsMenu.scan", b.rect, "Scan Presets Folder");
+        if b.clicked() {
+            action = Some(("presets.scan".to_string(), String::new()));
+            ui.close();
+        }
     });
     action
 }
@@ -310,12 +317,61 @@ pub fn run(app: &mut FilmcraftApp, cmd: &str, name: &str) {
             return;
         }
         "presets.import" => {
-            app.pick_ui(FileDialog::open_file(tl!("Effect presets"), &["json"]), |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return };
-                if let Err(e) = app.session.execute("presets.import", json!({"path": path})) {
-                    app.ui.status = e.to_string();
+            app.pick_ui(FileDialog::open_files(&["prfpset", "json"]), |app, paths| {
+                let mut imported = 0usize;
+                let mut skipped = 0usize;
+                let mut warnings = 0usize;
+                let mut errors = Vec::new();
+                for path in paths {
+                    match app.session.execute("presets.import", json!({"path": path})) {
+                        Ok(v) => {
+                            imported += v["imported"].as_array().map_or(0, Vec::len);
+                            skipped += v["skipped"].as_array().map_or(0, Vec::len);
+                            warnings += v["warning_count"].as_u64().unwrap_or(0) as usize;
+                        }
+                        Err(e) => errors.push(e.to_string()),
+                    }
                 }
+                if imported > 0 && !app.ui.expanded_fx.contains(&"Presets".to_string()) {
+                    app.ui.expanded_fx.push("Presets".to_string());
+                }
+                app.ui.status = if let Some(e) = errors.first() {
+                    if imported > 0 { tlf!("Imported {n} preset(s); not imported: {error}", n = imported, error = e) } else { e.clone() }
+                } else if skipped > 0 && warnings > 0 {
+                    tlf!(
+                        "Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters",
+                        n = imported,
+                        skipped = skipped,
+                        warnings = warnings
+                    )
+                } else if skipped > 0 {
+                    tlf!("Imported {n} preset(s); {skipped} skipped", n = imported, skipped = skipped)
+                } else if warnings > 0 {
+                    tlf!("Imported {n} preset(s); {warnings} with unsupported parameters", n = imported, warnings = warnings)
+                } else {
+                    tlf!("Imported {n} preset(s)", n = imported)
+                };
             });
+            return;
+        }
+        "presets.scan" => {
+            match app.session.execute("presets.scan", json!({})) {
+                Ok(v) => {
+                    let imported = v["imported"].as_u64().unwrap_or(0);
+                    let removed = v["removed"].as_u64().unwrap_or(0);
+                    let changed = v["changed"].as_bool().unwrap_or(false);
+                    app.ui.status = if let Some(e) = v["errors"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                        e.to_string()
+                    } else if imported > 0 || removed > 0 {
+                        tlf!("Preset library updated: {imported} loaded, {removed} removed", imported = imported, removed = removed)
+                    } else if changed {
+                        tl!("Preset library updated").to_string()
+                    } else {
+                        tl!("Preset library is up to date").to_string()
+                    };
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
             return;
         }
         _ => return,

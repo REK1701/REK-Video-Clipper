@@ -1814,6 +1814,7 @@ fn build() -> Vec<CommandSpec> {
             let mut sequences = Vec::new();
             let mut reports = Vec::new();
             let mut image_sequences = Vec::new();
+            let mut preset_names = Vec::new();
             // Image Sequence: each path is the first frame of a numbered still sequence. With
             // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
             let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
@@ -1847,6 +1848,17 @@ fn build() -> Vec<CommandSpec> {
                             match crate::interchange::import(s, &path, &b, fmt, bin) {
                                 Ok(r) => {
                                     sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                                    reports.push(r);
+                                }
+                                Err(e) => errors.push(format!("{path}: {e}")),
+                            }
+                        } else if crate::presets::is_preset_file(std::path::Path::new(&path), &b) {
+                            // a Premiere .prfpset or a preset .json goes to the Presets bin
+                            match s.execute("presets.import", json!({"path": path})) {
+                                Ok(r) => {
+                                    if let Some(arr) = r["imported"].as_array() {
+                                        preset_names.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                                    }
                                     reports.push(r);
                                 }
                                 Err(e) => errors.push(format!("{path}: {e}")),
@@ -1898,6 +1910,9 @@ fn build() -> Vec<CommandSpec> {
             };
             if !image_sequences.is_empty() {
                 out["imageSequences"] = json!(image_sequences);
+            }
+            if !preset_names.is_empty() {
+                out["presets"] = json!(preset_names);
             }
             // Newly imported files may resolve paths the project already listed as offline
             // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop

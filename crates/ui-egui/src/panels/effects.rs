@@ -51,9 +51,26 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 if !crate::panels::presets::any_match(app, &filter) {
                     continue;
                 }
+                let was_open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == top);
                 let (open, resp) = folder_row_resp(app, ui, top, 0, &filter, None);
                 if let Some(a) = crate::panels::presets::top_menu(app, &resp) {
                     preset_action = Some(a);
+                }
+                // opening the bin picks up files dropped into `<data dir>/Effect Presets` while the
+                // program ran; unchanged files are skipped by the scan
+                if open && !was_open {
+                    match app.session.execute("presets.scan", serde_json::json!({})) {
+                        Ok(v) => {
+                            let imported = v["imported"].as_u64().unwrap_or(0);
+                            let removed = v["removed"].as_u64().unwrap_or(0);
+                            if imported > 0 || removed > 0 {
+                                app.ui.status = tlf!("Preset library updated: {imported} loaded, {removed} removed", imported = imported, removed = removed);
+                            } else if let Some(e) = v["errors"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                                app.ui.status = e.to_string();
+                            }
+                        }
+                        Err(e) => app.ui.status = e.to_string(),
+                    }
                 }
                 if open {
                     preset_action = crate::panels::presets::folder_rows(app, ui, &filter).or(preset_action.take());
