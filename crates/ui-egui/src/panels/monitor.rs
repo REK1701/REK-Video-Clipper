@@ -25,16 +25,33 @@ pub enum Which {
     Program,
 }
 
+/// The monitor's settings as drawn: cinema mode shows the finished picture, and the saved settings
+/// are back when it ends.
+fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::MonitorView {
+    let mut mv = saved.clone();
+    if cinema {
+        mv.display = DisplayMode::Composite;
+        mv.multicam = false;
+        mv.safe_margins = false;
+        mv.transparency_grid = false;
+        mv.zoom = None;
+        mv.show_rulers = false;
+    }
+    mv
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which) {
     let t = app.tokens;
     let ctx = ui.ctx().clone();
     let stacked_controls = rect.width() < 540.0;
     let separate_source_drag = which == Which::Source && stacked_controls && rect.width() < 310.0;
     let source_drag_h = if separate_source_drag { 26.0 } else { 0.0 };
-    let controls_h = 28.0 + 24.0 + 15.0 + 36.0 + if stacked_controls { 26.0 } else { 0.0 } + source_drag_h;
+    // cinema mode (#3652): the Program monitor's picture alone, filling the window
+    let cinema = app.ui.fullscreen_program && which == Which::Program;
+    let controls_h = if cinema { 0.0 } else { 28.0 + 24.0 + 15.0 + 36.0 + if stacked_controls { 26.0 } else { 0.0 } + source_drag_h };
     // the Source monitor names the clip it has open in a strip above the picture
     let name_h = if which == Which::Source { NAME_H } else { 0.0 };
-    let video_area = Rect::from_min_max(rect.min + vec2(14.0, 14.0 + name_h), pos2(rect.max.x - 14.0, rect.max.y - controls_h));
+    let video_area = if cinema { rect } else { Rect::from_min_max(rect.min + vec2(14.0, 14.0 + name_h), pos2(rect.max.x - 14.0, rect.max.y - controls_h)) };
     // the Source monitor's time ruler starts at `origin` (a subclip restricted to its range)
     let mut origin = Tick::ZERO;
     let (target, frame_size, rate, time, duration, drop_frame, mark_in, mark_out, name) = match which {
@@ -101,10 +118,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     };
     let range_start = mark_in.unwrap_or(origin);
     let prefix = if which == Which::Program { "program" } else { "source" };
-    let mv = monitor_view::view(app, which).clone();
+    let mv = shown_view(monitor_view::view(app, which), cinema);
     let display = mv.display_mode().unwrap_or(DisplayMode::Composite);
     // Multi-Camera view: the angle grid on the left, the program on the right
-    let multicam = which == Which::Program && mv.multicam;
+    let multicam = !cinema && which == Which::Program && mv.multicam;
     // without the preview monitor the grid takes the whole picture area
     let grid_only = multicam && !app.session.state.multicam_view.show_preview;
     let (grid_area, video_area) = if grid_only {
@@ -121,7 +138,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     if which == Which::Source {
         source_name(app, ui, Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2((rect.width() - 28.0).max(0.0), NAME_H)), &name);
     }
-    ui.painter().rect_filled(video_area, 0.0, t.panel_bg);
+    ui.painter().rect_filled(video_area, 0.0, if cinema { egui::Color32::BLACK } else { t.panel_bg });
     let has_video = frame_size.0 > 0;
     // Source waveform modes: Audio Waveform (or an audio-only clip) and the video/waveform split.
     let source_item = if which == Which::Source { app.session.state.source_item } else { None };
@@ -155,7 +172,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     };
     let picture_area = video_area;
     // Comparison View: the reference frame on the left, the current frame on the right.
-    let compare = which == Which::Program && show_picture && display == DisplayMode::Comparison;
+    let compare = !cinema && which == Which::Program && show_picture && display == DisplayMode::Comparison;
     let (ref_area, video_area) = if compare {
         let mid = video_area.center().x;
         let bar_h = 22.0;
@@ -169,7 +186,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     // ---- picture, at its display aspect (non-square pixels are stretched on screen)
     let ppp = ctx.pixels_per_point();
     let display_w = (frame_size.0 as f64 * monitor_view::pixel_aspect(app, which)) as f32;
-    let pic = if compare {
+    let pic = if compare || cinema {
         fit(video_area, display_w, frame_size.1 as f32)
     } else if show_picture {
         monitor_view::picture_rect(video_area, display_w, frame_size.1 as f32, &mv, ppp)
@@ -177,7 +194,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         video_area
     };
     let saved_clip = ui.clip_rect();
-    ui.set_clip_rect(saved_clip.intersect(if mv.zoom.is_some() && !compare { video_area } else { picture_area.expand(12.0) }));
+    ui.set_clip_rect(saved_clip.intersect(if mv.zoom.is_some() && !compare && !cinema { video_area } else { picture_area.expand(12.0) }));
     if show_picture {
         if mv.transparency_grid {
             monitor_view::transparency_grid(ui.painter(), pic, ui.clip_rect());
@@ -351,9 +368,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         }
     }
     // Dropped-frame indicator (Program only)
-    if which == Which::Program && app.playback.playing {
+    if which == Which::Program && app.playback.playing && !cinema {
         let c = if app.playback.meter.counts().1 > 0 { t.render_yellow } else { t.render_green };
         ui.painter().circle_filled(pos2(video_area.min.x + 10.0, video_area.min.y + 10.0), 4.0, c);
+    }
+    if cinema {
+        ui.set_clip_rect(saved_clip);
+        return;
     }
     // A click on the Program monitor around the picture lets go of what is selected on it (#683;
     // in the picture the overlays do that). Under the picture and the overlays, so they come first.

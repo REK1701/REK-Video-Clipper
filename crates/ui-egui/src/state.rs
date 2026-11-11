@@ -439,6 +439,16 @@ pub struct KeyframeRef {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiState {
+    /// Cinema mode: the Program monitor fills the whole window and the cursor is hidden. Only
+    /// `view.fullScreenProgram` turns it on, so it is not part of the saved state.
+    #[serde(skip)]
+    pub fullscreen_program: bool,
+    /// The window was already fullscreen before cinema mode started.
+    #[serde(skip)]
+    pub cinema_was_fullscreen: bool,
+    /// The panel that had focus before cinema mode started.
+    #[serde(skip)]
+    pub cinema_prev_focus: Option<crate::dock::PanelKind>,
     #[serde(default)]
     pub markers_panel: crate::panels::markers_panel::State,
     #[serde(skip)]
@@ -1053,6 +1063,9 @@ fn yes() -> bool {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            fullscreen_program: false,
+            cinema_was_fullscreen: false,
+            cinema_prev_focus: None,
             marker_properties: None,
             markers_panel: Default::default(),
             palette_manager: None,

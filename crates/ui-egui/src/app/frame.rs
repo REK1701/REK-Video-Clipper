@@ -79,6 +79,12 @@ impl FilmcraftApp {
         let t = self.tokens;
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, t.app_bg);
+        if self.ui.fullscreen_program {
+            ui.painter().rect_filled(full, 0.0, egui::Color32::BLACK);
+            panels::monitor::show(self, ui, full, panels::monitor::Which::Program);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            return;
+        }
         // Premiere's layout: the menus in a row of their own under the title bar (with the
         // graphics cards' meter and choice at its right), then the Import / Edit / Export row
         let menu_h = if self.ui.show_header { header::menu_row_height(self) } else { 0.0 };
