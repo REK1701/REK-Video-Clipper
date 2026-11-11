@@ -53,7 +53,7 @@ pub const PANELS: &[&str] = &[
     "Essential Graphics",
     "Text",
     "Properties",
-    "Lumetri Color",
+    "Color Grading",
 ];
 
 pub const DEFAULT_PRESET: &str = "REK Video Clipper Default";

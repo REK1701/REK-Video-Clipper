@@ -49,7 +49,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("lumetri.applyPreset", "Apply Lumetri Preset", &[], r#"{"name":str,"clips":[id]?}"#, has_seq, apply_preset),
         query(
             "lumetri.presetThumbnails",
-            "Lumetri Preset Thumbnails",
+            "Color Grading Preset Thumbnails",
             r#"{"folder":str?,"names":[str]?,"width":n=160,"columns":n=4,"path":str?}"#,
             preset_thumbnails,
         ),
@@ -74,7 +74,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         spec(
             "lumetri.setSection",
-            "Toggle Lumetri Section",
+            "Toggle Color Grading Section",
             &[],
             r#"{"clip":id?,"section":"basic"|"creative"|"curves"|"wheels"|"hsl"|"vignette","on":bool?}"#,
             has_seq,
@@ -234,7 +234,7 @@ fn set_section(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|(_, it)| it.effects.get(idx).and_then(|e| e.param(param)).and_then(|v| v.value.as_bool()))
         .unwrap_or(param != "hsl_on");
     let v = bool_p(p, "on").unwrap_or(!cur);
-    set_lumetri_param(s, clip, idx, param, ParamValue::Bool(v), "Lumetri Section")?;
+    set_lumetri_param(s, clip, idx, param, ParamValue::Bool(v), "Color Grading Section")?;
     Ok(json!({"clip": clip.0, "param": param, "on": v}))
 }
 
@@ -396,7 +396,7 @@ fn list_presets(_: &mut Session, p: &Value) -> Result<Value> {
 fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "lumetri.applyPreset";
     let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
-    let preset = filmcraft_render::lumetri_presets::find(name).ok_or_else(|| bad(cmd, format!("no Lumetri preset `{name}`")))?;
+    let preset = filmcraft_render::lumetri_presets::find(name).ok_or_else(|| bad(cmd, format!("no Color Grading preset `{name}`")))?;
     let clips = crate::commands::clips_p(s, p);
     if clips.is_empty() {
         return Err(bad(cmd, "select clips first"));

@@ -3609,3 +3609,12 @@
 # Control server: the bind-failure notice (port collisions; #3318 may show it too).
 	All Intra	全帧内
 	Every frame a keyframe (edit-friendly, larger files)	每一帧都是关键帧（便于剪辑，文件更大）
+	Color Grading	色彩分级
+	Video Scopes	视频示波器
+	Add Color Grading to clip	为剪辑添加色彩分级
+	Color Grading Presets	色彩分级预设
+	Color Grading Preset Thumbnails	色彩分级预设缩略图
+	Toggle Color Grading Section	切换色彩分级分区
+	Color Grading Section	色彩分级分区
+	Read Video Scopes	读取视频示波器
+	For color management parameters, go to the Settings tab in the Color Grading panel.	有关色彩管理参数，请转到色彩分级面板中的设置选项卡。

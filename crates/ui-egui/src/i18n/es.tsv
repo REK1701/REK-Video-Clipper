@@ -3634,3 +3634,12 @@
 # Control server: the bind-failure notice (port collisions; #3318 may show it too).
 	All Intra	Solo intra
 	Every frame a keyframe (edit-friendly, larger files)	Cada fotograma es clave (fácil de editar, archivos más grandes)
+	Color Grading	Gradación de color
+	Video Scopes	Medidores de vídeo
+	Add Color Grading to clip	Añadir gradación de color al clip
+	Color Grading Presets	Ajustes preestablecidos de gradación de color
+	Color Grading Preset Thumbnails	Miniaturas de ajustes preestablecidos de gradación de color
+	Toggle Color Grading Section	Alternar sección de gradación de color
+	Color Grading Section	Sección de gradación de color
+	Read Video Scopes	Leer medidores de vídeo
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Para los parámetros de gestión del color, vaya a la pestaña Ajustes del panel Gradación de color.

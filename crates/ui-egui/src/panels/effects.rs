@@ -30,7 +30,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     crate::widgets::search_field(&mut child, &mut q, tl!("Search effects"), sr.width(), &t);
     app.ui.effects_search = q.clone();
     let body = Rect::from_min_max(pos2(rect.min.x, sr.max.y + 6.0), rect.max);
-    // wide panel: the tree on the left, the Lumetri Presets thumbnail grid on the right
+    // wide panel: the tree on the left, the Color Grading Presets thumbnail grid on the right
     let grid_area = (body.width() > 640.0).then(|| Rect::from_min_max(pos2(body.min.x + 300.0, body.min.y), body.max));
     let body = match grid_area {
         Some(g) => Rect::from_min_max(body.min, pos2(g.min.x - 4.0, body.max.y)),
@@ -60,7 +60,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 }
                 continue;
             }
-            if top == "Lumetri Presets" {
+            if top == filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY {
                 if let Some(name) = lumetri_rows(app, ui, &filter, &mut preset_action) {
                     lumetri_apply = Some(name);
                 }
@@ -182,7 +182,11 @@ pub(crate) fn folder_row_resp(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &s
     icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 18.0, r.center().y), vec2(13.0, 13.0)), Icon::Folder, t.text_dim);
     // a sub-folder key is `<top>/<folder>`; folder names may themselves contain a slash
     // (Audio Effects ▸ Noise Reduction/Restoration), so split once, after the top folder
-    let name = label.unwrap_or(if depth == 0 { key } else { key.split_once('/').map_or(key, |(_, folder)| folder) });
+    let name = label.unwrap_or(if depth == 0 {
+        filmcraft_project::vtransition::effect_folder_label(key)
+    } else {
+        key.split_once('/').map_or(key, |(_, folder)| folder)
+    });
     ui.painter().text(pos2(x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(name), Tokens::ui(12.0), t.text);
     app.auto.add(&format!("effects.folder.{key}"), r, name);
     if resp.clicked() {
@@ -229,12 +233,12 @@ fn preset_texture(app: &mut FilmcraftApp, ctx: &egui::Context, p: &filmcraft_ren
     app.texture_for(ctx, &name, key, &rgba)
 }
 
-/// The Lumetri Presets folder of the tree: sub-folders and preset rows with thumbnails. Returns
+/// The Color Grading Presets folder of the tree: sub-folders and preset rows with thumbnails. Returns
 /// the preset to apply (double-click).
 fn lumetri_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str, preset_action: &mut Option<(String, String)>) -> Option<String> {
     use filmcraft_render::lumetri_presets as lp;
     let t = app.tokens;
-    let top = "Lumetri Presets";
+    let top = filmcraft_project::vtransition::COLOR_PRESETS_FOLDER_KEY;
     let presets: Vec<lp::LumetriPreset> = lp::presets().into_iter().filter(|p| crate::i18n::matches_query(p.name, filter)).collect();
     let looks = saved_looks(app, filter);
     if !filter.is_empty() && presets.is_empty() && looks.is_empty() {

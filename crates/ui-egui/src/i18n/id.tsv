@@ -3591,3 +3591,12 @@
 # Control server: the bind-failure notice (port collisions; #3318 may show it too).
 	All Intra	Semua intra
 	Every frame a keyframe (edit-friendly, larger files)	Setiap bingkai adalah bingkai kunci (mudah disunting, file lebih besar)
+	Color Grading	Gradasi Warna
+	Video Scopes	Skop Video
+	Add Color Grading to clip	Tambahkan Gradasi Warna ke klip
+	Color Grading Presets	Preset Gradasi Warna
+	Color Grading Preset Thumbnails	Gambar Mini Preset Gradasi Warna
+	Toggle Color Grading Section	Aktifkan/Nonaktifkan Bagian Gradasi Warna
+	Color Grading Section	Bagian Gradasi Warna
+	Read Video Scopes	Baca Skop Video
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Untuk parameter manajemen warna, buka tab Pengaturan di panel Gradasi Warna.

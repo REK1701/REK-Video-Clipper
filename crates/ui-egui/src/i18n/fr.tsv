@@ -3635,3 +3635,12 @@
 # Control server: the bind-failure notice (port collisions; #3318 may show it too).
 	All Intra	Tout intra
 	Every frame a keyframe (edit-friendly, larger files)	Chaque image est une image clé (facile à monter, fichiers plus gros)
+	Color Grading	Étalonnage
+	Video Scopes	Oscilloscopes vidéo
+	Add Color Grading to clip	Ajouter un étalonnage au clip
+	Color Grading Presets	Préréglages d’étalonnage
+	Color Grading Preset Thumbnails	Vignettes des préréglages d’étalonnage
+	Toggle Color Grading Section	Activer ou désactiver une section d’étalonnage
+	Color Grading Section	Section d’étalonnage
+	Read Video Scopes	Lire les oscilloscopes vidéo
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Pour les paramètres de gestion des couleurs, ouvrez l’onglet Réglages du panneau Étalonnage.

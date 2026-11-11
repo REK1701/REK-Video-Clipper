@@ -73,6 +73,75 @@ pub fn presets() -> Vec<LumetriPreset> {
     let p = |folder, name, description, params| LumetriPreset { folder, name, description, params };
     vec![
         // ---- Cinematic
+        // ---- the user's own grade, saved in REK Video Clipper and shipped as a built-in (every parameter as saved)
+        p(
+            "Cinematic",
+            "Survivors Daytime",
+            "A Dystopian Warm Grade",
+            vec![
+                ("basic_on", ParamValue::Bool(true)),
+                ("blacks", fl(-47.0)),
+                ("contrast", fl(40.0)),
+                ("creative_on", ParamValue::Bool(true)),
+                ("creative_sat", fl(100.0)),
+                ("curve_blue", curve(&[[0.0, 0.0], [1.0, 1.0]])),
+                ("curve_green", curve(&[[0.0, 0.0], [1.0, 1.0]])),
+                ("curve_luma", curve(&[[0.0, 0.0], [1.0, 1.0]])),
+                ("curve_red", curve(&[[0.0, 0.0], [1.0, 1.0]])),
+                ("curves_hdr_range", fl(1000.0)),
+                ("curves_on", ParamValue::Bool(true)),
+                ("exposure", fl(0.0)),
+                ("faded_film", fl(0.0)),
+                ("hdr_specular", fl(0.0)),
+                ("hdr_white", fl(1000.0)),
+                ("highlight_tint", ParamValue::Color([0.5, 0.5, 0.5, 1.0])),
+                ("highlights", fl(-16.0)),
+                ("hsl_blur", fl(0.0)),
+                ("hsl_denoise", fl(0.0)),
+                ("hsl_hue", fl(0.0)),
+                ("hsl_hue_range", fl(30.0)),
+                ("hsl_hue_shift", fl(0.0)),
+                ("hsl_luma_max", fl(95.0)),
+                ("hsl_luma_min", fl(5.0)),
+                ("hsl_on", ParamValue::Bool(false)),
+                ("hsl_sat", fl(100.0)),
+                ("hsl_sat_min", fl(10.0)),
+                ("hsl_show_mask", ParamValue::Choice(0)),
+                ("hsl_soft", fl(20.0)),
+                ("hsl_temp", fl(0.0)),
+                ("hsl_tint", fl(0.0)),
+                ("hue_vs_hue", curve(&[])),
+                ("hue_vs_luma", curve(&[])),
+                ("hue_vs_sat", curve(&[])),
+                ("input_lut", ParamValue::Text("".into())),
+                ("look", ParamValue::Choice(0)),
+                ("look_intensity", fl(200.0)),
+                ("look_lut", ParamValue::Text("".into())),
+                ("luma_vs_sat", curve(&[])),
+                ("sat_vs_sat", curve(&[])),
+                ("saturation", fl(93.5)),
+                ("shadow_tint", ParamValue::Color([0.5, 0.5, 0.5, 1.0])),
+                ("shadows", fl(-100.0)),
+                ("sharpen", fl(-5.0)),
+                ("temperature", fl(77.5)),
+                ("tint", fl(-13.0)),
+                ("tint_balance", fl(0.0)),
+                ("vibrance", fl(0.0)),
+                ("vignette_amount", fl(-2.0)),
+                ("vignette_feather", fl(50.0)),
+                ("vignette_midpoint", fl(50.0)),
+                ("vignette_on", ParamValue::Bool(true)),
+                ("vignette_roundness", fl(0.0)),
+                ("wheel_highlights", ParamValue::Vec2(Vec2::new(0.0, 0.0))),
+                ("wheel_highlights_l", fl(0.0)),
+                ("wheel_midtones", ParamValue::Vec2(Vec2::new(0.0, 0.0))),
+                ("wheel_midtones_l", fl(0.0)),
+                ("wheel_shadows", ParamValue::Vec2(Vec2::new(0.0, 0.0))),
+                ("wheel_shadows_l", fl(0.0)),
+                ("wheels_on", ParamValue::Bool(true)),
+                ("whites", fl(0.0)),
+            ],
+        ),
         p(
             "Cinematic",
             "Teal Shadows, Warm Skin",
@@ -266,6 +335,33 @@ pub fn grid(presets: &[LumetriPreset], cols: usize, w: usize, h: usize) -> Image
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The user's own grade "Survivors Daytime" ships as a built-in Cinematic preset with every value it was saved with.
+    #[test]
+    fn survivors_daytime_is_a_built_in_with_its_saved_values() {
+        let p = find("Survivors Daytime").expect("built in");
+        assert_eq!((p.folder, p.description), ("Cinematic", "A Dystopian Warm Grade"));
+        assert_eq!(p.params.len(), 61, "every saved parameter");
+        let e = p.instance();
+        let f = |id: &str| match e.params.get(id).map(|q| &q.value) {
+            Some(ParamValue::Float(v)) => *v,
+            other => panic!("{id}: {other:?}"),
+        };
+        for (id, want) in [
+            ("temperature", 77.5),
+            ("tint", -13.0),
+            ("contrast", 40.0),
+            ("highlights", -16.0),
+            ("shadows", -100.0),
+            ("blacks", -47.0),
+            ("saturation", 93.5),
+            ("sharpen", -5.0),
+            ("vignette_amount", -2.0),
+        ] {
+            assert_eq!(f(id), want, "{id}");
+        }
+        assert!(matches!(e.params.get("vignette_on").map(|q| &q.value), Some(ParamValue::Bool(true))));
+    }
 
     #[test]
     fn presets_are_valid_and_change_the_picture() {

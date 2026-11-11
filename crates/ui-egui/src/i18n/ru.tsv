@@ -363,3 +363,12 @@
 
 	All Intra	Только intra
 	Every frame a keyframe (edit-friendly, larger files)	Каждый кадр ключевой (удобно для монтажа, файлы больше)
+	Color Grading	Грейдинг
+	Video Scopes	Видеоскопы
+	Add Color Grading to clip	Добавить грейдинг к клипу
+	Color Grading Presets	Пресеты грейдинга
+	Color Grading Preset Thumbnails	Миниатюры пресетов грейдинга
+	Toggle Color Grading Section	Переключить раздел грейдинга
+	Color Grading Section	Раздел грейдинга
+	Read Video Scopes	Считать данные видеоскопов
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Параметры управления цветом находятся на вкладке «Настройки» панели «Грейдинг».

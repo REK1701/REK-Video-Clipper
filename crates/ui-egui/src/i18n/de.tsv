@@ -3622,3 +3622,12 @@
 # Control server: the bind-failure notice (port collisions; #3318 may show it too).
 	All Intra	Nur Intra
 	Every frame a keyframe (edit-friendly, larger files)	Jedes Bild ein Keyframe (schnittfreundlich, größere Dateien)
+	Color Grading	Farbgrading
+	Video Scopes	Videoskope
+	Add Color Grading to clip	Farbgrading zum Clip hinzufügen
+	Color Grading Presets	Farbgrading-Vorgaben
+	Color Grading Preset Thumbnails	Vorschaubilder der Farbgrading-Vorgaben
+	Toggle Color Grading Section	Farbgrading-Abschnitt umschalten
+	Color Grading Section	Farbgrading-Abschnitt
+	Read Video Scopes	Videoskope auslesen
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Die Parameter für das Farbmanagement findest du auf dem Reiter „Einstellungen“ des Bedienfelds „Farbgrading“.
