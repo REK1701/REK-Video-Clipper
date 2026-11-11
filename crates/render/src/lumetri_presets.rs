@@ -1,5 +1,5 @@
-//! Color Grading Presets (Effects panel ▸ Color Grading Presets): built-in Color Grading looks, and their
-//! thumbnails rendered by our own Color Grading on a generated preview picture.
+//! Lumetri Presets (Effects panel ▸ Lumetri Presets): built-in Lumetri Color looks, and their
+//! thumbnails rendered by our own Lumetri on a generated preview picture.
 //!
 //! The presets are original work: parameter values chosen by FilmCraft contributors, named
 //! descriptively (no third-party look names, LUTs or preview images). The preview picture
@@ -15,10 +15,10 @@ use filmcraft_time::Tick;
 use crate::Image;
 use crate::effects::{FxCtx, apply};
 
-/// One preset: a Color Grading instance with these parameters (the rest at their defaults).
+/// One preset: a Lumetri Color instance with these parameters (the rest at their defaults).
 #[derive(Clone, Debug)]
 pub struct LumetriPreset {
-    /// Sub-folder of Color Grading Presets.
+    /// Sub-folder of Lumetri Presets.
     pub folder: &'static str,
     pub name: &'static str,
     pub description: &'static str,
@@ -26,7 +26,7 @@ pub struct LumetriPreset {
 }
 
 impl LumetriPreset {
-    /// A Color Grading effect instance configured as the preset.
+    /// A Lumetri Color effect instance configured as the preset.
     pub fn instance(&self) -> EffectInstance {
         let mut e = match find_effect("lumetri") {
             Some(def) => def.instance(),
@@ -241,7 +241,7 @@ pub fn thumbnail_of(look: &EffectInstance, w: usize, h: usize) -> Image {
 }
 
 /// A grid of thumbnails (`cols` columns of `w`×`h` cells, 4 px gaps over a dark background), in
-/// the order given: the Effects panel's thumbnail view of a Color Grading Presets folder.
+/// the order given: the Effects panel's thumbnail view of a Lumetri Presets folder.
 pub fn grid(presets: &[LumetriPreset], cols: usize, w: usize, h: usize) -> Image {
     const GAP: usize = 4;
     let cols = cols.max(1);
@@ -253,11 +253,9 @@ pub fn grid(presets: &[LumetriPreset], cols: usize, w: usize, h: usize) -> Image
         let t = thumbnail(p, w, h);
         let (x0, y0) = (GAP + (k % cols) * (w + GAP), GAP + (k / cols) * (h + GAP));
         for y in 0..h {
-            // a buffer that could not be allocated comes back empty: skip it rather than panic
+            let src = &t.px[y * w * 4..(y + 1) * w * 4];
             let d = ((y0 + y) * gw + x0) * 4;
-            if let (Some(src), Some(dst)) = (t.px.get(y * w * 4..(y + 1) * w * 4), out.px.get_mut(d..d + w * 4)) {
-                dst.copy_from_slice(src);
-            }
+            out.px[d..d + w * 4].copy_from_slice(src);
         }
     }
     out
