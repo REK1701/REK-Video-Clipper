@@ -20,7 +20,7 @@ impl Driver {
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
+        let harness = Harness::builder().with_size(egui::vec2(1600.0, 1600.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
         let mut d = Driver { harness, tx };
         d.frames(4);
         d
@@ -66,15 +66,19 @@ fn counts(d: &Driver) -> (usize, usize) {
     (q.video_tracks.len(), q.audio_tracks.len())
 }
 
-/// A point on track `label`'s header, clear of its buttons: just left of the first one.
+/// A point on track `label`'s header.
 fn header_point(d: &mut Driver, label: &str) -> (f64, f64) {
-    let patch = rect(d, &format!("timeline.track.{label}.sourcePatch"));
-    (patch[0] - 4.0, patch[1] + patch[3] / 2.0)
+    // REK Video Clipper: an unpatched track has no source patch button and a short one hides its
+    // name, so the point is just above the header's bottom edge, right of its buttons
+    let edge = rect(d, &format!("timeline.track.{label}.resize"));
+    (edge[0] + edge[2] - 20.0, edge[1] - 4.0)
 }
 
 #[test]
 fn a_track_header_menu_adds_and_deletes_tracks() {
     let mut d = Driver::demo();
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0, "audioTrackHeight": 30.0}}));
+    d.frames(4);
     let (v0, a0) = counts(&d);
     let (x, y) = header_point(&mut d, "V1");
     d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
@@ -118,12 +122,13 @@ fn a_track_header_menu_adds_and_deletes_tracks() {
 #[test]
 fn the_empty_part_of_the_header_column_offers_the_dialogs() {
     let mut d = Driver::demo();
-    // short tracks leave room above the top video track: the header column has no track there
-    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0}}));
+    // short tracks leave room below the last audio track (REK Video Clipper's demo has more video
+    // tracks than fit above the top one): the header column has no track there
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0, "audioTrackHeight": 30.0}}));
     d.frames(4);
     let n = d.harness.state().session.active_sequence().unwrap().video_tracks.len();
-    let top = rect(&mut d, &format!("timeline.track.V{n}.sourcePatch"));
-    let (x, y) = (top[0] + 30.0, top[1] - 25.0);
+    let column = rect(&mut d, "timeline.tracks.column");
+    let (x, y) = (column[0] + 30.0, column[1] + column[3] - 6.0);
     d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
     assert!(has(&mut d, "timeline.tracks.menu.addTracks"), "Add Tracks… is offered");
     assert!(has(&mut d, "timeline.tracks.menu.deleteTracks"));

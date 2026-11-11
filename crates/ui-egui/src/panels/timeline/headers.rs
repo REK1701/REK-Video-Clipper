@@ -27,6 +27,21 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
     let mut actions: Vec<(String, Value)> = Vec::new();
     // commands with a dialog of their own, which the menus open
     let mut dialogs: Vec<(String, Value)> = Vec::new();
+    // right-click on the empty part of the header column (above the top video track, below the last
+    // audio track) offers the dialogs; each track's header, made after it, keeps its own menu (#1117)
+    let column = Rect::from_min_max(pos2(rect.min.x, vclip.min.y), pos2(rect.min.x + hw, aclip.max.y));
+    let column_resp = ui.interact(column, egui::Id::unique("hdr-column-menu"), Sense::click());
+    app.auto.add("timeline.tracks.column", column, "Track header column");
+    column_resp.context_menu(|ui| {
+        for (key, text, command) in [("addTracks", tl!("Add Tracks…"), "sequence.addTracks"), ("deleteTracks", tl!("Delete Tracks…"), "sequence.deleteTracks")] {
+            let button = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(text));
+            app.auto.add(&format!("timeline.tracks.menu.{key}"), button.rect, text);
+            if button.clicked() {
+                dialogs.push((command.to_string(), json!({})));
+                ui.close();
+            }
+        }
+    });
     let mut vo_action = None;
     for r in rows {
         let Some(tr) = seq.track(r.track) else { continue };
@@ -301,7 +316,14 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
                 ui.close();
             }
         };
-        hmenu.context_menu(|ui| track_menu(app, ui, &mut actions, &mut dialogs));
+        // a right-click anywhere on the header opens its menu, even over its buttons, which take
+        // only the click (#1117)
+        let mut menu = egui::Popup::context_menu(&hmenu);
+        // a header button with its own menu (the voiceover mic) keeps its right-click
+        if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(visible) && !egui::Popup::is_any_open(ui.ctx()) {
+            menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+        }
+        menu.show(|ui| track_menu(app, ui, &mut actions, &mut dialogs));
         // an audio track says what it is: Mono / Stereo / 5.1 / Adaptive
         if r.kind == TrackKind::Audio && hrect.height() >= 54.0 {
             let (word, tip) = match tr.channels {
@@ -352,7 +374,6 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
             egui::Id::unique(("hdr", r.track.0)),
             Sense::click(),
         );
-        resp.context_menu(|ui| track_menu(app, ui, &mut actions, &mut dialogs));
         if resp.double_clicked() {
             if resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).is_some_and(|pos| name_rect.contains(pos)) {
                 // on the name: change it (elsewhere on the header, the track's height toggles)
