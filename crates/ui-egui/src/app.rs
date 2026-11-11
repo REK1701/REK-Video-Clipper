@@ -361,7 +361,11 @@ impl FilmcraftApp {
                         self.ui.focused = panel;
                     }
                 }
-                filmcraft_engine::Event::Toast { message, .. } => self.toast = Some((message, now)),
+                // the toast pop-up, and the status bar keeps the message after it fades (#2443)
+                filmcraft_engine::Event::Toast { message, .. } => {
+                    self.ui.status = message.clone();
+                    self.toast = Some((message, now));
+                }
                 filmcraft_engine::Event::ProjectChanged { .. } => {}
             }
         }
