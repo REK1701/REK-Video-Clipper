@@ -318,7 +318,6 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         Format::Otio => otio::import(&text, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
     };
-    let mut imported = imported;
     bound_start_timecodes(&mut imported, &mut report);
     Ok((imported, report))
 }

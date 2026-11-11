@@ -217,6 +217,8 @@ impl<S: Sample> PicState<S> {
     /// `zavail` of the `len` 4x4 units starting at luma location (xn, yn) and going down (`down`)
     /// or right in steps of 4 samples, as a mask (bit i = unit i, len <= 32). Inside one CTB
     /// z-order grows along both directions, so the available units of a CTB form a prefix.
+    // Upstream 0.17's intra prediction uses this; REK keeps its own (4:2:2) intra path for now.
+    #[allow(dead_code)]
     pub fn zavail_run(&self, (xc, yc): (i32, i32), (xn, yn): (i32, i32), down: bool, len: u32, addr: u32) -> u32 {
         if xn < 0 || yn < 0 || xn >= self.width as i32 || yn >= self.height as i32 {
             return 0;
@@ -266,6 +268,8 @@ fn zorder(x: i32, y: i32) -> u8 {
 
 /// Calls `f(a, b)` for each run of set bits of `m`, with the run as sample range [a, b) given
 /// `unit` samples per bit.
+// Upstream 0.17's intra prediction uses this; REK keeps its own (4:2:2) intra path for now.
+#[allow(dead_code)]
 #[inline]
 fn for_runs(mut m: u32, unit: usize, mut f: impl FnMut(usize, usize)) {
     while m != 0 {

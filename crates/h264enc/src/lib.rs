@@ -1232,6 +1232,11 @@ fn jobs_stride_c(mbw: usize) -> usize {
     mbw * 8 + 2 * CHROMA_PAD
 }
 
+/// The version in the encoder's SEI text. It is the encoder's own, not the application's: the text's
+/// length changes the bytes rate control counts, so an application version of another length
+/// (1.9 to 1.10, 1.99 to 2.0) would otherwise change what a CBR or VBR export codes.
+const ENCODER_TAG_VERSION: &str = "0.17.0";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1262,8 +1267,3 @@ mod tests {
         assert!(again.iter().all(|mb| format!("{mb:?}") == want));
     }
 }
-
-/// The version in the encoder's SEI text. It is the encoder's own, not the application's: the text's
-/// length changes the bytes rate control counts, so an application version of another length
-/// (1.9 to 1.10, 1.99 to 2.0) would otherwise change what a CBR or VBR export codes.
-const ENCODER_TAG_VERSION: &str = "0.17.0";

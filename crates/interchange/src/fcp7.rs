@@ -42,19 +42,6 @@ use crate::{Error, ExportOptions, Format, ImportOptions, Imported, Report, Resul
 /// video and a few audio channels, so real ones are far smaller).
 const MAX_LINK_MEMBERS: usize = 64;
 
-struct ClipRemap {
-    speed: f64,
-    reverse: bool,
-    hold: bool,
-    has_remap: bool,
-}
-
-impl Default for ClipRemap {
-    fn default() -> Self {
-        Self { speed: 1.0, reverse: false, hold: false, has_remap: false }
-    }
-}
-
 const BLEND_XML: &[(&str, u32)] = &[
     ("normal", 0),
     ("darken", 2),

@@ -1296,26 +1296,6 @@ fn scan(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(report.json())
 }
 
-#[cfg(test)]
-mod merge_tests {
-    use super::merge_by_key;
-
-    #[test]
-    fn merge_replaces_by_key_and_keeps_new_entries_in_order() {
-        let mut lib = vec![("a", 1), ("b", 1)];
-        merge_by_key(&mut lib, vec![("b", 2), ("c", 1), ("c", 2), ("d", 1)], |x| x.0.to_string());
-        assert_eq!(lib, vec![("a", 1), ("b", 2), ("c", 2), ("d", 1)]);
-        // A duplicate already in the library is dropped for an imported key; the first entry is replaced.
-        let mut lib = vec![("a", 1), ("b", 1), ("b", 9)];
-        merge_by_key(&mut lib, vec![("b", 2)], |x| x.0.to_string());
-        assert_eq!(lib, vec![("a", 1), ("b", 2)]);
-        // many distinct names: 200k imports all land
-        let mut lib: Vec<(String, u32)> = Vec::new();
-        merge_by_key(&mut lib, (0..200_000).map(|i| (format!("preset {i}"), i)).collect(), |x| x.0.clone());
-        assert_eq!(lib.len(), 200_000);
-    }
-}
-
 // ---------------------------------------------------------------- bins
 
 fn new_bin(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1383,4 +1363,24 @@ fn move_preset(s: &mut Session, p: &Value) -> Result<Value> {
     pr.bin = bin.to_string();
     s.presets.persist().map_err(EngineError::Other)?;
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::merge_by_key;
+
+    #[test]
+    fn merge_replaces_by_key_and_keeps_new_entries_in_order() {
+        let mut lib = vec![("a", 1), ("b", 1)];
+        merge_by_key(&mut lib, vec![("b", 2), ("c", 1), ("c", 2), ("d", 1)], |x| x.0.to_string());
+        assert_eq!(lib, vec![("a", 1), ("b", 2), ("c", 2), ("d", 1)]);
+        // A duplicate already in the library is dropped for an imported key; the first entry is replaced.
+        let mut lib = vec![("a", 1), ("b", 1), ("b", 9)];
+        merge_by_key(&mut lib, vec![("b", 2)], |x| x.0.to_string());
+        assert_eq!(lib, vec![("a", 1), ("b", 2)]);
+        // many distinct names: 200k imports all land
+        let mut lib: Vec<(String, u32)> = Vec::new();
+        merge_by_key(&mut lib, (0..200_000).map(|i| (format!("preset {i}"), i)).collect(), |x| x.0.clone());
+        assert_eq!(lib.len(), 200_000);
+    }
 }

@@ -70,8 +70,6 @@ pub(crate) struct FxStage {
     used: HashSet<(u32, u32)>,
     /// Nesting of [`hold`](Self::hold): while above 0, `begin_frame` / `end_frame` keep the pooled textures.
     held: u32,
-    /// Working textures created so far (a steady stream of frames creates none).
-    created: u64,
 }
 
 /// One compute pass of a job.
@@ -414,7 +412,7 @@ impl FxStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), held: 0, created: 0 }
+        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), held: 0 }
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
@@ -448,11 +446,6 @@ impl FxStage {
         self.end_frame();
     }
 
-    #[cfg(test)]
-    pub(crate) fn created(&self) -> u64 {
-        self.created
-    }
-
     /// No working textures held.
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
@@ -478,7 +471,6 @@ impl FxStage {
             });
             let view = t.create_view(&Default::default());
             v.push((t, view));
-            self.created = self.created.saturating_add(1);
         }
         v.iter().take(n).cloned().collect()
     }
