@@ -14,7 +14,7 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
         p.add_item(
             &info.name.clone(),
             Label::Iris,
-            ItemKind::Media(MediaClip {
+            ItemKind::Media(Box::new(MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
                 info,
                 interpret: Default::default(),
@@ -24,7 +24,7 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
                 offline: false,
                 proxy: None,
                 identity: None,
-            }),
+            })),
             None,
         )
     };
@@ -230,7 +230,7 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
     let matte = p.add_item(
         "matte",
         Label::Iris,
-        ItemKind::Media(MediaClip {
+        ItemKind::Media(Box::new(MediaClip {
             media: MediaRef::Generator(g.generator.clone()),
             info,
             interpret: Default::default(),
@@ -240,7 +240,7 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
             offline: false,
             proxy: None,
             identity: None,
-        }),
+        })),
         None,
     );
     let r = FrameRate::FPS_24;
@@ -258,7 +258,6 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
         speaker: None,
         cue_id: None,
         settings: String::new(),
-        style: Default::default(),
     });
     let q = p.sequence_mut(seq).unwrap();
     q.video_tracks[0].items.push(v);
@@ -401,7 +400,7 @@ fn gpu_hook_scenarios() {
         let red = p.add_item(
             &info.name.clone(),
             Label::Iris,
-            ItemKind::Media(MediaClip {
+            ItemKind::Media(Box::new(MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
                 info,
                 interpret: Default::default(),
@@ -411,7 +410,7 @@ fn gpu_hook_scenarios() {
                 offline: false,
                 proxy: None,
                 identity: None,
-            }),
+            })),
             None,
         );
         let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 1, None);
@@ -567,38 +566,44 @@ impl FrameRenderer for FakeRenderer {
     }
 }
 
-/// The Framing track is baked into an export (lossless PNG frames, read back exactly): the bars are on by default,
-/// the timecode is over the bar, and `burn_framing = false` leaves the picture alone.
+/// The render threads may convert H.264 input ahead ([`VideoEncoder::prepare_ahead`]): the packets
+/// are the same whether a picture was converted ahead (in any order), converted by the encoder
+/// itself (none ahead, or one ahead for another picture size), or never asked for.
 #[test]
-fn framing_is_baked_into_an_export_unless_switched_off() {
-    let (p, seq, m) = project();
-    let mut p = (*p).clone();
-    {
-        let f = &mut p.sequence_mut(seq).unwrap().framing;
-        f.bar = filmcraft_project::FramingBar { ratio: 2.35, enabled: true, color: [0, 0, 0, 255] };
-        f.timecode.enabled = true;
-    }
-    let p = Arc::new(p);
-    let frame = |name: &str, burn: bool| {
-        let path = tmp(name);
-        let mut s = ExportSettings { format: Format::PngSequence, path: path.clone(), burn_framing: burn, ..Default::default() };
-        s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(1)));
-        export(&p, seq, &s, &m, &Progress::default()).unwrap();
-        let file = path.replace(".png", "000.png");
-        image::load_from_memory(&std::fs::read(file).unwrap()).unwrap().to_rgba8()
+fn h264_input_converted_ahead_encodes_to_the_same_packets() {
+    let (w, h) = (96u32, 64u32);
+    let frames: Vec<Vec<u8>> = (0..8u32)
+        .map(|t| {
+            (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    [(x * 3 + t * 7) as u8, (y * 5 + t) as u8, ((x + y) * 2 + t * 3) as u8, 255]
+                })
+                .collect()
+        })
+        .collect();
+    let s = ExportSettings { format: Format::H264, ..Default::default() };
+    let frame = |i: usize| EncoderFrame { width: w, height: h, rgba: &frames[i], hdr: None, index: i as u64 };
+    let encode_all = |ahead: bool| -> Vec<Vec<u8>> {
+        let mut enc = h264_factory(Format::H264, w, h, FrameRate::FPS_24, &s).unwrap().unwrap();
+        if ahead {
+            let prepare = enc.prepare_ahead().expect("the H.264 encoder converts ahead");
+            for i in (0..frames.len()).rev().filter(|&i| i != 3) {
+                prepare(&frame(i));
+            }
+            // a picture of another size under index 5: the encoder converts that one itself
+            prepare(&EncoderFrame { width: w / 2, height: h / 2, rgba: &frames[5][..(w * h) as usize], hdr: None, index: 5 });
+            // and one it is never asked to encode
+            prepare(&EncoderFrame { index: 99, ..frame(0) });
+        }
+        let mut out = Vec::new();
+        for i in 0..frames.len() {
+            out.extend(enc.encode(&frame(i)).unwrap().into_iter().map(|p| p.data));
+        }
+        out.extend(enc.flush().unwrap().into_iter().map(|p| p.data));
+        out
     };
-    let on = frame("framing-on.png", true);
-    assert_eq!(on.dimensions(), (320, 180));
-    // 2.35:1 on 320x180 leaves 136 lines of picture: 22 above and 22 below
-    assert_eq!(on.get_pixel(5, 0).0, [0, 0, 0, 255], "top bar");
-    assert_eq!(on.get_pixel(5, 21).0, [0, 0, 0, 255], "last line of the top bar");
-    assert_eq!(on.get_pixel(5, 22).0, [255, 0, 0, 255], "first picture line is the red matte");
-    assert_eq!(on.get_pixel(5, 179).0, [0, 0, 0, 255], "bottom bar");
-    // the timecode is white on the bottom bar (bottom centre), never on the picture
-    let white =
-        |img: &image::RgbaImage, y0: u32, y1: u32| (y0..y1).flat_map(|y| (0..320).map(move |x| (x, y))).filter(|&(x, y)| img.get_pixel(x, y).0[1] > 60).count();
-    assert!(white(&on, 158, 180) > 8, "timecode digits on the bottom bar");
-    assert_eq!(white(&on, 22, 158), 0, "nothing on the picture");
-    let off = frame("framing-off.png", false);
-    assert!(off.pixels().all(|px| px.0 == [255, 0, 0, 255]), "the picture alone when the export switches framing off");
+    let plain = encode_all(false);
+    assert!(!plain.is_empty());
+    assert!(plain == encode_all(true), "converting ahead changed the packets");
 }

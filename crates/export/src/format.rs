@@ -1,6 +1,9 @@
 use super::output::OutputSink;
 use super::run::validate_range;
-use super::*;
+use super::{
+    Arc, AudioCodec, AudioSettings, BitrateMode, Deserialize, ExportEffects, ExportError, ExportMetadata, ExrCompression, FieldOrder, FrameRate, GpuRendering,
+    H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec, Result, SampleEntry, Scaling, Serialize, Tick, TimeRange,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Format {
@@ -272,10 +275,6 @@ pub struct ExportSettings {
     /// Burn the visible caption tracks into the picture (Export ▸ Captions ▸ Burn Captions Into
     /// Video).
     pub burn_captions: bool,
-    /// Draw the sequence's Framing track (aspect-ratio bars, the timeline timecode) into the picture, as the Program
-    /// monitor shows it. On by default; a sequence without framing is unaffected.
-    #[serde(default = "framing_on")]
-    pub burn_framing: bool,
     /// This export is one part of a larger job (render previews): the caller owns
     /// `progress.total`, `finished` and the final status; this call only adds to `done`.
     #[serde(default)]
@@ -347,10 +346,6 @@ pub struct ExportSettings {
     pub gpu_rendering: GpuRendering,
     /// VBR maximum bitrate (None = 1.5 × target).
     pub max_bitrate_kbps: Option<u32>,
-    /// Max Bitrate switched off: no maximum for the VBR bitrate. The built-in encoder then runs without a buffer limit;
-    /// the hardware encoders, which need a ceiling, are given four times the target.
-    #[serde(default)]
-    pub max_bitrate_off: bool,
     /// Adaptive bitrate (the Match Source presets): bits per pixel per frame; replaces
     /// `bitrate_kbps` with `width × height × fps × bpp / 1000`.
     pub adaptive_bitrate: Option<f32>,
@@ -445,7 +440,6 @@ impl Default for ExportSettings {
             quality: 90,
             bitrate_kbps: 20_000,
             burn_captions: false,
-            burn_framing: true,
             part_of_batch: false,
             max_threads: 0,
             prores_profile: String::new(),
@@ -468,7 +462,6 @@ impl Default for ExportSettings {
             hardware_encoding: HardwareEncoding::default(),
             gpu_rendering: GpuRendering::Off,
             max_bitrate_kbps: None,
-            max_bitrate_off: false,
             adaptive_bitrate: None,
             keyframe_distance: None,
             render_at_max_depth: false,
@@ -556,7 +549,7 @@ impl ExportSettings {
         }
         self.validate_audio_settings()?;
         if self.field_order != FieldOrder::Progressive && self.has_video() {
-            return Err(ExportError::Unsupported(format!("{} field order: REK Video Clipper's encoders write progressive frames", self.field_order.label())));
+            return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));
         }
         if self.effects.image_overlay.enabled && self.effects.image_overlay.path.trim().is_empty() {
             return Err(ExportError::Unsupported("image overlay: no image file chosen".into()));
@@ -564,9 +557,4 @@ impl ExportSettings {
         self.validate_bitrate_mode()?;
         Ok(())
     }
-}
-
-/// Serde default for [`ExportSettings::burn_framing`].
-fn framing_on() -> bool {
-    true
 }
