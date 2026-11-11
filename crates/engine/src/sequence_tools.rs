@@ -246,7 +246,18 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                         let t = sequence_time_p(s, p, "", "markers.addChapter")?.unwrap_or(s.playhead());
                         let n = s.active_sequence().map(|q| q.markers.iter().filter(|m| m.kind == MarkerKind::Chapter).count()).unwrap_or(0) + 1;
                         let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("Chapter {n}"));
-                        let id = add_marker(s, MarkerInput { cmd: "markers.addChapter", label: "Add Chapter Marker", start: t, duration: Tick::ZERO, kind: MarkerKind::Chapter, name, params: p })?;
+                        let id = add_marker(
+                            s,
+                            MarkerInput {
+                                cmd: "markers.addChapter",
+                                label: "Add Chapter Marker",
+                                start: t,
+                                duration: Tick::ZERO,
+                                kind: MarkerKind::Chapter,
+                                name,
+                                params: p,
+                            },
+                        )?;
                         Ok(json!({"marker": id.0}))
                     },
                 ),
@@ -1160,7 +1171,8 @@ fn add_range_marker(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("markers.addRange", "the duration must be positive"));
     }
     let name = str_p(p, "name").unwrap_or("").to_string();
-    let id = add_marker(s, MarkerInput { cmd: "markers.addRange", label: "Add Range Marker", start: t, duration: dur, kind: MarkerKind::Comment, name, params: p })?;
+    let id =
+        add_marker(s, MarkerInput { cmd: "markers.addRange", label: "Add Range Marker", start: t, duration: dur, kind: MarkerKind::Comment, name, params: p })?;
     Ok(json!({"marker": id.0}))
 }
 
@@ -1170,7 +1182,10 @@ fn add_range_marker_in_out(s: &mut Session, p: &Value) -> Result<Value> {
     let (Some(i), Some(o)) = (q.mark_in, q.mark_out) else { return Err(EngineError::Other("mark an In and an Out point first".into())) };
     let dur = o + q.settings.frame_rate.frame_duration() - i;
     let name = str_p(p, "name").unwrap_or("").to_string();
-    let id = add_marker(s, MarkerInput { cmd: "markers.addRangeInOut", label: "Add Range Marker", start: i, duration: dur, kind: MarkerKind::Comment, name, params: p })?;
+    let id = add_marker(
+        s,
+        MarkerInput { cmd: "markers.addRangeInOut", label: "Add Range Marker", start: i, duration: dur, kind: MarkerKind::Comment, name, params: p },
+    )?;
     Ok(json!({"marker": id.0}))
 }
 

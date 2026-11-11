@@ -31,8 +31,8 @@ macro_rules! out {
 }
 
 mod args;
-mod project_lock;
 mod probe;
+mod project_lock;
 
 use args::{Args, parse_value};
 use filmcraft_automation::BridgeClient;

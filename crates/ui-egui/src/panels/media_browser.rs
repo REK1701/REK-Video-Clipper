@@ -620,7 +620,8 @@ fn preview_item(
             let mut p = (*c.preview).clone();
             p.items.insert(
                 ItemId(id),
-                ProjectItem { custom_label_color: None,
+                ProjectItem {
+                    custom_label_color: None,
                     id: ItemId(id),
                     name: e.name.clone(),
                     label: Label::Iris,

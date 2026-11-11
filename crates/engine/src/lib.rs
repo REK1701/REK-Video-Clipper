@@ -39,14 +39,14 @@ pub mod media_watch;
 pub mod mixer;
 pub mod multicam;
 pub mod narration;
+pub mod palette;
 pub mod panels;
 pub mod paste_media;
 pub mod peak_cache;
 pub mod perf;
-pub mod palette;
 pub mod presets;
-pub mod prfpset;
 pub mod previews;
+pub mod prfpset;
 pub mod project_manager;
 pub mod project_panel;
 pub mod project_tools;
@@ -1505,6 +1505,6 @@ mod clip_mismatch_tests;
 #[cfg(test)]
 mod frame_export_tests;
 #[cfg(test)]
-mod wasm_clock_tests;
-#[cfg(test)]
 mod interchange_bin_tests;
+#[cfg(test)]
+mod wasm_clock_tests;

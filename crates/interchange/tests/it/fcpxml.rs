@@ -224,7 +224,10 @@ fn project() -> (Project, filmcraft_project::ItemId) {
         let (_, u) = q.find_item_mut(up).unwrap();
         u.enabled = false;
         u.effect_mut("opacity").unwrap().params.insert("opacity".into(), Param::new(ParamValue::Float(40.0)));
-        u.markers.push(Marker { url: String::new(), author: String::new(), custom_color: None,
+        u.markers.push(Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
             id: MarkerId(77),
             start: r.tick_of(10),
             duration: filmcraft_time::Tick::ZERO,
@@ -233,7 +236,10 @@ fn project() -> (Project, filmcraft_project::ItemId) {
             kind: MarkerKind::Comment,
             color: Label::Blue,
         });
-        q.markers.push(Marker { url: String::new(), author: String::new(), custom_color: None,
+        q.markers.push(Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
             id: MarkerId(78),
             start: r.tick_of(100),
             duration: r.tick_of(5),

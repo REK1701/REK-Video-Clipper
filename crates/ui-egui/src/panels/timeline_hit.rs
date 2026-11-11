@@ -351,7 +351,9 @@ mod tests {
 
     /// A clip on screen from `x0` to `x1` px (the layout is 100 px per second).
     fn clip(id: u64, x0: f64, x1: f64) -> TrackItem {
-        TrackItem { custom_label_color: None, maintain_pitch: false,
+        TrackItem {
+            custom_label_color: None,
+            maintain_pitch: false,
             id: ClipId(id),
             item: ItemId(1),
             name: format!("c{id}"),
@@ -483,7 +485,10 @@ mod tests {
     fn a_press_on_a_marker_lands_on_its_start() {
         let (mut seq, l, _) = fixture(clips());
         let off = Tick::from_seconds_f64(3.017);
-        seq.markers.push(filmcraft_project::Marker { url: String::new(), author: String::new(), custom_color: None,
+        seq.markers.push(filmcraft_project::Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
             id: filmcraft_project::MarkerId(9),
             start: off,
             duration: Tick::ZERO,
@@ -503,7 +508,10 @@ mod tests {
     fn range_bands_hit_the_last_drawn_marker_and_stay_on_the_ruler() {
         let (mut seq, layout, _) = fixture(clips());
         for id in [9, 10] {
-            seq.markers.push(filmcraft_project::Marker { url: String::new(), author: String::new(), custom_color: None,
+            seq.markers.push(filmcraft_project::Marker {
+                url: String::new(),
+                author: String::new(),
+                custom_color: None,
                 id: filmcraft_project::MarkerId(id),
                 start: Tick::from_seconds_f64(3.0),
                 duration: Tick::from_seconds_f64(2.0),
