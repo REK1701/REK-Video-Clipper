@@ -33,7 +33,8 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
     let column_resp = ui.interact(column, egui::Id::unique("hdr-column-menu"), Sense::click());
     app.auto.add("timeline.tracks.column", column, "Track header column");
     column_resp.context_menu(|ui| {
-        for (key, text, command) in [("addTracks", tl!("Add Tracks…"), "sequence.addTracks"), ("deleteTracks", tl!("Delete Tracks…"), "sequence.deleteTracks")] {
+        for (key, text, command) in [("addTracks", tl!("Add Tracks…"), "sequence.addTracks"), ("deleteTracks", tl!("Delete Tracks…"), "sequence.deleteTracks")]
+        {
             let button = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(text));
             app.auto.add(&format!("timeline.tracks.menu.{key}"), button.rect, text);
             if button.clicked() {
