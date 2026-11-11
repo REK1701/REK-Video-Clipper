@@ -293,7 +293,7 @@ fn ripple_delete_sync_locked_caption_tracks() {
     fx.seq.caption_track_mut(c_locked).unwrap().locked = true;
     fx.seq.caption_track_mut(c_unsynced).unwrap().sync_lock = false;
 
-    fx.seq.caption_track_mut(c_locked).unwrap().captions.push(Caption {
+    fx.seq.caption_track_mut(c_locked).unwrap().captions.push(Caption { style: Default::default(),
         id: ClipId(50001),
         start: f(15),
         duration: f(10),
@@ -302,7 +302,7 @@ fn ripple_delete_sync_locked_caption_tracks() {
         cue_id: None,
         settings: String::new(),
     });
-    fx.seq.caption_track_mut(c_unsynced).unwrap().captions.push(Caption {
+    fx.seq.caption_track_mut(c_unsynced).unwrap().captions.push(Caption { style: Default::default(),
         id: ClipId(50002),
         start: f(15),
         duration: f(10),
