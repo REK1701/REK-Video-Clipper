@@ -114,3 +114,4 @@ mod timeline_ruler_menu_ui;
 mod engine_toast_ui;
 mod timeline_track_menu_ui;
 mod timeline_transition_snap_ui;
+mod open_project_prompt_ui;

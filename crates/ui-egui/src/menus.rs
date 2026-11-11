@@ -735,6 +735,15 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
     r
 }
 
+/// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
+pub(crate) fn saved_status(app: &mut FilmcraftApp, id: &str, path: &str) {
+    match id {
+        "file.save" | "file.saveAs" | "file.saveAll" => app.ui.status = tlf!("Project saved to {path}", path),
+        "file.saveCopy" => app.ui.status = tlf!("Copy of the project saved to {path}", path),
+        _ => {}
+    }
+}
+
 /// Run the command `id` chosen in the native menu bar, which takes the Edit menu's key
 /// equivalents (⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z) before any window sees them: while a text field has
 /// the keyboard, in the main window or a floating panel's own window, the field gets the key

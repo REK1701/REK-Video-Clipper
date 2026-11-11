@@ -57,6 +57,7 @@ macro_rules! label_cmd {
 mod audio_options;
 mod common;
 mod edit_menu;
+pub use edit_menu::is_attribute_effect;
 mod enabled;
 mod file;
 mod replace;
@@ -185,7 +186,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Frame Hold Options…",
             &["Clip", "Video Options"],
             None,
-            r#"{"clips":[id]?,"enabled":bool=true,"holdOn":"sourceTimecode|sequenceTime|in|out|playhead","time":ticks?,"timecode":str?,"holdFilters":bool=false}"#,
+            r#"{"clips":[id]?,"enabled":bool=true,"holdOn":"sourceTimecode|sequenceTime|in|out|playhead"?,"time":ticks?,"timecode":str?,"holdFilters":bool=false}"#,
             has_selection,
             frame_hold_options,
         ),
@@ -203,7 +204,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Field Options…",
             &["Clip", "Video Options"],
             None,
-            r#"{"clips":[id]?,"reverseFieldDominance":bool=false,"processing":"none|alwaysDeinterlace|flickerRemoval"}"#,
+            r#"{"clips":[id]?,"reverseFieldDominance":bool=false,"processing":"none|alwaysDeinterlace|flickerRemoval"?}"#,
             has_selection,
             field_options,
         ),
