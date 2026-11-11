@@ -948,7 +948,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             }
             let (mut sent, mut failed) = (Vec::new(), Vec::new());
             for id in ids {
-                let p = crate::panels::export_mode::lite_file_params(app, id);
+                let mut p = crate::panels::export_mode::lite_file_params(app, id);
+                p["openLite"] = json!(true);
                 match app.session.execute("media.sendToLite", p) {
                     Ok(v) => sent.push(v),
                     Err(e) => failed.push(e.to_string()),
@@ -957,7 +958,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             if let Some(e) = failed.first() {
                 app.ui.status = e.clone();
             } else {
-                app.ui.status = tlf!("Sent {n} to Media Converter Lite. Open it and press Start there.", n = sent.len());
+                let opened = ["started", "failed", "notInstalled", "alreadyOpen"].into_iter().find(|k| sent.iter().any(|v| v["lite"] == *k)).unwrap_or("");
+                let note = filmcraft_engine::lite_handoff::lite_note(opened);
+                app.ui.status = if note.is_empty() {
+                    tlf!("Sent {n} to Media Converter Lite. Open it and press Start there.", n = sent.len())
+                } else {
+                    format!("{} {}", tlf!("Sent {n} to Media Converter Lite.", n = sent.len()), crate::i18n::t(note))
+                };
             }
             if sent.is_empty() { Err(failed.join("; ")) } else { Ok(json!({"sent": sent, "errors": failed})) }
         }

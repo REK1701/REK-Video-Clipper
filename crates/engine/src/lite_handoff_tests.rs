@@ -233,6 +233,7 @@ fn e2e_status_from_lite() {
 
 /// Puts two real jobs in Lite's real inbox (`%LOCALAPPDATA%\REK\HandOff\Lite\inbox`) so they can be looked at in the app:
 /// only when `REK_LITE_SEND_DEMO` names a folder for the media and the renders. Nothing starts until Start is pressed in Lite.
+/// With `REK_LITE_SEND_OPEN` set as well, the timeline job also opens the installed Lite, like the Send button.
 #[test]
 fn send_demo_jobs_to_the_real_inbox() {
     let Some(out) = std::env::var_os("REK_LITE_SEND_DEMO").map(PathBuf::from) else { return };
@@ -247,7 +248,60 @@ fn send_demo_jobs_to_the_real_inbox() {
         .execute("media.sendToLite", json!({"item": items[0].0, "format": "h264", "bitrateKbps": 4000, "path": renders.to_string_lossy().to_string() + "\\", "startSeconds": 0.5, "endSeconds": 2.5, "label": "Flat file, H.264, trimmed 0.5 to 2.5 s"}))
         .unwrap();
     let timeline = s
-        .execute("export.sendToLite", json!({"format": "h264", "bitrateKbps": 4000, "path": renders.join("Demo timeline.mp4").to_string_lossy(), "range": "entire", "label": "Timeline, H.264"}))
+        .execute("export.sendToLite", json!({"format": "h264", "bitrateKbps": 4000, "path": renders.join("Demo timeline.mp4").to_string_lossy(), "range": "entire", "label": "Timeline, H.264", "openLite": std::env::var_os("REK_LITE_SEND_OPEN").is_some()}))
         .unwrap();
     eprintln!("{flat}\n{timeline}");
+}
+
+// ---- opening Media Converter Lite -----------------------------------------------------------------------------------
+
+#[test]
+fn lite_counts_as_open_only_while_its_running_file_is_fresh() {
+    use crate::lite_handoff::{RUNNING_FILE, lite_running};
+    let d = tmp_dir("lite-running");
+    assert!(!lite_running(&d), "no file: closed");
+    let file = d.join(RUNNING_FILE);
+    std::fs::write(&file, b"{}").unwrap();
+    assert!(lite_running(&d), "just written: open");
+    // a file left behind by a Lite that is gone (a minute old)
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+    assert!(!lite_running(&d), "stale: closed");
+}
+
+#[test]
+fn lite_is_not_started_twice() {
+    use crate::lite_handoff::{LiteOpen, RUNNING_FILE, open_exe};
+    let d = tmp_dir("lite-twice");
+    std::fs::write(d.join(RUNNING_FILE), b"{}").unwrap();
+    // the program named is never run: Lite says it is open
+    assert_eq!(open_exe(&d.join("does-not-matter.exe"), &d), LiteOpen::AlreadyOpen);
+}
+
+#[cfg(windows)]
+#[test]
+fn lite_is_started_when_it_is_not_running() {
+    use crate::lite_handoff::{LiteOpen, open_exe};
+    let d = tmp_dir("lite-open");
+    let stand_in = d.join("REK Stand-in Lite.exe");
+    std::fs::copy(r"C:\Windows\System32\hostname.exe", &stand_in).unwrap();
+    assert_eq!(open_exe(&stand_in, &d), LiteOpen::Started);
+    assert_eq!(open_exe(&d.join("missing.exe"), &d), LiteOpen::Failed);
+}
+
+#[test]
+fn a_send_with_its_own_hand_off_folder_never_opens_a_program() {
+    let (mut s, _d, _root, item, seq) = setup("lite-no-open");
+    let a = s.execute("media.sendToLite", json!({"item": item.0, "openLite": true})).unwrap();
+    assert!(a.get("lite").is_none(), "{a}");
+    let b = s.execute("export.sendToLite", json!({"sequence": seq.0, "openLite": true})).unwrap();
+    assert!(b.get("lite").is_none(), "{b}");
+}
+
+#[test]
+fn what_the_person_is_told_for_each_outcome() {
+    for k in ["started", "alreadyOpen", "notInstalled", "failed"] {
+        assert!(crate::lite_handoff::lite_note(k).contains("Media Converter Lite"), "{k}");
+    }
+    assert_eq!(crate::lite_handoff::lite_note(""), "");
 }

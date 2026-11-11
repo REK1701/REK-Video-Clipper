@@ -15,6 +15,8 @@
 //!   trim in seconds. Lite encodes it with ffmpeg.
 //! - `export.sendToLite`: a sequence with a snapshot of the project as it is now (unsaved edits included), so later
 //!   edits cannot change a queued render. Lite renders it with this program's own exporter.
+//! - `openLite: true` on either send also opens the installed Media Converter Lite (unless its running file is fresh), so the job is waiting
+//!   in its Queue when its window appears; the result's `lite` says `started`, `alreadyOpen`, `notInstalled` or `failed`.
 //! - `export.lite.status`: the jobs sent in this session, with what Lite last reported for each.
 //!
 //! The settings are this program's own [`ExportSettings`] serialized as they already are (camelCase at the top, snake_case
@@ -29,7 +31,7 @@ use filmcraft_export::ExportSettings;
 use filmcraft_project::{ItemId, MediaRef, Project};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, Run, always, bad, f64_p, has_seq, str_p, u64_p};
+use crate::commands::{CommandSpec, Run, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
 use crate::export_tools::{expand_home, output_path_for_name, range_param, sequence_param, settings_from_params};
 use crate::{EngineError, Result, Session};
 
@@ -229,7 +231,11 @@ fn send_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     s.lite_sent.push(Sent { id: id.clone(), label: format!("{name}: {label}"), kind: "sequence", created_at: created, path: settings.path.clone() });
-    Ok(json!({"id": id, "kind": "sequence", "path": settings.path, "jobFile": job_file, "snapshot": inbox.join(&snapshot), "warnings": warnings}))
+    let mut out = json!({"id": id, "kind": "sequence", "path": settings.path, "jobFile": job_file, "snapshot": inbox.join(&snapshot), "warnings": warnings});
+    if let Some(open) = open_after_send(s, p) {
+        out["lite"] = json!(open.as_str());
+    }
+    Ok(out)
 }
 
 /// `media.sendToLite`: one file (the `item` of the project's, else `source`) as a flat-file job.
@@ -290,7 +296,11 @@ fn send_file(s: &mut Session, p: &Value) -> Result<Value> {
     let job_file = write_job(&root, &id, &job)?;
     let shown = source_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     s.lite_sent.push(Sent { id: id.clone(), label: format!("{shown}: {label}"), kind: "file", created_at: created, path: settings.path.clone() });
-    Ok(json!({"id": id, "kind": "file", "source": source_path, "path": settings.path, "jobFile": job_file}))
+    let mut out = json!({"id": id, "kind": "file", "source": source_path, "path": settings.path, "jobFile": job_file});
+    if let Some(open) = open_after_send(s, p) {
+        out["lite"] = json!(open.as_str());
+    }
+    Ok(out)
 }
 
 /// What Lite last wrote for job `id` (None until it has picked the job up).
@@ -352,17 +362,120 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "export.sendToLite",
             "Send Sequence to Media Converter Lite",
-            r#"{…settings params,"path":str|dir?,"sequence":id?,"range":range?,"label":str?}"#,
+            r#"{…settings params,"path":str|dir?,"sequence":id?,"range":range?,"label":str?,"openLite":bool?}"#,
             has_seq,
             send_sequence,
         ),
         spec(
             "media.sendToLite",
             "Send File to Media Converter Lite",
-            r#"{"item":id?|"source":str?,"startSeconds":num?,"endSeconds":num?,"label":str?,…settings params,"path":str|dir?}"#,
+            r#"{"item":id?|"source":str?,"startSeconds":num?,"endSeconds":num?,"label":str?,"openLite":bool?,…settings params,"path":str|dir?}"#,
             always,
             send_file,
         ),
         spec("export.lite.status", "Media Converter Lite Jobs", r#"{"id":str?}"#, always, status),
     ]
+}
+
+// ---- opening Media Converter Lite -----------------------------------------------------------------------------------------
+
+/// The name of Lite's program file as its installer writes it.
+pub const LITE_EXE: &str = "REK Media Converter Lite.exe";
+
+/// What opening Lite came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiteOpen {
+    /// Lite was not running and has been started; it scans its inbox as it starts.
+    Started,
+    /// Lite is already running; it picks the job up on its next scan.
+    AlreadyOpen,
+    /// No installed Lite was found (the job waits in its inbox).
+    NotInstalled,
+    /// Lite is installed but could not be started.
+    Failed,
+}
+
+impl LiteOpen {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LiteOpen::Started => "started",
+            LiteOpen::AlreadyOpen => "alreadyOpen",
+            LiteOpen::NotInstalled => "notInstalled",
+            LiteOpen::Failed => "failed",
+        }
+    }
+}
+
+/// The file Lite rewrites every couple of seconds while it is open, in the hand-off folder. It is how this program tells that Lite
+/// is running: by looking at the file's time, not by starting a helper program or asking Windows for the list of processes.
+pub const RUNNING_FILE: &str = "lite-running.json";
+
+/// How old the running file may be before Lite counts as closed (it is rewritten about every 2 seconds).
+const RUNNING_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether Lite has said it is open lately (see [`RUNNING_FILE`]).
+pub fn lite_running(root: &Path) -> bool {
+    let Ok(modified) = std::fs::metadata(root.join(RUNNING_FILE)).and_then(|m| m.modified()) else { return false };
+    match modified.elapsed() {
+        Ok(age) => age < RUNNING_FRESH,
+        Err(_) => true, // stamped a moment ahead of this clock
+    }
+}
+
+/// Lite's program: `REK_LITE_EXE` when set (tests, or a Lite kept somewhere else), else the installed one. The installer always puts
+/// it in `Program Files\REK Media Converter Lite`; an older per-user install under `%LOCALAPPDATA%\Programs` is also found.
+pub fn lite_exe() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("REK_LITE_EXE").filter(|p| !p.is_empty()).map(PathBuf::from) {
+        return p.is_file().then_some(p);
+    }
+    let mut places: Vec<PathBuf> = Vec::new();
+    for var in ["ProgramFiles", "ProgramW6432"] {
+        if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) {
+            places.push(PathBuf::from(d).join("REK Media Converter Lite").join(LITE_EXE));
+        }
+    }
+    if let Some(d) = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty()) {
+        places.push(PathBuf::from(d).join("Programs").join("REK Media Converter Lite").join(LITE_EXE));
+    }
+    places.into_iter().find(|p| p.is_file())
+}
+
+/// Starts `exe` unless Lite has said it is already open (see [`lite_running`]).
+pub fn open_exe(exe: &Path, root: &Path) -> LiteOpen {
+    if lite_running(root) {
+        return LiteOpen::AlreadyOpen;
+    }
+    let mut c = std::process::Command::new(exe);
+    if let Some(dir) = exe.parent() {
+        c.current_dir(dir);
+    }
+    match c.spawn() {
+        Ok(_) => LiteOpen::Started,
+        Err(_) => LiteOpen::Failed,
+    }
+}
+
+/// Opens the installed Media Converter Lite (see [`LiteOpen`]); `root` is the hand-off folder.
+pub fn open_lite(root: &Path) -> LiteOpen {
+    match lite_exe() {
+        Some(exe) => open_exe(&exe, root),
+        None => LiteOpen::NotInstalled,
+    }
+}
+
+/// What the person is told after a send, given what [`open_lite`] came to (`""` when Lite was not asked to open).
+pub fn lite_note(open: &str) -> &'static str {
+    match open {
+        "started" => "Opening Media Converter Lite: the job is in its Queue; press Start there.",
+        "alreadyOpen" => "The job is in Media Converter Lite's Queue; press Start there.",
+        "notInstalled" => "Media Converter Lite is not installed on this computer. The job waits in its inbox until it is opened.",
+        "failed" => "Media Converter Lite could not be started. The job waits in its inbox until it is opened.",
+        _ => "",
+    }
+}
+
+/// The `openLite` flag of the send commands: the person's own clicks open Lite; scripts and tests do not unless they ask.
+fn open_after_send(s: &Session, p: &Value) -> Option<LiteOpen> {
+    // a session with its own hand-off folder (tests) never starts a real program
+    (bool_p(p, "openLite") == Some(true) && s.lite_root.is_none()).then(|| open_lite(&root_of(s)))
 }

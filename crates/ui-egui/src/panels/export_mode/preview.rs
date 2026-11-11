@@ -166,10 +166,17 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         if app.ui.export.preset != CUSTOM {
             p["preset"] = json!(app.ui.export.preset);
         }
+        // the click also opens Lite (when it is not already open), with the job waiting in its Queue
+        p["openLite"] = json!(true);
         match app.session.execute("export.sendToLite", p) {
             Ok(v) => {
                 let file = std::path::Path::new(v["path"].as_str().unwrap_or("")).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-                app.ui.status = tlf!("Sent {file} to Media Converter Lite. Open it and press Start there.", file = file);
+                let note = filmcraft_engine::lite_handoff::lite_note(v["lite"].as_str().unwrap_or(""));
+                app.ui.status = if note.is_empty() {
+                    tlf!("Sent {file} to Media Converter Lite. Open it and press Start there.", file = file)
+                } else {
+                    format!("{} {}", tlf!("Sent {file} to Media Converter Lite.", file = file), crate::i18n::t(note))
+                };
             }
             Err(e) => app.ui.status = e.to_string(),
         }
