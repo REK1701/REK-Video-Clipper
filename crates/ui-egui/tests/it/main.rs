@@ -39,6 +39,7 @@ mod links_ui;
 mod lite_send_ui;
 mod marked_playback_position;
 mod mask_roundness_ui;
+mod marker_edit_ui;
 mod masks_ui;
 mod media_ui;
 mod menus_ui;

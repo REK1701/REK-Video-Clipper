@@ -79,6 +79,11 @@ pub fn marker_rect(layout: &Layout, start: Tick) -> Rect {
     Rect::from_center_size(pos2(layout.x_of(start), layout.ruler.min.y + 8.0), vec2(10.0, 13.0))
 }
 
+/// Where a range marker's end half is drawn (and hit-tested): at the end of its range.
+pub fn marker_end_rect(layout: &Layout, marker: &filmcraft_project::Marker) -> Option<Rect> {
+    (marker.duration > Tick::ZERO).then(|| marker_rect(layout, marker.start + marker.duration))
+}
+
 /// The visible duration band, shared by painting and hit testing (#1143).
 pub fn marker_range_rect(layout: &Layout, marker: &filmcraft_project::Marker) -> Option<Rect> {
     (marker.duration > Tick::ZERO).then(|| {
@@ -93,7 +98,11 @@ pub fn marker_under_pointer<'a>(seq: &'a Sequence, layout: &Layout, pos: Pos2) -
     if !layout.ruler.contains(pos) {
         return None;
     }
-    seq.markers.iter().rev().find(|m| marker_rect(layout, m.start).contains(pos) || marker_range_rect(layout, m).is_some_and(|r| r.contains(pos)))
+    seq.markers.iter().rev().find(|m| {
+        marker_rect(layout, m.start).contains(pos)
+            || marker_end_rect(layout, m).is_some_and(|r| r.contains(pos))
+            || marker_range_rect(layout, m).is_some_and(|r| r.contains(pos))
+    })
 }
 
 /// A press on a marker puts the playhead on its start for Clear Selected Marker (#695).
