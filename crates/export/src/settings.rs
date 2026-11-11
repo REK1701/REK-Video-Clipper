@@ -508,6 +508,8 @@ pub struct Resolved {
     /// Video target / max bitrate (kbps) for bitrate-driven codecs.
     pub target_kbps: u32,
     pub max_kbps: u32,
+    /// Whether `max_kbps` is a real cap; false when Max Bitrate is off (it is then four times the target, for the encoders that need a ceiling).
+    pub max_capped: bool,
     /// Keyframe distance (frames).
     pub keyint: u32,
 }
@@ -557,15 +559,27 @@ impl ExportSettings {
         .max(100);
         let max = match self.bitrate_mode {
             BitrateMode::Cbr => target,
+            _ if self.max_bitrate_off => (u64::from(target) * 4).min(u64::from(u32::MAX)) as u32,
             _ => self.max_bitrate_kbps.filter(|m| *m >= target).unwrap_or_else(|| (u64::from(target) * 3 / 2).min(u64::from(u32::MAX)) as u32),
         };
+        let max_capped = self.bitrate_mode != BitrateMode::Cbr && !self.max_bitrate_off;
         let keyint = self.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
         let channels = match self.audio.channels {
             0 | 1 => 1,
             6.. => 6,
             _ => 2,
         };
-        Resolved { width: w, height: h, rate, sample_rate: self.audio.sample_rate.unwrap_or(seq_sr), channels, target_kbps: target, max_kbps: max, keyint }
+        Resolved {
+            width: w,
+            height: h,
+            rate,
+            sample_rate: self.audio.sample_rate.unwrap_or(seq_sr),
+            channels,
+            target_kbps: target,
+            max_kbps: max,
+            max_capped,
+            keyint,
+        }
     }
 
     /// The sample rate, channel count and bit rate (kbit/s) of the MP3 stream these settings
@@ -713,6 +727,7 @@ impl ExportSettings {
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
                         BitrateMode::Crf => format!(" {}", self.crf),
+                        _ if !r.max_capped => format!(", Target {}, no maximum", mbps(r.target_kbps)),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };
                     v += &if self.h264_intra_only { ", every frame a keyframe".to_string() } else { format!(", keyframe every {} frames", r.keyint) };
@@ -723,6 +738,7 @@ impl ExportSettings {
                     v += &format!(", {profile} (hardware encoder), {}", self.bitrate_mode.label());
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
+                        _ if !r.max_capped => format!(", Target {}, no maximum", mbps(r.target_kbps)),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };
                     v += &format!(", keyframe every {} frames", r.keyint);
@@ -731,6 +747,7 @@ impl ExportSettings {
                     v += &format!(", AV1 Main (hardware encoder), {}", self.bitrate_mode.label());
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
+                        _ if !r.max_capped => format!(", Target {}, no maximum", mbps(r.target_kbps)),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };
                     v += &format!(", keyframe every {} frames", r.keyint);
