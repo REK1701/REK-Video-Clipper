@@ -216,8 +216,6 @@
 	Link Media…	Medien verknüpfen…
 	Linked Selection	Verknüpfte Auswahl
 	Lock Guides	Hilfslinien sperren
-	Lumetri Color	Lumetri-Farbe
-	Lumetri Scopes	Lumetri-Scopes
 	Magenta	Magenta
 	Magnification	Vergrößerung
 	Make Offline…	Offline setzen…
@@ -926,7 +924,6 @@
 	Clip Volume	Cliplautstärke
 	(no clip selected)	(kein Clip ausgewählt)
 	Master · {name}	Master · {name}
-	Add Lumetri Color to clip	Lumetri-Farbe zum Clip hinzufügen
 	Input LUT	Eingabe-LUT
 	Temperature	Temperatur
 	Tint	Tönung
@@ -1701,7 +1698,6 @@
 	Elliptical	Elliptisch
 	Emboss	Prägen
 	Enable HSL Secondary	HSL-Sekundär aktivieren
-	Enable Mercury Transmit	Mercury Transmit aktivieren
 	Enable ProRes hardware accelerated encoding, if available	Hardwarebeschleunigte ProRes-Kodierung aktivieren, falls verfügbar
 	Enable clip and XMP metadata linking	Verknüpfung von Clip- und XMP-Metadaten aktivieren
 	Enable developer mode	Entwicklermodus aktivieren
@@ -1769,7 +1765,6 @@
 	Focus Size	Fokusgröße
 	Fold Motion	Faltbewegung
 	Foldback	Foldback
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	Die Parameter für das Farbmanagement findest du auf dem Reiter „Einstellungen“ des Bedienfelds „Lumetri-Farbe“.
 	Format	Format
 	Four Scopes (RGB, 8 bit)	Vier Scopes (RGB, 8 Bit)
 	Four Scopes (YUV, float, no clamp)	Vier Scopes (YUV, Gleitkomma, unbegrenzt)
@@ -2037,7 +2032,6 @@
 	Luma Key	Luma-Key
 	Luma Source	Luma-Quelle
 	Luma and Chroma	Luma und Chroma
-	Lumetri Presets	Lumetri-Vorgaben
 	Luminance	Luminanz
 	Luminance Threshold	Luminanzschwellenwert
 	Luminosity	Luminanz
@@ -3143,7 +3137,6 @@
 	Left align text	Text linksbündig
 	Looping GIF, 640×360 at 15 fps	GIF in Schleife, 640×360 mit 15 fps
 	Lower First	Unteres Halbbild zuerst
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3631,3 +3624,80 @@
 	Color Grading Section	Farbgrading-Abschnitt
 	Read Video Scopes	Videoskope auslesen
 	For color management parameters, go to the Settings tab in the Color Grading panel.	Die Parameter für das Farbmanagement findest du auf dem Reiter „Einstellungen“ des Bedienfelds „Farbgrading“.
+
+# Added from the upstream 0.17 catalog (same clean-room catalog), with the product name as REK Video Clipper.
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Füge deinem Projekt Medien hinzu. Zieh Dateien oder Ordner irgendwo ins Fenster oder wähle unten eine Quelle.
+	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	Wähle einen Clip (oder einen verknüpften Clip) in der Timeline oder ein Element im Projektfenster aus, um es umzubenennen
+	Enable External Video Output	Externe Videoausgabe aktivieren
+	Maintain Audio Pitch	Tonhöhe beibehalten
+	integrated GPU	integrierte GPU
+	A range marker needs a positive duration	Ein Bereichsmarker benötigt eine positive Dauer
+	Add Custom Color	Benutzerdefinierte Farbe hinzufügen
+	Add and apply	Hinzufügen und anwenden
+	Add color	Farbe hinzufügen
+	Add custom color	Benutzerdefinierte Farbe hinzufügen
+	Add custom color…	Benutzerdefinierte Farbe hinzufügen…
+	Author	Autor
+	Chapter	Kapitel
+	Choose Color…	Farbe auswählen…
+	Choose color with system picker	Farbe mit der Systemauswahl wählen
+	Color picker	Farbauswahl
+	Color selected markers	Farbe ausgewählter Marker ändern
+	Custom Color…	Benutzerdefinierte Farbe…
+	Delete Marker	Marker löschen
+	Delete selected markers	Ausgewählte Marker löschen
+	Edit Custom Color	Benutzerdefinierte Farbe bearbeiten
+	Edit Marker	Marker bearbeiten
+	Edit Marker…	Marker bearbeiten…
+	Edit color	Farbe bearbeiten
+	Editing or removing a swatch leaves assigned colors unchanged.	Das Bearbeiten oder Entfernen eines Farbfelds ändert bereits zugewiesene Farben nicht.
+	Enter six hex digits, for example FF80C0.	Sechs Hexadezimalziffern eingeben, zum Beispiel FF80C0.
+	Hex	Hex
+	Hex color	Hexadezimale Farbe
+	Manage Colors	Farben verwalten
+	Manage Colors…	Farben verwalten…
+	Marker owner is unavailable	Das zugehörige Markerobjekt ist nicht verfügbar
+	No markers	Keine Marker
+	No matching markers	Keine passenden Marker
+	No saved colors	Keine gespeicherten Farben
+	No sequence open	Keine Sequenz geöffnet
+	No source clip open	Kein Quellclip geöffnet
+	Notes	Notizen
+	Project Colors	Projektfarben
+	Range marker	Bereichsmarker
+	Remove saved color	Gespeicherte Farbe entfernen
+	Save color	Farbe speichern
+	Search markers	Marker suchen
+	Search name, notes, author	Name, Notizen oder Autor suchen
+	Select all	Alle auswählen
+	Select all visible markers	Alle sichtbaren Marker auswählen
+	Sequence: {name}	Sequenz: {name}
+	Source: {name}	Quelle: {name}
+	Source: {name} (shared source markers)	Quelle: {name} (gemeinsame Quellmarker)
+	System color picker unavailable: {error}	Systemfarbauswahl nicht verfügbar: {error}
+	Time is outside the supported range	Die Zeit liegt außerhalb des unterstützten Bereichs
+	{count} selected	{count} ausgewählt
+	Remove Custom Color	Benutzerdefinierte Farbe entfernen
+	Edit Markers	Marker bearbeiten
+	Delete Markers	Marker löschen
+	Marker changed or was removed. Reopen it to continue.	Die Markierung wurde geändert oder entfernt. Öffne sie erneut, um fortzufahren.
+	Comment Marker	Kommentarmarkierung
+	Chapter Marker	Kapitelmarkierung
+	Segmentation Marker	Segmentierungsmarkierung
+	Web Link	Weblink
+	Flash Cue Point	Flash-Cue-Punkt
+	URL	URL
+	Open Link	Link öffnen
+	Opens this address in your web browser	Öffnet diese Adresse im Webbrowser
+	Enter a valid HTTP or HTTPS URL without credentials	Eine gültige HTTP- oder HTTPS-URL ohne Zugangsdaten eingeben
+	Previous	Zurück
+	Next	Weiter
+	Enter a valid HH:MM:SS:FF timecode	Gültigen Timecode als HH:MM:SS:FF eingeben
+	High 10	High 10
+	10-bit color	10-Bit-Farbe
+	H.264 High 10 Master	H.264 High 10 Master
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 Bit 4:2:0) in der Größe der Sequenz, konstante Qualität CRF 16, AAC 320 kbps; ein 10-Bit-Master
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 Bit 4:2:0, jedes Bild ein Keyframe), CRF 12, AAC 320 kbps; ein schnittfreundliches Zwischenformat
+	List Color Grading Presets	Farbgrading-Vorgaben auflisten
+	Apply Color Grading Preset	Farbgrading-Vorgabe anwenden

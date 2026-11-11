@@ -195,8 +195,6 @@
 	Refresh Changed Media	Aggiorna media modificati
 	Linked Selection	Selezione collegata
 	Lock Guides	Blocca guide
-	Lumetri Color	Colore Lumetri
-	Lumetri Scopes	Ambiti Lumetri
 	Magnification	Ingrandimento
 	Make Offline…	Rendi offline…
 	Make Subclip…	Crea sottoclip…
@@ -887,7 +885,6 @@
 	Clip Volume	Volume clip
 	(no clip selected)	(nessuna clip selezionata)
 	Master · {name}	Master · {name}
-	Add Lumetri Color to clip	Aggiungi Colore Lumetri alla clip
 	Input LUT	LUT di ingresso
 	Color	Colore
 	Temperature	Temperatura
@@ -1667,7 +1664,6 @@
 	Elliptical	Ellittico
 	Emboss	Rilievo
 	Enable HSL Secondary	Abilita HSL secondario
-	Enable Mercury Transmit	Abilita trasmissione Mercury
 	Enable ProRes hardware accelerated encoding, if available	Abilita la codifica ProRes con accelerazione hardware, se disponibile
 	Enable clip and XMP metadata linking	Abilita il collegamento dei metadati clip e XMP
 	Enable developer mode	Abilita la modalità sviluppatore
@@ -1735,7 +1731,6 @@
 	Focus Size	Dimensione messa a fuoco
 	Fold Motion	Movimento di piegatura
 	Foldback	Ripiegamento
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	Per i parametri di gestione del colore, vai alla scheda Impostazioni del pannello Colore Lumetri.
 	Format	Formato
 	Four Scopes (RGB, 8 bit)	Quattro ambiti (RGB, 8 bit)
 	Four Scopes (YUV, float, no clamp)	Quattro ambiti (YUV, virgola mobile, senza limitazione)
@@ -2004,7 +1999,6 @@
 	Luma Key	Chiave luma
 	Luma Source	Sorgente luma
 	Luma and Chroma	Luma e croma
-	Lumetri Presets	Predefiniti Lumetri
 	Luminance	Luminanza
 	Luminance Threshold	Soglia luminanza
 	Luminosity	Luminosità
@@ -3121,7 +3115,6 @@
 	Left align text	Allinea il testo a sinistra
 	Looping GIF, 640×360 at 15 fps	GIF in loop, 640×360 a 15 fps
 	Lower First	Prima il campo inferiore
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3626,3 +3619,96 @@
 	Color Grading Section	Sezione di gradazione colore
 	Read Video Scopes	Leggi oscilloscopi video
 	For color management parameters, go to the Settings tab in the Color Grading panel.	Per i parametri di gestione del colore, apri la scheda Impostazioni nel pannello Gradazione colore.
+
+# Added from the upstream 0.17 catalog (same clean-room catalog), with the product name as REK Video Clipper.
+	Center at Cut	Centrato sul taglio
+	Start at Cut	Inizio sul taglio
+	End at Cut	Fine sul taglio
+	Custom Start	Inizio personalizzato
+	Replace File	Sostituisci file
+	“{file}” already exists in “{folder}”. Do you want to replace it?	“{file}” esiste già in “{folder}”. Vuoi sostituirlo?
+	Replace	Sostituisci
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Aggiungi media al progetto. Trascina i file o le cartelle in un punto qualsiasi della finestra o scegli una sorgente qui sotto.
+	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	Seleziona una clip (o una clip collegata) nella timeline, o un elemento nel pannello Progetto, per rinominarlo
+	Enable External Video Output	Abilita uscita video esterna
+	Maintain Audio Pitch	Mantieni intonazione audio
+	integrated GPU	GPU integrata
+	Enter a positive duration within the supported speed range.	Inserisci una durata positiva nell’intervallo di velocità supportato.
+	Show Video Names	Mostra nomi video
+	Show Audio Names	Mostra nomi audio
+	Video Names	Nomi video
+	Audio Names	Nomi audio
+	Edit Marker…	Modifica marcatore…
+	In:	Attacco:
+	Marker Color:	Colore marcatore:
+	Options:	Opzioni:
+	Comment Marker	Marcatore commento
+	Chapter Marker	Marcatore capitolo
+	Segmentation Marker	Marcatore segmentazione
+	Web Link	Collegamento web
+	Flash Cue Point	Punto Flash Cue
+	Invalid duration: {error}	Durata non valida: {error}
+	A range marker needs a positive duration	Un marcatore di intervallo richiede una durata positiva
+	Add Custom Color	Aggiungi colore personalizzato
+	Add and apply	Aggiungi e applica
+	Add color	Aggiungi colore
+	Add custom color	Aggiungi colore personalizzato
+	Add custom color…	Aggiungi colore personalizzato…
+	Author	Autore
+	Chapter	Capitolo
+	Choose Color…	Scegli colore…
+	Choose color with system picker	Scegli il colore con il selettore di sistema
+	Color picker	Selettore colore
+	Color selected markers	Colora i marcatori selezionati
+	Custom Color…	Colore personalizzato…
+	Delete Marker	Elimina marcatore
+	Delete selected markers	Elimina i marcatori selezionati
+	Edit Custom Color	Modifica colore personalizzato
+	Edit Marker	Modifica marcatore
+	Edit color	Modifica colore
+	Editing or removing a swatch leaves assigned colors unchanged.	La modifica o la rimozione di un campione non cambia i colori già assegnati.
+	Enter six hex digits, for example FF80C0.	Inserisci sei cifre esadecimali, ad esempio FF80C0.
+	Hex	Esadecimale
+	Hex color	Colore esadecimale
+	Manage Colors	Gestisci colori
+	Manage Colors…	Gestisci colori…
+	Marker owner is unavailable	La sorgente del marcatore non è disponibile
+	No markers	Nessun marcatore
+	No matching markers	Nessun marcatore corrispondente
+	No saved colors	Nessun colore salvato
+	No sequence open	Nessuna sequenza aperta
+	No source clip open	Nessuna clip sorgente aperta
+	Notes	Note
+	Project Colors	Colori del progetto
+	Range marker	Marcatore di intervallo
+	Remove saved color	Rimuovi colore salvato
+	Save color	Salva colore
+	Search markers	Cerca marcatori
+	Search name, notes, author	Cerca nome, note, autore
+	Select all	Seleziona tutto
+	Select all visible markers	Seleziona tutti i marcatori visibili
+	Sequence: {name}	Sequenza: {name}
+	Source: {name}	Sorgente: {name}
+	Source: {name} (shared source markers)	Sorgente: {name} (marcatori sorgente condivisi)
+	System color picker unavailable: {error}	Selettore colore di sistema non disponibile: {error}
+	Time is outside the supported range	Il tempo è fuori dall’intervallo supportato
+	{count} selected	{count} selezionati
+	Remove Custom Color	Rimuovi colore personalizzato
+	Edit Markers	Modifica marcatori
+	Delete Markers	Elimina marcatori
+	Marker changed or was removed. Reopen it to continue.	Il marcatore è stato modificato o rimosso. Riaprilo per continuare.
+	URL	URL
+	Open Link	Apri link
+	Opens this address in your web browser	Apre questo indirizzo nel browser web
+	Enter a valid HTTP or HTTPS URL without credentials	Inserisci un URL HTTP o HTTPS valido senza credenziali
+	Previous	Precedente
+	Next	Successivo
+	Enter a valid HH:MM:SS:FF timecode	Inserisci un timecode valido HH:MM:SS:FF
+	High 10	High 10
+	10-bit color	Colore a 10 bit
+	H.264 High 10 Master	H.264 High 10 Master
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 bit 4:2:0) alla dimensione della sequenza, qualità costante CRF 16, AAC 320 kbps; un master a 10 bit
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bit 4:2:0, ogni fotogramma è un fotogramma chiave), CRF 12, AAC 320 kbps; un intermedio facile da montare
+	List Color Grading Presets	Elenca predefiniti di gradazione colore
+	Apply Color Grading Preset	Applica predefinito di gradazione colore

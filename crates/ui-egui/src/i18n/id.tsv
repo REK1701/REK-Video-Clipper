@@ -202,8 +202,6 @@
 	Refresh Changed Media	Segarkan Media yang Berubah
 	Linked Selection	Pilihan Tertaut
 	Lock Guides	Kunci Garis Bantu
-	Lumetri Color	Lumetri Color
-	Lumetri Scopes	Lumetri Scopes
 	Magnification	Pembesaran
 	Make Offline…	Jadikan Offline…
 	Make Subclip…	Buat Subklip…
@@ -895,7 +893,6 @@
 	Clip Volume	Volume Klip
 	(no clip selected)	(tidak ada klip yang dipilih)
 	Master · {name}	Master · {name}
-	Add Lumetri Color to clip	Tambahkan Lumetri Color ke klip
 	Input LUT	LUT Input
 	Color	Warna
 	Temperature	Suhu
@@ -1675,7 +1672,6 @@
 	Elliptical	Eliptis
 	Emboss	Emboss
 	Enable HSL Secondary	Aktifkan HSL Sekunder
-	Enable Mercury Transmit	Aktifkan Mercury Transmit
 	Enable ProRes hardware accelerated encoding, if available	Aktifkan enkode ProRes dengan akselerasi perangkat keras, jika tersedia
 	Enable clip and XMP metadata linking	Aktifkan penautan metadata klip dan XMP
 	Enable developer mode	Aktifkan mode pengembang
@@ -1743,7 +1739,6 @@
 	Focus Size	Ukuran Fokus
 	Fold Motion	Gerak Lipat
 	Foldback	Foldback
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	Untuk parameter manajemen warna, buka tab Pengaturan di panel Lumetri Color.
 	Format	Format
 	Four Scopes (RGB, 8 bit)	Empat Skop (RGB, 8 bit)
 	Four Scopes (YUV, float, no clamp)	Empat Skop (YUV, float, tanpa pembatasan)
@@ -2012,7 +2007,6 @@
 	Luma Key	Key Luma
 	Luma Source	Sumber Luma
 	Luma and Chroma	Luma dan Kroma
-	Lumetri Presets	Preset Lumetri
 	Luminance	Luminans
 	Luminance Threshold	Ambang Luminans
 	Luminosity	Luminositas
@@ -3127,7 +3121,6 @@
 	Left align text	Rata kiri teks
 	Looping GIF, 640×360 at 15 fps	GIF berulang, 640×360 pada 15 fps
 	Lower First	Bawah Dulu
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3600,3 +3593,95 @@
 	Color Grading Section	Bagian Gradasi Warna
 	Read Video Scopes	Baca Skop Video
 	For color management parameters, go to the Settings tab in the Color Grading panel.	Untuk parameter manajemen warna, buka tab Pengaturan di panel Gradasi Warna.
+
+# Added from the upstream 0.17 catalog (same clean-room catalog), with the product name as REK Video Clipper.
+	Center at Cut	Tengah di Titik Potong
+	Start at Cut	Mulai di Titik Potong
+	End at Cut	Akhir di Titik Potong
+	Custom Start	Awal Kustom
+	Replace File	Ganti Berkas
+	“{file}” already exists in “{folder}”. Do you want to replace it?	“{file}” sudah ada di “{folder}”. Ingin menggantinya?
+	Replace	Ganti
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Tambahkan media ke proyek Anda. Letakkan berkas atau folder di mana saja di jendela, atau pilih sumber di bawah.
+	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	Pilih satu klip (atau klip yang ditautkan) di Linimasa, atau satu item di panel Proyek, untuk mengganti namanya
+	Enable External Video Output	Aktifkan Output Video Eksternal
+	Maintain Audio Pitch	Pertahankan Nada Audio
+	Enter a positive duration within the supported speed range.	Masukkan durasi positif dalam rentang kecepatan yang didukung.
+	Show Video Names	Tampilkan Nama Video
+	Show Audio Names	Tampilkan Nama Audio
+	Video Names	Nama Video
+	Audio Names	Nama Audio
+	Edit Marker…	Edit Penanda…
+	In:	Masuk:
+	Marker Color:	Warna Penanda:
+	Options:	Opsi:
+	Comment Marker	Penanda Komentar
+	Chapter Marker	Penanda Bab
+	Segmentation Marker	Penanda Segmentasi
+	Web Link	Tautan Web
+	Flash Cue Point	Titik Isyarat Flash
+	Invalid duration: {error}	Durasi tidak valid: {error}
+	A range marker needs a positive duration	Penanda rentang memerlukan durasi positif
+	Add Custom Color	Tambah Warna Kustom
+	Add and apply	Tambah dan terapkan
+	Add color	Tambah warna
+	Add custom color	Tambah warna kustom
+	Add custom color…	Tambah warna kustom…
+	Author	Pembuat
+	Chapter	Bab
+	Choose Color…	Pilih Warna…
+	Choose color with system picker	Pilih warna dengan pemilih sistem
+	Color picker	Pemilih warna
+	Color selected markers	Ubah warna penanda terpilih
+	Custom Color…	Warna Kustom…
+	Delete Marker	Hapus Penanda
+	Delete selected markers	Hapus penanda terpilih
+	Edit Custom Color	Edit Warna Kustom
+	Edit Marker	Edit Penanda
+	Edit color	Edit warna
+	Editing or removing a swatch leaves assigned colors unchanged.	Mengedit atau menghapus contoh warna tidak mengubah warna yang sudah diterapkan.
+	Enter six hex digits, for example FF80C0.	Masukkan enam digit heksadesimal, misalnya FF80C0.
+	Hex	Heksadesimal
+	Hex color	Warna heksadesimal
+	Manage Colors	Kelola Warna
+	Manage Colors…	Kelola Warna…
+	Marker owner is unavailable	Pemilik penanda tidak tersedia
+	No markers	Tidak ada penanda
+	No matching markers	Tidak ada penanda yang cocok
+	No saved colors	Tidak ada warna tersimpan
+	No sequence open	Tidak ada sekuens yang terbuka
+	No source clip open	Tidak ada klip sumber yang terbuka
+	Notes	Catatan
+	Project Colors	Warna Proyek
+	Range marker	Penanda rentang
+	Remove saved color	Hapus warna tersimpan
+	Save color	Simpan warna
+	Search markers	Cari penanda
+	Search name, notes, author	Cari nama, catatan, pembuat
+	Select all	Pilih semua
+	Select all visible markers	Pilih semua penanda yang terlihat
+	Sequence: {name}	Sekuens: {name}
+	Source: {name}	Sumber: {name}
+	Source: {name} (shared source markers)	Sumber: {name} (penanda sumber bersama)
+	System color picker unavailable: {error}	Pemilih warna sistem tidak tersedia: {error}
+	Time is outside the supported range	Waktu di luar rentang yang didukung
+	{count} selected	{count} dipilih
+	Remove Custom Color	Hapus Warna Kustom
+	Edit Markers	Edit Penanda
+	Delete Markers	Hapus Penanda
+	Marker changed or was removed. Reopen it to continue.	Penanda telah diubah atau dihapus. Buka kembali untuk melanjutkan.
+	URL	URL
+	Open Link	Buka Tautan
+	Opens this address in your web browser	Membuka alamat ini di peramban web
+	Enter a valid HTTP or HTTPS URL without credentials	Masukkan URL HTTP atau HTTPS yang valid tanpa kredensial
+	Previous	Sebelumnya
+	Next	Berikutnya
+	Enter a valid HH:MM:SS:FF timecode	Masukkan kode waktu HH:MM:SS:FF yang valid
+	High 10	High 10
+	10-bit color	Warna 10-bit
+	H.264 High 10 Master	H.264 High 10 Master
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10-bit 4:2:0) pada ukuran sekuens, kualitas konstan CRF 16, AAC 320 kbps; master 10-bit
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10-bit 4:2:0, setiap bingkai adalah bingkai kunci), CRF 12, AAC 320 kbps; intermediate yang mudah disunting
+	List Color Grading Presets	Daftar Preset Gradasi Warna
+	Apply Color Grading Preset	Terapkan Preset Gradasi Warna

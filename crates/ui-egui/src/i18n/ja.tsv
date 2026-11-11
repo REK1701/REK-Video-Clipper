@@ -199,8 +199,6 @@
 	Link Media…	メディアをリンク…
 	Linked Selection	リンクされた選択
 	Lock Guides	ガイドをロック
-	Lumetri Color	Lumetri カラー
-	Lumetri Scopes	Lumetri スコープ
 	Magnification	倍率
 	Make Offline…	オフラインに設定…
 	Make Subclip…	サブクリップを作成…
@@ -894,7 +892,6 @@
 	Clip Volume	クリップの音量
 	(no clip selected)	(クリップが選択されていません)
 	Master · {name}	マスター · {name}
-	Add Lumetri Color to clip	クリップに Lumetri カラーを追加
 	Input LUT	入力 LUT
 	Color	カラー
 	Temperature	色温度
@@ -1671,7 +1668,6 @@
 	Elliptical	楕円
 	Emboss	エンボス
 	Enable HSL Secondary	HSL セカンダリを有効にする
-	Enable Mercury Transmit	Mercury Transmit を有効にする
 	Enable ProRes hardware accelerated encoding, if available	可能な場合は、ハードウェアアクセラレーションによる ProRes エンコードを有効にする
 	Enable clip and XMP metadata linking	クリップと XMP メタデータのリンクを有効にする
 	Enable developer mode	開発者モードを有効にする
@@ -1739,7 +1735,6 @@
 	Focus Size	フォーカスのサイズ
 	Fold Motion	フォールドモーション
 	Foldback	フォールドバック
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	カラーマネジメントのパラメーターは、Lumetri カラーパネルの「設定」タブにあります。
 	Format	形式
 	Four Scopes (RGB, 8 bit)	4 つのスコープ (RGB、8 bit)
 	Four Scopes (YUV, float, no clamp)	4 つのスコープ (YUV、浮動小数点、クランプなし)
@@ -2003,7 +1998,6 @@
 	Luma Key	輝度キー
 	Luma Source	輝度のソース
 	Luma and Chroma	輝度とクロマ
-	Lumetri Presets	Lumetri プリセット
 	Luminance	輝度
 	Luminance Threshold	輝度のしきい値
 	Luminosity	輝度
@@ -3123,7 +3117,6 @@
 	Left align text	テキストを左揃え
 	Looping GIF, 640×360 at 15 fps	ループする GIF、640×360、15 fps
 	Lower First	下位フィールド優先
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3642,3 +3635,127 @@
 	Color Grading Section	カラーグレーディングのセクション
 	Read Video Scopes	ビデオスコープを読み取る
 	For color management parameters, go to the Settings tab in the Color Grading panel.	カラーマネジメントのパラメーターは、カラーグレーディングパネルの設定タブで変更できます。
+
+# Added from the upstream 0.17 catalog (same clean-room catalog), with the product name as REK Video Clipper.
+	Check for Updates…	アップデートを確認…
+	Checking for updates…	アップデートを確認中…
+	Could not check for updates:\n{error}	アップデートを確認できませんでした:\n{error}
+	REK Video Clipper Updates	REK Video Clipper のアップデート
+	REK Video Clipper {version} is currently the newest version available.	REK Video Clipper {version} は最新バージョンです。
+	Center at Cut	カット中央
+	Start at Cut	カット開始
+	End at Cut	カット終了
+	Custom Start	カスタム開始
+	Replace File	ファイルを置き換え
+	“{file}” already exists in “{folder}”. Do you want to replace it?	「{file}」は「{folder}」に既に存在します。置き換えますか？
+	Replace	置き換え
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	プロジェクトにメディアを追加します。ウィンドウ内の任意の場所にファイルまたはフォルダーをドロップするか、下のソースを選択してください。
+	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	名前を変更するには、タイムラインでクリップ（またはリンクされたクリップ）を1つ、またはプロジェクトパネルで項目を1つ選択してください
+	Enable External Video Output	外部映像出力を有効にする
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbps
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	MPEG オーディオ (.mp3)、ジョイントステレオ 48 kHz 320 kbps
+	Settings	設定
+	Hide REK Video Clipper	REK Video Clipper を隠す
+	Hide Others	ほかを隠す
+	Maintain Audio Pitch	オーディオのピッチを維持
+	integrated GPU	内蔵 GPU
+	Looks for a newer REK Video Clipper release and offers to update.	REK Video Clipper の新しいリリースを確認し、アップデートを提案します。
+	Edit Marker…	マーカーを編集…
+	In:	イン:
+	Marker Color:	マーカーのカラー:
+	Options:	オプション:
+	Comment Marker	コメントマーカー
+	Chapter Marker	チャプターマーカー
+	Segmentation Marker	セグメンテーションマーカー
+	Web Link	Web リンク
+	Flash Cue Point	フラッシュキューポイント
+	Invalid duration: {error}	無効なデュレーション: {error}
+	Enter a positive duration within the supported speed range.	対応する速度の範囲内で正の長さを入力してください。
+	Show Video Names	ビデオ名を表示
+	Show Audio Names	オーディオ名を表示
+	Video Names	ビデオ名
+	Audio Names	オーディオ名
+	Clip Mismatch Warning	クリップの不一致警告
+	This clip does not match the sequence settings.	このクリップはシーケンス設定と一致しません。
+	Clip: {settings}	クリップ: {settings}
+	Sequence: {settings}	シーケンス: {settings}
+	Change the sequence to match the clip's settings?	シーケンスをクリップの設定に合わせますか？
+	Change Sequence Settings	シーケンス設定を変更
+	Keep Existing Settings	現在の設定を維持
+	A range marker needs a positive duration	範囲マーカーのデュレーションは正の値にしてください
+	Add Custom Color	カスタムカラーを追加
+	Add and apply	追加して適用
+	Add color	カラーを追加
+	Add custom color	カスタムカラーを追加
+	Add custom color…	カスタムカラーを追加…
+	Author	作成者
+	Chapter	チャプター
+	Choose Color…	カラーを選択…
+	Choose color with system picker	システムのカラーピッカーで選択
+	Color picker	カラーピッカー
+	Color selected markers	選択したマーカーのカラーを変更
+	Custom Color…	カスタムカラー…
+	Delete Marker	マーカーを削除
+	Delete selected markers	選択したマーカーを削除
+	Edit Custom Color	カスタムカラーを編集
+	Edit Marker	マーカーを編集
+	Edit color	カラーを編集
+	Editing or removing a swatch leaves assigned colors unchanged.	スウォッチを編集または削除しても、割り当て済みのカラーは変わりません。
+	Enter six hex digits, for example FF80C0.	16進数を6桁入力してください（例：FF80C0）。
+	Hex	16進数
+	Hex color	16進数カラー
+	Manage Colors	カラーを管理
+	Manage Colors…	カラーを管理…
+	Marker owner is unavailable	マーカーの所有元を利用できません
+	No markers	マーカーがありません
+	No matching markers	一致するマーカーがありません
+	No saved colors	保存済みのカラーがありません
+	No sequence open	シーケンスが開かれていません
+	No source clip open	ソースクリップが開かれていません
+	Notes	メモ
+	Project Colors	プロジェクトカラー
+	Range marker	範囲マーカー
+	Remove saved color	保存済みのカラーを削除
+	Save color	カラーを保存
+	Search markers	マーカーを検索
+	Search name, notes, author	名前、メモ、作成者を検索
+	Select all	すべて選択
+	Select all visible markers	表示中のすべてのマーカーを選択
+	Sequence: {name}	シーケンス：{name}
+	Source: {name}	ソース：{name}
+	Source: {name} (shared source markers)	ソース：{name}（共有ソースマーカー）
+	System color picker unavailable: {error}	システムのカラーピッカーを利用できません：{error}
+	Time is outside the supported range	時刻が対応範囲外です
+	{count} selected	{count} 個選択中
+	Remove Custom Color	カスタムカラーを削除
+	Edit Markers	マーカーを編集
+	Delete Markers	マーカーを削除
+	Marker changed or was removed. Reopen it to continue.	マーカーが変更または削除されました。続行するには開き直してください。
+	URL	URL
+	Open Link	リンクを開く
+	Opens this address in your web browser	このアドレスをウェブブラウザーで開きます
+	Enter a valid HTTP or HTTPS URL without credentials	認証情報を含まない有効な HTTP または HTTPS URL を入力してください
+	Previous	前へ
+	Next	次へ
+	Enter a valid HH:MM:SS:FF timecode	有効なタイムコードを HH:MM:SS:FF 形式で入力してください
+	Open Presets Folder	プリセットフォルダーを開く
+	Scan Presets Folder	プリセットフォルダーをスキャン
+	From preset file:	プリセットファイル：
+	No presets folder: the app has no data directory	プリセットフォルダーがありません：アプリにデータディレクトリがありません
+	Imported {n} preset(s)	{n} 個のプリセットを読み込みました
+	Imported {n} preset(s); {skipped} skipped	{n} 個のプリセットを読み込みました（{skipped} 個スキップ）
+	Imported {n} preset(s); {warnings} with unsupported parameters	{n} 個のプリセットを読み込みました（{warnings} 個に未対応パラメーターあり）
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	{n} 個のプリセットを読み込みました（{skipped} 個スキップ、{warnings} 個に未対応パラメーターあり）
+	Imported {n} preset(s); not imported: {error}	{n} 個のプリセットを読み込みました。読み込めませんでした：{error}
+	Preset library updated: {imported} loaded, {removed} removed	プリセットライブラリを更新しました：{imported} 個読み込み、{removed} 個削除
+	Preset library updated	プリセットライブラリを更新しました
+	Preset library is up to date	プリセットライブラリは最新です
+	High 10	High 10
+	10-bit color	10 ビットカラー
+	H.264 High 10 Master	H.264 High 10 マスター
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	シーケンスと同じサイズの H.264 High 10 (10-bit 4:2:0)、固定品質 CRF 16、AAC 320 kbps。10 ビットのマスター
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10-bit 4:2:0、すべてのフレームがキーフレーム)、CRF 12、AAC 320 kbps。編集しやすい中間ファイル
+	List Color Grading Presets	カラーグレーディングプリセットを一覧表示
+	Apply Color Grading Preset	カラーグレーディングプリセットを適用
