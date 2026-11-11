@@ -175,7 +175,7 @@ fn project() -> (Project, filmcraft_project::ItemId) {
         op.keyframes.push(Keyframe::new(r.tick_of(36), ParamValue::Float(100.0)));
         it.effect_mut("opacity").unwrap().params.insert("opacity".into(), op);
         it.effects.push(filmcraft_project::find_effect("gaussian_blur").unwrap().instance());
-        it.markers.push(Marker {
+        it.markers.push(Marker { url: String::new(), author: String::new(), custom_color: None,
             id: MarkerId(5),
             start: r.tick_of(30),
             duration: r.tick_of(2),
@@ -189,7 +189,7 @@ fn project() -> (Project, filmcraft_project::ItemId) {
         n.speed = 1.5;
         q.video_tracks[1].locked = true;
         q.audio_tracks[1].volume_db = -3.0;
-        q.markers.push(Marker {
+        q.markers.push(Marker { url: String::new(), author: String::new(), custom_color: None,
             id: MarkerId(6),
             start: r.tick_of(70),
             duration: Tick::ZERO,

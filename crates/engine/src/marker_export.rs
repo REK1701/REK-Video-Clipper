@@ -123,7 +123,7 @@ mod tests {
         s
     }
     fn marker(id: u64, start: Tick, duration: Tick, name: &str) -> Marker {
-        Marker {
+        Marker { url: String::new(), author: String::new(), custom_color: None,
             id: MarkerId(id),
             start,
             duration,

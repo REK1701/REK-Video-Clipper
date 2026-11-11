@@ -16,7 +16,7 @@ fn project() -> (Project, ItemId) {
         name: "a.mov".into(),
         kind: filmcraft_media::MediaKind::Movie,
         duration: FrameRate::FPS_24.tick_of(2400),
-        video: Some(filmcraft_media::VideoStreamInfo {
+        video: Some(filmcraft_media::VideoStreamInfo { color_assumed: None,
             width: 1280,
             height: 720,
             frame_rate: FrameRate::FPS_24,
