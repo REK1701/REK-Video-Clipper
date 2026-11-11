@@ -7,15 +7,14 @@
 //! them as a [`LayerFx`]: their parameters evaluated at the frame's time, run by the GPU on the
 //! clip's working image before Motion places it, in the CPU's order (effects → Motion → Opacity /
 //! blend). Anything the shaders don't cover yet — other standard effects, masks, adjustment
-//! layers other than [`PlanStep::Adjust`]'s, nested sequences, transitions other than dissolves,
-//! dips and Push — is rendered on the CPU for that layer (or the whole frame) and handed over as a
-//! pre-composited image, so the GPU path is always exact with respect to the CPU reference.
+//! layers, nested sequences, transitions other than dissolves, dips and Push — is rendered on the CPU
+//! for that layer (or the whole frame) and handed over as a pre-composited image, so the GPU path
+//! is always exact with respect to the CPU reference.
 //!
 //! A Push transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
 //! side is drawn into its own image, the two are pushed together, and the result is composited (Normal) over
-//! the canvas of the lower tracks, which is preserved for the blends above it. An adjustment layer
-//! is a [`PlanStep::Adjust`] on the canvas of the tracks below it. [`execute_cpu`] runs the same
-//! steps on the CPU and is the reference.
+//! the canvas of the lower tracks, which is preserved for the blends above it. [`execute_cpu`]
+//! runs the same steps on the CPU and is the reference.
 
 use std::sync::Arc;
 
@@ -51,17 +50,12 @@ pub struct PlanLayer {
 }
 
 /// The GPU effect stage of a layer: the frame is decoded into a working image of `size` (the
-/// frame box-decimated by `decimation`, as the CPU decodes it, then turned clockwise by `turns`
-/// quarter turns), `ops` run on it in order, and the result is placed with the layer's matrix,
-/// opacity and blend mode.
+/// frame box-decimated by `decimation`, as the CPU decodes it), `ops` run on it in order, and the
+/// result is placed with the layer's matrix, opacity and blend mode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerFx {
     pub size: (u32, u32),
     pub decimation: u32,
-    /// The container's display rotation, left to this stage (see [`MediaSource::video_frame_unturned`]).
-    ///
-    /// [`MediaSource::video_frame_unturned`]: filmcraft_media::MediaSource::video_frame_unturned
-    pub turns: u8,
     pub ops: Vec<FxOp>,
 }
 
@@ -114,9 +108,6 @@ pub enum PlanStep {
 struct PlanStack {
     steps: Vec<PlanStep>,
     exhausted: bool,
-    /// Something at this time only the CPU renderer draws (an adjustment layer the GPU can't run):
-    /// the whole frame goes to it, as when `exhausted`.
-    cpu_only: bool,
     /// Layers held in `steps`, kept as they are pushed so the cap check stays O(1).
     layers: usize,
 }
@@ -159,7 +150,7 @@ impl PlanStack {
     }
 
     fn into_layers(self, width: usize, height: usize) -> Option<Vec<PlanLayer>> {
-        if self.exhausted || self.cpu_only {
+        if self.exhausted {
             return None;
         }
         match self.finish(width, height) {
@@ -250,16 +241,16 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
     Some(chain)
 }
 
-/// Plan the frame at timeline `t` for a device that runs `caps`.
-pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, caps: DeviceCaps, sources: &dyn SourceProvider) -> FramePlan {
+/// Plan the frame at timeline `t`.
+pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> FramePlan {
     let Some(seq) = project.sequence(seq_id) else { return FramePlan::Image(crate::Image::new(1, 1)) };
     let (w, h) = output_size(seq, opts.scale);
-    if whole_frame_on_cpu(project, seq, t, opts.scale, caps) {
+    if whole_frame_on_cpu(project, seq, t) {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
     let mut layers = PlanStack::default();
-    push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0 }, &mut layers);
-    if layers.exhausted || layers.cpu_only {
+    push_tracks(project, seq, t, opts, sources, 0, &mut layers);
+    if layers.exhausted {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
     for o in crate::picture_overlays(seq, t, w, h, opts) {
@@ -271,61 +262,18 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     layers.finish(w, h)
 }
 
-/// Whether [`plan_frame`] hands the frame at `t` back as one CPU image ([`FramePlan::Image`]) for
-/// a device that runs `caps`. A GPU renderer gains nothing on such a frame, so a caller with only a
-/// few of them (the export's pool) can render it on the CPU without taking one.
-pub fn is_cpu_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, caps: DeviceCaps) -> bool {
-    project.sequence(seq_id).is_none_or(|seq| whole_frame_on_cpu(project, seq, t, opts.scale, caps))
+/// Whether [`plan_frame`] hands the frame at `t` back as one CPU image ([`FramePlan::Image`]). A
+/// GPU renderer gains nothing on such a frame, so a caller with only a few of them (the export's
+/// pool) can render it on the CPU without taking one.
+pub fn is_cpu_frame(project: &Project, seq_id: ItemId, t: Tick) -> bool {
+    project.sequence(seq_id).is_none_or(|seq| whole_frame_on_cpu(project, seq, t))
 }
 
 /// The frames [`plan_frame`] does not plan: an HDR / wide-gamut sequence composites and converts
-/// on the CPU, and so does a frame with an adjustment layer the device (`caps`) can't run or a
-/// complex transition anywhere at `t` (whole-frame fallback).
-fn whole_frame_on_cpu(project: &Project, seq: &Sequence, t: Tick, scale: f32, caps: DeviceCaps) -> bool {
-    !seq.settings.color.is_plain() || !layered_at(project, seq, t, scale, caps)
-}
-
-fn is_adjustment(project: &Project, it: &TrackItem) -> bool {
-    project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }))
-}
-
-/// The ops of an adjustment layer that can be a [`PlanStep::Adjust`] at `t` and render `scale` on
-/// a device that runs `caps`: the device adjusts a frame of this size, and the layer is opaque,
-/// Normal, unmasked, covering the whole frame, with every enabled standard effect unmasked and
-/// evaluating to an op the GPU runs (at the frame's size, as `adjustment_layer` applies them on the
-/// CPU). None sends the frame to the CPU. [`layered_at`] and [`push_adjustment`] both ask this, so
-/// [`is_cpu_frame`] knows which frames plan as one CPU image.
-fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, scale: f32, caps: DeviceCaps) -> Option<Vec<FxOp>> {
-    let mt = it.effect_time_at(t);
-    let (op, bl) = crate::opacity_blend(it, mt);
-    let (w, h) = output_size(seq, scale);
-    if !caps.adjusts(w, h)
-        || op < 1.0 - 1e-6
-        || bl != Blend::Normal
-        || it.has_opacity_masks()
-        || !crate::adjustment_covers_output(seq, it, project, mt, scale, w, h)
-    {
-        return None;
-    }
-    let cx = crate::effects::FxCtx {
-        t: mt,
-        px_scale: scale,
-        seconds: (t - it.start).seconds(),
-        timecode: "",
-        clip_name: &it.name,
-        project: Some(project),
-        env: None,
-        frame_rate: seq.settings.frame_rate.as_f64(),
-        working: seq.settings.color.working,
-    };
-    it.effects
-        .iter()
-        .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
-        .map(|e| {
-            let gpu = e.masks.iter().all(|m| m.mode == filmcraft_project::MaskMode::None) && crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str());
-            if gpu { FxOp::eval(e, &cx, w, h).filter(FxOp::gpu_ok) } else { None }
-        })
-        .collect()
+/// on the CPU, and so does a frame with an adjustment layer or a complex transition anywhere at
+/// `t` (whole-frame fallback).
+fn whole_frame_on_cpu(project: &Project, seq: &Sequence, t: Tick) -> bool {
+    !seq.settings.color.is_plain() || !layered_at(project, seq, t)
 }
 
 /// Whether the frame of `seq` at `t` can be planned as layers: no adjustment layer and no
@@ -631,24 +579,20 @@ fn push_item(
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
         let time = crate::video_source_time(item, t, src.info().frame_rate());
-        // The GPU turns the frame as decoded, the container's display rotation folded into the
-        // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
-        let Ok((frame, turns)) = src.video_frame_unturned(FrameRequest { time, scale: want }) else { return };
-        let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
+        let Ok(frame) = src.video_frame(FrameRequest { time, scale: want }) else { return };
         let cs = crate::colorman::source_space(project, item.item, &frame);
         // HDR and wide-gamut media on a Rec. 709 sequence is converted on the GPU too (#965); log
         // media and other pipelines are converted on the CPU (below), and so are blended
-        // in-between frames (Frame Blending / Optical Flow on speed-changed or rate-conformed clips)
+        // in-between frames (Frame Blending / Optical Flow on speed-changed clips)
         let pipe = &seq.settings.color;
         let input = if crate::colorman::needs_management(pipe, cs, &frame) { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
-        let plain = (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame))
-            && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
+        let plain =
+            (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame)) && crate::interpolation_blend(item, t, src.info().frame_rate()).is_none();
         if plain && !chain.is_empty() {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the
             // effects evaluated for it, placed as `item_layer` places it
-            let (fw, fh) = upright(&frame);
-            let n = crate::decimation(fw as f32, size.0 as f32 * want);
-            let (lw, lh) = ((fw as usize / n).max(1), (fh as usize / n).max(1));
+            let n = crate::decimation(frame.width as f32, size.0 as f32 * want);
+            let (lw, lh) = ((frame.width as usize / n).max(1), (frame.height as usize / n).max(1));
             let px_scale = lw as f32 / size.0.max(1) as f32;
             let tc = "";
             let cx = crate::effects::FxCtx {
@@ -667,7 +611,7 @@ fn push_item(
                 let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                     .then_apply(&motion)
                     .then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
-                let fx = LayerFx { size: (lw as u32, lh as u32), decimation: n as u32, turns, ops };
+                let fx = LayerFx { size: (lw as u32, lh as u32), decimation: n as u32, ops };
                 out.push(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
                 return;
             }
@@ -676,16 +620,13 @@ fn push_item(
             // drawn instead of the full picture (a quarter at 1/2, a sixteenth at 1/4 of the
             // upload and sampling). The mean is taken over Y'CbCr codes, not linear light as
             // the shader's supersampling does, so this stays limited to the opt-in draft mode.
-            let n = if filmcraft_media::cancel::draft() { crate::decimation(upright(&frame).0 as f32, size.0 as f32 * want) } else { 1 };
+            let n = if filmcraft_media::cancel::draft() { crate::decimation(frame.width as f32, size.0 as f32 * want) } else { 1 };
             let frame = match frame.box_decimated(n) {
                 Some(small) => Arc::new(small),
                 None => frame,
             };
-            let px_scale = upright(&frame).0 as f64 / size.0.max(1) as f64;
-            let m = Affine::scale(opts.scale as f64, opts.scale as f64)
-                .then_apply(&motion)
-                .then_apply(&Affine::scale(1.0 / px_scale, 1.0 / px_scale))
-                .then_apply(&quarter_turns(turns, frame.width as f64, frame.height as f64));
+            let px_scale = frame.width as f64 / size.0.max(1) as f64;
+            let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale, 1.0 / px_scale));
             out.push(PlanLayer { input, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
             return;
         }
@@ -744,7 +685,7 @@ pub fn effect_image(frame: &VideoFrame, fx: &LayerFx) -> crate::Image {
 
 /// [`effect_image`] of a colour-managed layer ([`PlanLayer::input`]).
 pub fn effect_image_with(frame: &VideoFrame, fx: &LayerFx, input: Option<&filmcraft_color::InputTransform>) -> crate::Image {
-    let mut img = turned(linear_image(frame, fx.decimation.max(1) as usize, input), fx.turns);
+    let mut img = linear_image(frame, fx.decimation.max(1) as usize, input);
     for op in &fx.ops {
         op.apply(&mut img);
     }
@@ -802,26 +743,6 @@ fn linear_image(frame: &VideoFrame, n: usize, input: Option<&filmcraft_color::In
     img
 }
 
-/// `img` turned clockwise by `q` quarter turns, as [`VideoFrame::rotated`] turns a frame.
-fn turned(img: crate::Image, q: u8) -> crate::Image {
-    if q.is_multiple_of(4) {
-        return img;
-    }
-    let (w, h) = (img.w, img.h);
-    let (ow, oh) = if q % 2 == 1 { (h, w) } else { (w, h) };
-    let mut px = vec![0.0; img.px.len()];
-    for (i, p) in img.px.as_chunks::<4>().0.iter().enumerate() {
-        let (x, y) = (i % w, i / w);
-        let (ox, oy) = match q % 4 {
-            1 => (h - 1 - y, x),
-            2 => (w - 1 - x, h - 1 - y),
-            _ => (y, w - 1 - x),
-        };
-        px[(oy * ow + ox) * 4..][..4].copy_from_slice(p);
-    }
-    crate::Image { w: ow, h: oh, px }
-}
-
 fn execute_layers(canvas: &mut crate::Image, layers: &[PlanLayer]) {
     let (width, height) = (canvas.w, canvas.h);
     for l in layers {
@@ -843,26 +764,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quarter_turns_place_a_frame_as_rotated_turns_it() {
-        // 3×2 frame, every pixel distinct
-        let px: Vec<f32> = (0..6).flat_map(|i| [i as f32 / 8.0, 0.0, 0.0, 1.0]).collect();
-        let frame = VideoFrame::rgba_f32(3, 2, px);
-        for q in 0..4u8 {
-            let upright = Arc::new(frame.rotated(q));
-            let (w, h) = (upright.width as usize, upright.height as usize);
-            let want = execute_cpu(&FramePlan::Layers { width: w, height: h, layers: vec![PlanLayer::new(upright, Affine::IDENTITY, 1.0, Blend::Normal)] });
-            let m = quarter_turns(q, 3.0, 2.0);
-            let got = execute_cpu(&FramePlan::Layers { width: w, height: h, layers: vec![PlanLayer::new(Arc::new(frame.clone()), m, 1.0, Blend::Normal)] });
-            assert_eq!(got.px, want.px, "q = {q}");
-            // the effect stage's turn of a working image too
-            let img = turned(crate::Image { w: 3, h: 2, px: (0..24).map(|i| i as f32).collect() }, q);
-            let frame24 = VideoFrame::rgba_f32(3, 2, (0..24).map(|i| i as f32).collect()).rotated(q);
-            let filmcraft_frame::PixelData::RgbaF32(px) = &frame24.data else { panic!("rgba f32") };
-            assert_eq!((img.w as u32, img.h as u32, &img.px[..]), (frame24.width, frame24.height, &px[..]), "q = {q}");
-        }
-    }
-
-    #[test]
     fn flattening_an_operation_preserves_its_picture() {
         let frame = Arc::new(VideoFrame::rgba_f32(1, 1, vec![0.25, 0.0, 0.0, 0.5]));
         let steps = vec![PlanStep::Transition {
@@ -872,7 +773,7 @@ mod tests {
             scale: 1.0,
         }];
         let expected = execute_cpu(&FramePlan::Composite { width: 1, height: 1, steps: steps.clone() });
-        let layers = PlanStack { steps, exhausted: false, cpu_only: false, layers: 1 }.into_layers(1, 1).unwrap();
+        let layers = PlanStack { steps, exhausted: false, layers: 1 }.into_layers(1, 1).unwrap();
         let got = execute_cpu(&FramePlan::Layers { width: 1, height: 1, layers });
         assert_eq!(got.px, expected.px);
         assert!(got.px.iter().any(|v| *v != 0.0));
