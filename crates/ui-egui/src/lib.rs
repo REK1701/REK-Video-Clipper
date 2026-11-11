@@ -199,6 +199,11 @@ pub struct FilmcraftApp {
     pub session: Session,
     pub ui: UiState,
     pub tokens: Tokens,
+    /// The product's rule: with no project open the Import screen is the only screen (the program sets this; it is off for tests and
+    /// for scripts that drive a bare session).
+    pub require_project: bool,
+    /// Whether a project was open when the last frame was drawn (to land in Edit when one opens).
+    had_project: bool,
     /// REK dialogs: New REK Project and the YouTube downloader.
     pub rek: panels::rek::RekUi,
     pub frames: Arc<FrameServer>,

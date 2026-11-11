@@ -37,6 +37,31 @@ impl FilmcraftApp {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
     }
 
+    /// A project is open: it has a file, or it holds work that is not saved yet (a recovered session).
+    pub fn project_open(&self) -> bool {
+        self.session.path.is_some() || self.session.is_dirty()
+    }
+
+    /// True when the product's rule keeps the person on the Import screen: no project is open.
+    pub fn project_required(&self) -> bool {
+        self.require_project && !self.project_open()
+    }
+
+    /// With `require_project`: no project -> only the Import screen (closing a project lands there); a project that has just been
+    /// created or opened -> the Edit screen.
+    fn gate_on_project(&mut self) {
+        if !self.require_project {
+            return;
+        }
+        let open = self.project_open();
+        if !open {
+            self.ui.mode = state::Mode::Import;
+        } else if !self.had_project {
+            self.ui.mode = state::Mode::Edit;
+        }
+        self.had_project = open;
+    }
+
     /// Top-level UI pass: set the language, honor the injected panic test hook, lay out header, body and status bar, and dispatch the active mode.
     pub(super) fn frame(&mut self, ui: &mut egui::Ui) {
         i18n::set_current(self.ui.language);
@@ -44,6 +69,7 @@ impl FilmcraftApp {
             crash::injected_fault("injected UI fault");
         }
         let ctx = ui.ctx().clone();
+        self.gate_on_project();
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
         // not poll a background queue.
         panels::tts::follow_selection(self);

@@ -34,14 +34,21 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let cw = 260.0;
     for (i, (title, cmd, sub, icon, to_edit)) in cards.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + vec2(24.0 + i as f32 * (cw + 16.0), 90.0), vec2(cw, 150.0));
-        let resp = ui.interact(r, egui::Id::unique(("imp", *cmd)), Sense::click());
+        // adding media needs a project to put it in: with none open only New and Open are live
+        let needs_project = matches!(*cmd, "file.import" | "rek.youtube.dialog") && app.project_required();
+        let resp = ui.interact(r, egui::Id::unique(("imp", *cmd)), if needs_project { Sense::hover() } else { Sense::click() });
+        let resp = if needs_project { resp.on_hover_text(tl!("Create or open a project first")) } else { resp };
         app.auto.add(&format!("import.{cmd}"), r, title);
-        let pill_bg = if resp.hovered() { t.hover } else { t.tl_header_bg };
+        let pill_bg = if resp.hovered() && !needs_project { t.hover } else { t.tl_header_bg };
         crate::theme::paint_chamfered(ui.painter(), r, t.chamfer, pill_bg, egui::Stroke::new(1.0, if resp.hovered() { t.go_fill } else { t.panel_line }));
         ui.painter().text(r.min + vec2(16.0, 110.0), Align2::LEFT_CENTER, *title, Tokens::semibold(14.0), t.text);
         ui.painter().text(r.min + vec2(16.0, 132.0), Align2::LEFT_CENTER, *sub, Tokens::ui(11.5), t.text_dim);
         crate::icons::paint(ui.painter(), Rect::from_min_size(r.min + vec2(16.0, 18.0), vec2(56.0, 56.0)), *icon, if i < 2 { t.go_fill } else { t.btn_fill });
-        if resp.clicked() {
+        if needs_project {
+            // dimmed: the card is there but not usable yet
+            ui.painter().rect_filled(r, 0.0, t.panel_bg.gamma_multiply(0.55));
+        }
+        if resp.clicked() && !needs_project {
             let _ = crate::menus::invoke(app, &ctx, cmd, json!({}));
             if *to_edit {
                 app.ui.mode = crate::state::Mode::Edit;

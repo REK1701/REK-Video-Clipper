@@ -315,6 +315,8 @@ fn app_creator(
             }
         }
         let mut app = FilmcraftApp::new(session);
+        // REK Video Clipper's rule: with no project open the Import screen is the only screen
+        app.require_project = true;
         // REK Video Clipper opens on the Import screen (new project / YouTube / open) unless a project was given
         if files.is_empty() {
             app.ui.mode = filmcraft_ui_egui::state::Mode::Import;

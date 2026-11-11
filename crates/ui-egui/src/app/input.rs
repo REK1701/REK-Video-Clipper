@@ -14,6 +14,16 @@ impl FilmcraftApp {
             self.file_drag_hover = self.drop_pointer(ctx, egui::ViewportId::ROOT, None).map(|p| (hovering, p, egui::ViewportId::ROOT));
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if self.project_required() {
+            // no project: nothing to put the files in
+            if !dropped.is_empty() || hovering > 0 {
+                self.ui.status = tl!("Create or open a project first: files can be added once one is open.").to_string();
+            }
+            for files in std::mem::take(&mut self.window_files) {
+                drop(files);
+            }
+            return;
+        }
         if !dropped.is_empty() {
             let pointer = self.drop_pointer(ctx, egui::ViewportId::ROOT, None);
             self.import_dropped(&dropped, pointer.map(|p| (p, egui::ViewportId::ROOT)));
@@ -39,7 +49,24 @@ impl FilmcraftApp {
         if paths.is_empty() {
             return;
         }
-        let imported = self.session.execute("file.import", json!({"paths": paths, "bin": self.import_bin().0}));
+        // A folder dropped from the OS becomes a bin of its files (its sub-folders become bins in it), as the Media Browser's Import does;
+        // plain `file.import` only takes files.
+        let has_folder = paths.iter().any(|p| std::path::Path::new(p).is_dir());
+        let (command, params) = if has_folder {
+            ("mediaBrowser.import", json!({"paths": paths, "bin": self.import_bin().0, "imageSequence": false}))
+        } else {
+            ("file.import", json!({"paths": paths, "bin": self.import_bin().0}))
+        };
+        let imported = self.session.execute(command, params);
+        match &imported {
+            Err(e) => self.ui.status = e.to_string(),
+            Ok(v) => {
+                // what could not be imported is said, not dropped silently
+                if let Some(first) = v["errors"].as_array().and_then(|e| e.first()).and_then(|e| e.as_str()) {
+                    self.ui.status = first.to_string();
+                }
+            }
+        }
         if let Ok(v) = imported
             && let Some((pos, viewport)) = pointer
             && self.session.prefs.timeline.drop_import_to_timeline

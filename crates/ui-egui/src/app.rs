@@ -41,6 +41,8 @@ impl FilmcraftApp {
             session,
             ui: UiState { language, ..UiState::default() },
             tokens: Tokens::for_kind(ThemeKind::Dark),
+            require_project: false,
+            had_project: false,
             rek: Default::default(),
             frames,
             playback: Playback { speed: 1.0, ..Default::default() },

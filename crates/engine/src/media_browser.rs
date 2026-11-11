@@ -295,8 +295,10 @@ pub fn parent(dir: &str) -> Option<String> {
 /// The last path component (a directory's name in the tree).
 pub fn base_name(path: &str) -> String {
     let sep = if windows_style(path) { '\\' } else { '/' };
-    let t = path.trim_end_matches(sep);
-    t.rsplit(sep).next().filter(|n| !n.is_empty()).unwrap_or(path).to_string()
+    // on Windows a path may mix both separators (a folder joined to a name with `/`): either one ends a name
+    let is_sep = |c: char| c == sep || (cfg!(windows) && (c == '/' || c == '\\'));
+    let t = path.trim_end_matches(is_sep);
+    t.rsplit(is_sep).next().filter(|n| !n.is_empty()).unwrap_or(path).to_string()
 }
 
 /// List a directory: sub-directories first, then files the browser shows (hidden files left out),
