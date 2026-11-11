@@ -1411,16 +1411,16 @@ fn an_item_without_media_extends_its_head_left() {
     let d = trim(&mut fx.seq, still, Edge::In, TrimMode::Regular, -f(100), &mut ctx(&mut n)).unwrap();
     assert_eq!(d, -f(6));
     let it = fx.seq.find_item(still).unwrap().1;
-    assert_eq!((it.start, it.duration, it.source_in), (f(4), f(16), Tick::ZERO));
+    assert_eq!((it.start, it.duration, it.source_in), (f(4), f(16), -f(6)));
     assert_eq!(it.end(), f(20), "the tail did not move");
 
     // a shorter head and a longer one are inverse edits
     trim(&mut fx.seq, still, Edge::In, TrimMode::Regular, f(5), &mut ctx(&mut n)).unwrap();
-    assert_eq!(fx.seq.find_item(still).unwrap().1.source_in, f(5));
+    assert_eq!(fx.seq.find_item(still).unwrap().1.source_in, -f(1));
     let d = trim(&mut fx.seq, still, Edge::In, TrimMode::Regular, -f(8), &mut ctx(&mut n)).unwrap();
     assert_eq!(d, -f(5), "back to the start of the gap");
     let it = fx.seq.find_item(still).unwrap().1;
-    assert_eq!((it.start, it.source_in), (f(4), Tick::ZERO), "the In point never goes below zero");
+    assert_eq!((it.start, it.source_in), (f(4), -f(6)), "the In point follows the head, so the inverse edit is exact");
     fx.seq.check().unwrap();
 }
 
