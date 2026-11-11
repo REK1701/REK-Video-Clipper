@@ -698,10 +698,11 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                 Some(Drag::Slide { clip, delta: rate.snap_nearest(t_here - origin) })
             }
             Drag::Transition { id, edge, from, start, duration } => {
+                // the dragged end, or the whole transition, snaps as a clip trim does (#4328)
                 let delta = rate.snap_nearest(t_here - from);
-                let span = seq.all_tracks().find_map(|tr| {
-                    tr.transitions.iter().find(|x| x.id == id).and_then(|x| filmcraft_edit::transitions::drag_span(tr, x, edge, delta, rate.frame_duration()))
-                });
+                let span = seq
+                    .all_tracks()
+                    .find_map(|tr| tr.transitions.iter().find(|x| x.id == id).and_then(|x| super::snap::snap_transition(app, seq, layout, tr, x, edge, delta)));
                 let (start, duration) = span.unwrap_or((start, duration));
                 Some(Drag::Transition { id, edge, from, start, duration })
             }
