@@ -38,6 +38,11 @@ pub fn show_menu_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     crate::gpu_bar::show(app, ui, rect);
 }
 
+/// The version people see: major.minor ("1.1"); Cargo's third number is not shown.
+pub fn short_version() -> String {
+    env!("CARGO_PKG_VERSION").split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let p = ui.painter().clone();
@@ -65,17 +70,33 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.mode = Mode::Import;
     }
     x = home.max.x + 16.0;
+    // The version, two numbers (1.1, 1.2 ... 1.99, 2.0), between the logo and the mode buttons
+    {
+        let label = format!("V{}", short_version());
+        let galley = p.layout_no_wrap(label.clone(), Tokens::ui(11.0), t.text_dim);
+        let vr = Rect::from_min_size(pos2(x - 8.0, rect.center().y - 10.0), vec2(galley.size().x + 8.0, 20.0));
+        let vresp = ui.interact(vr, egui::Id::unique("hdr-version"), Sense::hover()).on_hover_text(tl!("REK Video Clipper version"));
+        app.auto.add("header.version", vr, &label);
+        p.galley_with_override_text_color(pos2(x - 4.0, rect.center().y - galley.size().y / 2.0), galley, if vresp.hovered() { t.text } else { t.text_dim });
+        x = vr.max.x + 26.0;
+    }
     // Mode tabs (14 pt; active = primary text with a 2 pt underline under the label)
+    let locked = app.project_required();
     for (m, label, shown) in [(Mode::Import, "Import", tl!("Import")), (Mode::Edit, "Edit", tl!("Edit")), (Mode::Export, "Export", tl!("Export"))] {
+        // with no project open only Import is there: Edit and Export wait for a project
+        let off = locked && m != Mode::Import;
         let active = app.ui.mode == m;
         let galley = p.layout_no_wrap(shown.to_string(), Tokens::ui(14.0), if active { t.tab_text_active } else { t.tab_text });
         let r = Rect::from_min_size(pos2(x - 6.0, rect.min.y + 6.0), vec2(galley.size().x + 12.0, rect.height() - 12.0));
-        let resp = ui.interact(r, egui::Id::unique(("mode", label)), Sense::click());
+        let resp = ui.interact(r, egui::Id::unique(("mode", label)), if off { Sense::hover() } else { Sense::click() });
+        let resp = if off { resp.on_hover_text(tl!("Create or open a project first")) } else { resp };
         app.auto.add(&format!("header.mode.{}", label.to_ascii_lowercase()), r, label);
         let gw = galley.size().x;
         // REK pill: the open mode is teal, the others indigo, dark text on both
         let pill = Rect::from_min_size(pos2(x - 12.0, rect.center().y - 12.0), vec2(gw + 24.0, 24.0));
-        let fill = if active {
+        let fill = if off {
+            t.btn_fill.gamma_multiply(0.35)
+        } else if active {
             if resp.hovered() { t.go_fill_hover } else { t.go_fill }
         } else if resp.hovered() {
             t.btn_fill_hover
@@ -83,8 +104,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             t.btn_fill
         };
         p.rect_filled(pill, 12.0, fill);
-        p.galley_with_override_text_color(pos2(x, rect.center().y - galley.size().y / 2.0), galley, t.btn_text);
-        if resp.clicked() {
+        p.galley_with_override_text_color(
+            pos2(x, rect.center().y - galley.size().y / 2.0),
+            galley,
+            if off { t.btn_text.gamma_multiply(0.45) } else { t.btn_text },
+        );
+        if resp.clicked() && !off {
             app.ui.mode = m;
         }
         x += gw + 32.0;
@@ -97,9 +122,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let label = tl!("Auto Proxy");
         let galley = p.layout_no_wrap(label.to_string(), Tokens::ui(13.0), t.btn_text);
         let pill = Rect::from_min_size(pos2(x - 12.0, rect.center().y - 12.0), vec2(galley.size().x + 24.0, 24.0));
-        let resp = ui.interact(pill, egui::Id::unique("hdr-auto-proxy"), Sense::click());
+        let resp = ui.interact(pill, egui::Id::unique("hdr-auto-proxy"), if locked { Sense::hover() } else { Sense::click() });
         app.auto.add("header.autoProxy", pill, "Auto Proxy");
-        let fill = if on {
+        let fill = if locked {
+            t.btn_fill.gamma_multiply(0.35)
+        } else if on {
             if resp.hovered() { t.go_fill_hover } else { t.go_fill }
         } else if resp.hovered() {
             t.btn_fill_hover
@@ -107,7 +134,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             t.btn_fill
         };
         p.rect_filled(pill, 12.0, fill);
-        p.galley_with_override_text_color(pos2(pill.min.x + 12.0, rect.center().y - galley.size().y / 2.0), galley, t.btn_text);
+        p.galley_with_override_text_color(
+            pos2(pill.min.x + 12.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            if locked { t.btn_text.gamma_multiply(0.45) } else { t.btn_text },
+        );
         if on && busy {
             // a dot while proxies are being made
             p.circle_filled(pos2(pill.max.x - 6.0, pill.min.y + 6.0), 3.0, t.btn_text);
@@ -123,6 +154,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         };
         let resp = resp.on_hover_text(tip);
         if resp.clicked()
+            && !locked
             && let Err(e) = app.session.execute("media.autoProxy", serde_json::json!({}))
         {
             app.ui.status = e.to_string();

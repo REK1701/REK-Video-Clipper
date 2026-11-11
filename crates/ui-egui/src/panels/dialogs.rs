@@ -467,7 +467,8 @@ fn about_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let t = app.tokens;
     ui.set_width(380.0);
     ui.heading("REK Video Clipper");
-    ui.label(tlf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
+    // two numbers (1.1, 1.2 ... 1.99, 2.0): Cargo's third number is not shown
+    ui.label(tlf!("Version {version}", version = crate::header::short_version()));
     ui.label("Download YouTube videos, find the part you want with the transcript or the local AI, and edit it into finished clips.");
     ui.add_space(8.0);
     ui.label(egui::RichText::new("Built on REK Video Clipper, an open-source (MIT / Apache-2.0) pure-Rust video editor.").color(t.text_dim));
