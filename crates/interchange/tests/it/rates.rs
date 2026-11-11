@@ -64,8 +64,8 @@ fn aaf_and_omf_start_timecodes_are_bounded() {
     let mut p = Project::new("t");
     let a = support::media(&mut p, "/media/A.mov", true, true, r);
     let s = support::sequence(&mut p, "Seq", r, false);
-    support::clip(&mut p, s, TrackKind::Video, 0, a, 0..50, 0);
-    support::clip(&mut p, s, TrackKind::Audio, 0, a, 0..50, 0);
+    support::clip(&mut p, s, TrackKind::Video, 0, a, 0, 50, 0);
+    support::clip(&mut p, s, TrackKind::Audio, 0, a, 0, 50, 0);
     p.sequence_mut(s).unwrap().start_timecode = 4_000_000_000_000;
     for format in [Format::Aaf, Format::Omf] {
         let (bytes, _) = export(&p, s, format, &ExportOptions::default()).unwrap();
