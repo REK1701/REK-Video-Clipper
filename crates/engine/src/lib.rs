@@ -1506,3 +1506,5 @@ mod clip_mismatch_tests;
 mod frame_export_tests;
 #[cfg(test)]
 mod wasm_clock_tests;
+#[cfg(test)]
+mod interchange_bin_tests;

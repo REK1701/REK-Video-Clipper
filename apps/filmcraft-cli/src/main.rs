@@ -31,6 +31,7 @@ macro_rules! out {
 }
 
 mod args;
+mod project_lock;
 mod probe;
 
 use args::{Args, parse_value};
@@ -370,6 +371,8 @@ async fn cli() {
         "exec" => {
             let id = a.pos(1).unwrap_or_else(|| usage("exec <id> [key=value ...]"));
             let params = a.params_from(2).unwrap_or_else(|e| usage(e));
+            // one saving run at a time per project file (#3924)
+            let _lock = project_lock::for_save(&a);
             let mut b = Backend::open(&a);
             match b.exec(id, params).await {
                 Ok(v) => print(&a, &v),
@@ -384,6 +387,8 @@ async fn cli() {
             } else {
                 read_text(script).await.unwrap_or_else(|e| fail(format!("{script}: {e}")))
             };
+            // one saving run at a time per project file (#3924)
+            let _lock = project_lock::for_save(&a);
             let mut b = Backend::open(&a);
             let mut failed = 0;
             for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
@@ -422,6 +427,8 @@ async fn cli() {
             if paths.is_empty() {
                 usage("import <file>...");
             }
+            // one saving run at a time per project file (#3924)
+            let _lock = project_lock::for_save(&a);
             let mut b = Backend::open(&a);
             match b.exec("file.import", json!({"paths": paths})).await {
                 Ok(v) => print(&a, &v),
