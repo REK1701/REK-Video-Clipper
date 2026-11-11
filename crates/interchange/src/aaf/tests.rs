@@ -27,6 +27,7 @@ fn project() -> (Project, ItemId) {
             has_alpha: false,
             bitrate: None,
             hdr: None,
+            color_assumed: None,
         }),
         audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: String::new(), bits_per_sample: Some(24) }],
         container: String::new(),
@@ -125,14 +126,137 @@ fn written_files_have_the_required_structure() {
     let (p, s) = project();
     for small in [false, true] {
         let (bytes, _) = export(&p, s, &AafOptions { small_sectors: small, ..Default::default() }).unwrap();
-        // compound file level
-        let cf = filmcraft_cfb::CompoundFile::open(&bytes).unwrap();
-        assert_eq!(cf.version, if small { 3 } else { 4 });
-        assert_eq!(cf.root().clsid, ids::ROOT);
-        assert!(cf.read_path("referenced properties").is_ok());
-        let h = cf.find("Header-2").unwrap();
-        assert_eq!(cf.entries[h].clsid, cls::HEADER);
-        assert!(cf.read_path("Header-2/properties").unwrap().starts_with(&[0x4C, 0x20]));
+        assert_written_file(&bytes, small);
+    }
+}
+
+/// The top-level composition is tagged `Usage_TopLevel`, which the SMPTE Labels register gives as
+/// urn:smpte:ul:060e2b34.04010101.0d010102.01010700, stored as the AUID
+/// {0d010102-0101-0700-060e-2b3404010101}. Readers that look for it (LibAAF) find no sequence
+/// without it.
+#[test]
+fn the_top_level_composition_has_the_registered_usage_code() {
+    let (p, s) = project();
+    let (bytes, _) = export(&p, s, &AafOptions::default()).unwrap();
+    let root = store::read(&bytes).unwrap();
+    let content = root.strong(pid::ROOT_HEADER).unwrap().strong(pid::CONTENT).unwrap();
+    let comp = content.objs(pid::MOBS).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let usage = [0x02, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x00, 0x07, 0x06, 0x0E, 0x2B, 0x34, 0x04, 0x01, 0x01, 0x01];
+    assert_eq!(comp.data(pid::USAGE_CODE), Some(&usage[..]));
+}
+
+/// Files from FilmCraft 0.16 and earlier tag the top-level composition with the unregistered label
+/// 060e2b34.04010105.0d011201.02030000. They still import: the composition no other one uses is
+/// the edit.
+#[test]
+fn files_with_the_old_usage_code_still_import() {
+    let (p, s) = project();
+    let (bytes, _) = export(&p, s, &AafOptions::default()).unwrap();
+    let mut root = store::read(&bytes).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    for mob in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        mob.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL_OLD.to_vec()));
+    }
+    let old_file = store::write(&root, filmcraft_cfb::Version::V4).unwrap();
+    let (got, _, report) = import(&old_file, &ImportOptions::default()).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    let (want, _, _) = import(&bytes, &ImportOptions::default()).unwrap();
+    let clips = |imp: &Imported| {
+        let q = imp.project.sequence(imp.sequences[0]).unwrap();
+        q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.items.iter().map(|c| (c.start, c.duration, c.source_in)).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    assert_eq!((got.sequences.len(), clips(&got)), (1, clips(&want)));
+}
+
+/// A file that holds one edit tagged with each label (a tool merged a composition from an older
+/// FilmCraft file into a newer one) imports both edits.
+#[test]
+fn edits_tagged_with_either_usage_code_both_import() {
+    let (p, s) = project();
+    let (bytes, _) = export(&p, s, &AafOptions::default()).unwrap();
+    let mut root = store::read(&bytes).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mobs = objs_mut(content, pid::MOBS);
+    let mut old = mobs.iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap().clone();
+    let mut id = old.mob_id(pid::MOB_ID).unwrap();
+    id[31] ^= 0xFF;
+    old.set(pid::MOB_ID, Value::Data(id.to_vec()));
+    old.set(pid::MOB_NAME, Value::Data(store::utf16z("Old")));
+    old.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL_OLD.to_vec()));
+    mobs.push(old);
+    let mixed = store::write(&root, filmcraft_cfb::Version::V4).unwrap();
+    let (imported, _, report) = import(&mixed, &ImportOptions::default()).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    let mut names: Vec<String> = imported.sequences.iter().map(|&q| imported.project.item(q).unwrap().name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["Old", "S"]);
+}
+
+fn assert_written_file(bytes: &[u8], small: bool) {
+    assert_compound_file(bytes, small);
+    let root = store::read(bytes).unwrap();
+    assert!(root.strong(pid::ROOT_META_DICTIONARY).is_some());
+    let header = root.strong(pid::ROOT_HEADER).unwrap();
+    let content = assert_header(header);
+    let dict = header.strong(pid::DICTIONARY).unwrap();
+    let definitions = Definitions {
+        data: keys(dict, pid::DATA_DEFINITIONS),
+        operations: keys(dict, pid::OPERATION_DEFINITIONS),
+        interpolation: keys(dict, pid::INTERPOLATION_DEFINITIONS),
+        containers: keys(dict, pid::CONTAINER_DEFINITIONS),
+        parameters: keys(dict, pid::PARAMETER_DEFINITIONS),
+    };
+    let mobs = content.objs(pid::MOBS);
+    let comp = assert_mob_set(content, mobs);
+    for mob in mobs {
+        assert_mob(mob, mobs, &definitions);
+    }
+    assert_composition(comp);
+}
+
+fn assert_compound_file(bytes: &[u8], small: bool) {
+    let cf = filmcraft_cfb::CompoundFile::open(bytes).unwrap();
+    assert_eq!(cf.version, if small { 3 } else { 4 });
+    assert_eq!(cf.root().clsid, ids::ROOT);
+    let references = cf.read_path("referenced properties").unwrap();
+    let pids: Vec<u16> = references[7..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    assert!(pids.windows(3).any(|w| w == path::DATA_DEFS));
+    let header = cf.find("Header-2").unwrap();
+    assert_eq!(cf.entries[header].clsid, cls::HEADER);
+    assert!(cf.read_path("Header-2/properties").unwrap().starts_with(&[0x4C, 0x20]));
+}
+
+fn assert_header(header: &Obj) -> &Obj {
+    for req in [pid::BYTE_ORDER, pid::LAST_MODIFIED, pid::CONTENT, pid::DICTIONARY, pid::VERSION, pid::IDENTIFICATION_LIST, pid::OBJECT_MODEL_VERSION] {
+        assert!(header.get(req).is_some(), "Header property {req:#06x}");
+    }
+    assert_eq!(header.auid(pid::OPERATIONAL_PATTERN), Some(def::OP_EDIT_PROTOCOL));
+    let ident = &header.objs(pid::IDENTIFICATION_LIST)[0];
+    for req in [pid::COMPANY_NAME, pid::PRODUCT_NAME, pid::PRODUCT_VERSION_STRING, pid::PRODUCT_ID, pid::DATE, pid::GENERATION_AUID] {
+        assert!(ident.get(req).is_some(), "Identification property {req:#06x}");
+    }
+    header.strong(pid::CONTENT).unwrap()
+}
+
+struct Definitions {
+    data: HashSet<Vec<u8>>,
+    operations: HashSet<Vec<u8>>,
+    interpolation: HashSet<Vec<u8>>,
+    containers: HashSet<Vec<u8>>,
+    parameters: HashSet<Vec<u8>>,
+}
+
+fn assert_mob_set<'a>(content: &Obj, mobs: &'a [Obj]) -> &'a Obj {
+    let mob_ids: Vec<[u8; 32]> = mobs.iter().map(|m| m.mob_id(pid::MOB_ID).unwrap()).collect();
+    assert_eq!(mob_ids.iter().collect::<HashSet<_>>().len(), mob_ids.len(), "unique mob ids");
+    assert!(matches!(content.get(pid::MOBS), Some(Value::StrongSet(_, k)) if *k == pid::MOB_ID));
+    let compositions: Vec<&Obj> = mobs.iter().filter(|m| m.class == cls::COMPOSITION_MOB).collect();
+    assert_eq!(compositions.len(), 1);
+    assert_eq!(compositions[0].auid(pid::USAGE_CODE), Some(def::USAGE_TOP_LEVEL));
+    assert_eq!(mobs.iter().filter(|m| m.class == cls::MASTER_MOB).count(), 1);
+    assert_eq!(mobs.iter().filter(|m| m.class == cls::SOURCE_MOB).count(), 3, "picture file, sound file, tape");
+    compositions[0]
+}
 
         // object level
         let root = store::read(&bytes).unwrap();
@@ -394,4 +518,29 @@ fn premiere_style_layers_and_nested_compositions_are_read() {
     assert_eq!((nest.start, nest.duration, nest.source_in), (r.tick_of(10), r.tick_of(40), r.tick_of(12)));
     assert_eq!(nest.link, q.audio_tracks[0].items[0].link);
     assert!(nest.link.is_some());
+}
+
+#[test]
+fn audio_tracks_keep_their_names() {
+    // A track named as a role (what a sound editor's DAW should show), whole and broken out.
+    let (mut p, s) = project();
+    p.sequence_mut(s).unwrap().audio_tracks[0].name = "Dialogue.Dialogue-1".into();
+    let names = |p: &Project, opts: &AafOptions| {
+        let (bytes, _) = export(p, s, opts).unwrap();
+        let (imported, _, _) = import(&bytes, &ImportOptions::default()).unwrap();
+        let seq = imported.project.sequence(imported.sequences[0]).unwrap();
+        seq.audio_tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&p, &AafOptions::default()), ["Dialogue.Dialogue-1"]);
+    let mut broken = AafOptions::default();
+    broken.media.breakout_to_mono = true;
+    assert_eq!(names(&p, &broken), ["Dialogue.Dialogue-1 L", "Dialogue.Dialogue-1 R"]);
+    // No name: written numbered (`A1`), as before, and read back with the reader's own name.
+    p.sequence_mut(s).unwrap().audio_tracks[0].name.clear();
+    assert_eq!(names(&p, &AafOptions::default()), ["Audio 1"], "the reader's own name");
+    // Names that start with a character of more than one byte come back as they are.
+    for name in ["é", "音声", "🎤 Dialogue", "Ä1"] {
+        p.sequence_mut(s).unwrap().audio_tracks[0].name = name.into();
+        assert_eq!(names(&p, &AafOptions::default()), [name]);
+    }
 }
