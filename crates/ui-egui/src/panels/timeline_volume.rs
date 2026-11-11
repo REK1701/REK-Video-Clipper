@@ -307,7 +307,7 @@ pub fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
                     icons::paint(&ui.painter().with_clip_rect(area), Rect::from_center_size(c, vec2(9.0, 9.0)), Icon::Keyframe, Color32::WHITE);
                     ui.ctx().set_cursor_icon(CursorIcon::Move);
                 }
-                if resp.drag_started_by(egui::PointerButton::Primary)
+                if resp.drag_started()
                     && let Some(p) = pointer
                 {
                     next = Some(KeyDrag { clip: it.id, index: i, grab: p - c, begun: false });
@@ -370,7 +370,6 @@ mod tests {
 
     fn clip(speed: f64, reverse: bool) -> TrackItem {
         TrackItem {
-            custom_label_color: None,
             id: ClipId(1),
             item: ItemId(1),
             name: String::new(),
@@ -391,7 +390,6 @@ mod tests {
             essential: None,
             multicam: None,
             time_interpolation: Default::default(),
-            maintain_pitch: false,
             hold_filters: false,
             field_options: None,
             source_channels: Vec::new(),

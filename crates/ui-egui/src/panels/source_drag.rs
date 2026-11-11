@@ -76,7 +76,7 @@ pub fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect) {
         if response.dragged() {
             ui.ctx().set_cursor_icon(drag_cursor);
         }
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if response.drag_started() {
             begin(app, ui, video, audio);
         }
         // a click (not a drag) chooses what the Source monitor shows: the picture, the waveform of

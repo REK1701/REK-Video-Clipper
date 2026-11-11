@@ -62,24 +62,12 @@ pub struct BarSpan {
 /// Which segments a render command picks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderMode {
-    /// Red segments in In/Out (Enter), as in Premiere: yellow ones should play in real time, and
-    /// rendering them too can take hours of encoding on a long sequence (#1220).
+    /// Red and yellow segments in In/Out (Enter).
     EffectsInToOut,
     /// Every segment in In/Out, including no-bar ones.
     InToOut,
     /// Segments showing a selected clip.
     Selection,
-}
-
-impl RenderMode {
-    /// Whether this mode renders a segment whose playback needs `need` (In/Out and the selection
-    /// aside).
-    pub fn renders(self, need: Need) -> bool {
-        match self {
-            RenderMode::EffectsInToOut => need == Need::Render,
-            RenderMode::InToOut | RenderMode::Selection => true,
-        }
-    }
 }
 
 type Memo = (Arc<Project>, ItemId, Arc<Vec<Segment>>);
@@ -701,8 +689,9 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     let segs = store.segments(&s.project, seq);
     let selection: HashSet<_> = s.state.selection.iter().copied().collect();
     let mut todo: Vec<Todo> = Vec::new();
-    for g in segs.iter().filter(|g| mode.renders(g.need)) {
+    for g in segs.iter() {
         let (a, b) = match mode {
+            RenderMode::EffectsInToOut if g.need == Need::None => continue,
             RenderMode::EffectsInToOut | RenderMode::InToOut => rel_range(g, rate, &range),
             RenderMode::Selection if g.clips.iter().any(|c| selection.contains(c)) => (0, g.frames.max(0)),
             RenderMode::Selection => continue,
@@ -712,11 +701,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
         }
     }
     if todo.is_empty() {
-        s.toast(if mode == RenderMode::EffectsInToOut {
-            "Nothing to render: no red segments without previews between In and Out"
-        } else {
-            "Nothing to render: previews are up to date"
-        });
+        s.toast("Nothing to render: previews are up to date");
         return Ok(json!({"job": null, "segments": 0}));
     }
     std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("preview folder {}: {e}", dir.display())))?;
@@ -731,9 +716,8 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     job.progress.total.store(frames.max(1) as u64, Ordering::Relaxed);
     store.set_plan(Some(RenderPlan { job: id, rate, spans: todo.iter().map(|t| (t.seg.first_frame.saturating_add(t.off), t.len)).collect() }));
     let project = s.project.clone();
-    // Previews are cached by content and reused with proxies on or off: always full resolution,
-    // from their own copies of the files so the monitors keep their decoders.
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
+    // Previews are cached by content and reused with proxies on or off: always full resolution.
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
     let run = move || {
@@ -839,7 +823,7 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let job = crate::Job { id, label: "Rendering audio previews".into(), progress: Default::default(), result: Default::default() };
     job.progress.total.store(total.max(1) as u64, Ordering::Relaxed);
     let project = s.project.clone();
-    let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
+    let provider = s.media.full_res_provider(project.clone(), s.services.clone());
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let nseg = todo.len();
     let run = move || {

@@ -38,12 +38,12 @@ pub fn url_for(command: &str) -> Option<&'static str> {
     ALL.iter().find(|(id, _, _)| *id == command).map(|(_, _, u)| *u)
 }
 
-/// What a Help menu item does, shown when the pointer rests on it: just the address a link opens
-/// in the web browser, or what an item that stays inside FilmCraft does.
+/// What a Help menu item does, shown when the pointer rests on it: the address a link opens in
+/// the web browser, or that the item stays inside FilmCraft.
 pub fn menu_hint(command: &str) -> Option<String> {
     let url = if command == "help.filmcraftHelp" { Some(crate::panels::keyboard::HELP_URL) } else { url_for(command) };
     if let Some(url) = url {
-        return Some(url.to_string());
+        return Some(tlf!("Opens in your web browser: {url}", url));
     }
     Some(
         match command {
@@ -213,11 +213,12 @@ mod tests {
 
     #[test]
     fn help_menu_items_say_where_they_go() {
-        // links show just their address; the other Help items say what they do instead
+        // links name their address; the other Help items say what they do instead
         for (id, _, url) in ALL {
-            assert_eq!(menu_hint(id).as_deref(), Some(url), "{id}");
+            let hint = menu_hint(id).unwrap();
+            assert!(hint.contains(url) && hint.contains("web browser"), "{id}: {hint}");
         }
-        assert_eq!(menu_hint("help.filmcraftHelp").as_deref(), Some(crate::panels::keyboard::HELP_URL));
+        assert!(menu_hint("help.filmcraftHelp").unwrap().contains(crate::panels::keyboard::HELP_URL));
         let help_items: Vec<String> = crate::menus::menu_items(&crate::FilmcraftApp::new(filmcraft_engine::Session::default()))
             .into_iter()
             .filter(|it| it.path.first().map(String::as_str) == Some("Help"))
@@ -227,7 +228,7 @@ mod tests {
         for id in &help_items {
             let hint = menu_hint(id).unwrap_or_else(|| panic!("{id} has no hover hint"));
             let link = url_for(id).is_some() || id == "help.filmcraftHelp";
-            assert_eq!(hint.starts_with("https://"), link, "{id}: {hint}");
+            assert_eq!(hint.contains("web browser"), link, "{id}: {hint}");
         }
         assert_eq!(menu_hint("edit.undo"), None);
     }
