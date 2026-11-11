@@ -1024,7 +1024,7 @@ impl<P: Pixel> Core<P> {
         }
         if !self.sei_sent {
             self.sei_sent = true;
-            let text = format!("filmcraft-h264enc {} - clean-room H.264 encoder - options: {}", env!("CARGO_PKG_VERSION"), self.options());
+            let text = format!("filmcraft-h264enc {} - clean-room H.264 encoder - options: {}", ENCODER_TAG_VERSION, self.options());
             nals.push(nal::nal(0, NAL_SEI, &nal::sei_user_data_rbsp(&text)));
             if self.cfg.mastering_display.is_some() || self.cfg.content_light.is_some() {
                 nals.push(nal::nal(0, NAL_SEI, &nal::sei_hdr_rbsp(self.cfg.mastering_display.as_ref(), self.cfg.content_light)));
@@ -1262,3 +1262,8 @@ mod tests {
         assert!(again.iter().all(|mb| format!("{mb:?}") == want));
     }
 }
+
+/// The version in the encoder's SEI text. It is the encoder's own, not the application's: the text's
+/// length changes the bytes rate control counts, so an application version of another length
+/// (1.9 to 1.10, 1.99 to 2.0) would otherwise change what a CBR or VBR export codes.
+const ENCODER_TAG_VERSION: &str = "0.17.0";
