@@ -285,22 +285,19 @@ impl AviSource {
             if codec == VCodec::H264
                 && let Some(si) = vstream
             {
-                let heads = |n: usize| -> Vec<Vec<u8>> {
-                    vframes
-                        .iter()
-                        .take(n)
-                        .map(|f| {
-                            file.streams
-                                .get(si)
-                                .and_then(|s| s.chunks.get(f.chunk))
-                                .and_then(|c| filmcraft_media::reader::read_range(&*bytes.0, c.offset, (c.size as usize).min(8 << 10)).ok())
-                                .unwrap_or_default()
-                        })
-                        .collect()
+                // read one picture's head at a time: collecting them all would hold 8 KiB per indexed frame
+                let heads = |n: usize| {
+                    vframes.iter().take(n).map(|f| {
+                        file.streams
+                            .get(si)
+                            .and_then(|s| s.chunks.get(f.chunk))
+                            .and_then(|c| filmcraft_media::reader::read_range(&*bytes.0, c.offset, (c.size as usize).min(8 << 10)).ok())
+                            .unwrap_or_default()
+                    })
                 };
                 let reorders = |p: &[i64]| p.windows(2).any(|w| w[1] < w[0]);
-                if crate::mxf::avc_presentation_order(&heads(300)).is_some_and(|p| reorders(&p))
-                    && let Some(ranks) = crate::mxf::avc_presentation_order(&heads(vframes.len()))
+                if crate::mxf::avc_presentation_order(heads(300)).is_some_and(|p| reorders(&p))
+                    && let Some(ranks) = crate::mxf::avc_presentation_order(heads(vframes.len()))
                 {
                     // the pictures keep the slots they occupy (empty drop-frame chunks between them
                     // stay), shown in their presentation order
@@ -338,6 +335,7 @@ impl AviSource {
                 has_alpha: false,
                 bitrate,
                 hdr: None,
+                color_assumed: Some(crate::stream_color::assumed(&[])),
             });
             vcodec = codec;
         }
