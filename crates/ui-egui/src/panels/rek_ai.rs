@@ -75,6 +75,16 @@ impl AiUi {
         }
     }
 
+    /// The user chose this model: use it now and again next time.
+    pub(crate) fn choose_model(&mut self, name: String) {
+        if self.model != name {
+            if !self.scan_off {
+                llm::save_last_model(&name);
+            }
+            self.model = name;
+        }
+    }
+
     /// Pretend no model files exist and stop looking for them (a test of the no-model case must not depend on the machine's models).
     pub fn use_no_models(&mut self) {
         self.models.clear();
@@ -133,7 +143,9 @@ fn scan_models(ai: &mut AiUi) {
     }
     ai.models = models;
     if !ai.models.iter().any(|m| m.name == ai.model) {
-        ai.model = llm::default_model(&ai.models).map(|m| m.name.clone()).unwrap_or_default();
+        // the model chosen last time, else the app's default
+        let last = if ai.scan_off { None } else { llm::load_last_model() };
+        ai.model = llm::starting_model(&ai.models, last.as_deref()).map(|m| m.name.clone()).unwrap_or_default();
     }
     ai.last_scan = Some(std::time::Instant::now());
 }
@@ -336,6 +348,76 @@ enum Act {
     Add(ItemId, Match),
 }
 
+/// The model controls the AI Transcript Scanner and Generate Title Cards tabs share, at the foot of each: which model, Load /
+/// Reload, what the model is doing, and the Models and graphics card page. Returns whether Load / Reload was pressed (the caller
+/// starts the load with [`load_model`]).
+pub(crate) fn model_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, width: f32) -> bool {
+    let t = app.tokens;
+    let busy = app.rek.ai.is_busy();
+    let loaded = app.rek.ai.server.is_some();
+    let mut do_load = false;
+    let (row, _) = ui.allocate_exact_size(vec2(width, 26.0), egui::Sense::hover());
+    let pick_w = row.width() - 104.0;
+    let picker = egui::Rect::from_min_size(row.min + vec2(0.0, 2.0), vec2(pick_w, 22.0));
+    let label = {
+        let m = &app.rek.ai.model;
+        let keep = ((pick_w - 36.0) / 6.5).max(8.0) as usize;
+        if m.is_empty() {
+            "No model found".to_string()
+        } else if m.chars().count() > keep {
+            format!("{}...", m.chars().take(keep.saturating_sub(3)).collect::<String>())
+        } else {
+            m.clone()
+        }
+    };
+    let presp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::unique("rek-ai-model"));
+    app.auto.add("rek.ai.model", picker, "AI model");
+    egui::Popup::menu(&presp).show(|ui| {
+        let ai = &mut app.rek.ai;
+        for m in ai.models.clone() {
+            if ui.selectable_label(ai.model == m.name, format!("{}  ({} MB)", m.name, m.size_mb)).clicked() {
+                ai.choose_model(m.name);
+            }
+        }
+    });
+    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(row.max.x - 98.0, row.min.y), vec2(98.0, 26.0))));
+    let txt = if loaded { "Reload" } else { "Load model" };
+    let b = pill(&mut bui, &t, txt, Kind::Normal, !busy && !app.rek.ai.model.is_empty());
+    app.auto.add("rek.ai.load", b.rect, txt);
+    if b.clicked() {
+        do_load = true;
+    }
+    if app.rek.ai.models.is_empty() {
+        let dirs: Vec<String> = model_folders().iter().map(|d| d.display().to_string()).collect();
+        ui.add(egui::Label::new(RichText::new(format!("No AI model (.gguf file) found. Put one in:\n{}", dirs.join("\n"))).size(12.0).color(t.danger)).wrap());
+    } else if let Some(job) = &app.rek.ai.job {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.add(egui::Label::new(RichText::new(format!("{} (a large model can take a minute)", job.message)).size(12.0).color(t.text_dim)).truncate());
+        });
+    } else {
+        let (status, col) = if loaded {
+            (format!("Ready - running on {}", app.rek.ai.server_info().unwrap_or_default()), t.go_fill)
+        } else {
+            ("Loads when you ask".to_string(), t.text_dim)
+        };
+        ui.add(egui::Label::new(RichText::new(status).size(12.0).color(col)).truncate());
+    }
+    let b = pill(ui, &t, "Models and graphics card", Kind::Normal, true);
+    app.auto.add("rek.ai.models", b.rect, "Get models and choose the graphics card");
+    if b.clicked() {
+        app.rek.ai.mdl.open = true;
+    }
+    ui.add_space(4.0);
+    do_load
+}
+
+/// A fresh start of the model: drop whatever is running and load the chosen one (Load model / Reload).
+pub(crate) fn load_model(app: &mut FilmcraftApp) {
+    app.rek.ai.server = None;
+    start_job(app, None);
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let t = app.tokens;
     app.rek.ai.refresh_models();
@@ -344,14 +426,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         return;
     }
     let busy = app.rek.ai.job.is_some();
-    let loaded = app.rek.ai.server.is_some();
     let pad = 10.0;
     let inner = rect.shrink2(vec2(pad, 2.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     let ui = &mut child;
     let mut act: Option<Act> = None;
     let mut do_send = false;
-    let mut do_load = false;
     let mut do_stop = false;
 
     // ---- chat (top), prompt box, then the model controls (bottom)
@@ -471,60 +551,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     });
     ui.add_space(6.0);
     // ---- model row, status and the models page (bottom)
-    let (row, _) = ui.allocate_exact_size(vec2(inner.width(), 26.0), egui::Sense::hover());
-    let pick_w = row.width() - 104.0;
-    let picker = egui::Rect::from_min_size(row.min + vec2(0.0, 2.0), vec2(pick_w, 22.0));
-    let label = {
-        let m = &app.rek.ai.model;
-        let keep = ((pick_w - 36.0) / 6.5).max(8.0) as usize;
-        if m.is_empty() {
-            "No model found".to_string()
-        } else if m.chars().count() > keep {
-            format!("{}...", m.chars().take(keep.saturating_sub(3)).collect::<String>())
-        } else {
-            m.clone()
-        }
-    };
-    let presp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::unique("rek-ai-model"));
-    app.auto.add("rek.ai.model", picker, "AI model");
-    egui::Popup::menu(&presp).show(|ui| {
-        let ai = &mut app.rek.ai;
-        for m in ai.models.clone() {
-            if ui.selectable_label(ai.model == m.name, format!("{}  ({} MB)", m.name, m.size_mb)).clicked() {
-                ai.model = m.name;
-            }
-        }
-    });
-    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(row.max.x - 98.0, row.min.y), vec2(98.0, 26.0))));
-    let txt = if loaded { "Reload" } else { "Load model" };
-    let b = pill(&mut bui, &t, txt, Kind::Normal, !busy && !app.rek.ai.model.is_empty());
-    app.auto.add("rek.ai.load", b.rect, txt);
-    if b.clicked() {
-        do_load = true;
-    }
-    if app.rek.ai.models.is_empty() {
-        let dirs: Vec<String> = model_folders().iter().map(|d| d.display().to_string()).collect();
-        ui.add(egui::Label::new(RichText::new(format!("No AI model (.gguf file) found. Put one in:\n{}", dirs.join("\n"))).size(12.0).color(t.danger)).wrap());
-    } else if busy {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            let msg = app.rek.ai.job.as_ref().map(|j| j.message.clone()).unwrap_or_default();
-            ui.add(egui::Label::new(RichText::new(format!("{msg} (a large model can take a minute)")).size(12.0).color(t.text_dim)).truncate());
-        });
-    } else {
-        let (status, col) = if loaded {
-            (format!("Ready - running on {}", app.rek.ai.server_info().unwrap_or_default()), t.go_fill)
-        } else {
-            ("Loads when you ask".to_string(), t.text_dim)
-        };
-        ui.add(egui::Label::new(RichText::new(status).size(12.0).color(col)).truncate());
-    }
-    let b = pill(ui, &t, "Models and graphics card", Kind::Normal, true);
-    app.auto.add("rek.ai.models", b.rect, "Get models and choose the graphics card");
-    if b.clicked() {
-        app.rek.ai.mdl.open = true;
-    }
-    ui.add_space(4.0);
+    let do_load = model_controls(app, ui, inner.width());
 
     let _ = Color32::WHITE;
 
@@ -533,9 +560,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         j.cancel.store(true, Ordering::Relaxed);
     }
     if do_load {
-        // a fresh start: drop whatever is running and load the chosen model
-        app.rek.ai.server = None;
-        start_job(app, None);
+        load_model(app);
     }
     if do_send {
         send(app);

@@ -1,4 +1,4 @@
-//! Generate Title Cards: a window that proposes animated full-screen cards for the key moments of the
+//! Generate Title Cards: a tab of the Text panel (under the AI Transcript Scanner, with the same model choice at its foot) that proposes animated full-screen cards for the key moments of the
 //! narration (from the sequence's transcript), lets the wording be changed and cards be left out, and
 //! then puts the chosen ones on a "Title Cards" video track. The cards are ordinary graphic clips: they
 //! are edited afterwards in Essential Graphics or the Legacy Title Designer.
@@ -28,7 +28,8 @@ use crate::panels::rek::{Kind, pill};
 /// State of the window (lives in `RekUi::cards`).
 #[derive(Default)]
 pub struct CardsUi {
-    pub open: bool,
+    /// The first proposals (the rules') have been made.
+    started: bool,
     proposals: Vec<Proposal>,
     /// What to tell the user above the list (no transcript, nothing found, what the model said went wrong).
     message: String,
@@ -74,14 +75,17 @@ struct Job {
 /// The most tokens the model may write for one part of the narration (a part is asked for about 20 cards, with room).
 const REPLY_TOKENS: u32 = 3200;
 
-/// Open the window with fresh proposals for the active sequence.
+/// Bring up the Title Cards tab of the Text panel with fresh proposals for the active sequence.
 pub fn open(app: &mut FilmcraftApp) {
     if app.session.active_sequence().is_none() {
         app.ui.status = "Open a sequence first: title cards are made from its narration.".into();
         return;
     }
-    app.rek.cards.open = true;
-    refresh(app);
+    crate::panels::rek::show_text_tab(app, "Title Cards");
+    app.rek.cards.started = true;
+    if app.rek.cards.job.is_none() {
+        refresh(app);
+    }
 }
 
 /// The proposals as the window lists them: the main wording first (the number before what it counts, the first line before the second).
@@ -277,9 +281,8 @@ fn when(app: &FilmcraftApp, ticks: i64) -> String {
 }
 
 /// Put the chosen cards on the Timeline.
-fn add(app: &mut FilmcraftApp, st: &CardsUi) -> bool {
-    let cards: Vec<Value> = st
-        .proposals
+fn add(app: &mut FilmcraftApp, proposals: &[Proposal]) -> bool {
+    let cards: Vec<Value> = proposals
         .iter()
         .filter(|p| p.on)
         .map(|p| {
@@ -308,127 +311,158 @@ fn add(app: &mut FilmcraftApp, st: &CardsUi) -> bool {
     }
 }
 
-/// The window. Called every frame.
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    poll(app, ctx);
-    if !app.rek.cards.open {
-        // closed (or never opened): the model's work is not wanted any more
-        if app.rek.cards.job.is_some() {
-            stop_ai(app);
-        }
+/// The Title Cards tab of the Text panel. Called every frame while the tab is showing.
+pub fn show_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
+    app.rek.ai.refresh_models();
+    // the models page (shared with the AI Transcript Scanner tab) replaces the tab until it is closed
+    if app.rek.ai.mdl.open {
+        crate::panels::rek_models::show(app, ui, rect);
         return;
     }
-    app.rek.ai.refresh_models();
+    // the first time the tab is looked at, the rules' proposals are made
+    if !app.rek.cards.started && app.rek.cards.job.is_none() {
+        app.rek.cards.started = true;
+        if app.session.active_sequence().is_some() {
+            refresh(app);
+        }
+    }
     let can_ask = app.rek.ai.server_info().is_some() || app.rek.ai.selected_model().is_some();
     let mut st = std::mem::take(&mut app.rek.cards);
     let t = app.tokens;
-    let (mut open, mut do_add, mut do_refresh, mut do_ask, mut do_stop) = (true, false, false, false, false);
+    let (mut do_add, mut do_refresh, mut do_ask, mut do_stop) = (false, false, false, false);
     let times: Vec<String> = st.proposals.iter().map(|p| when(app, p.card["start"].as_i64().unwrap_or(0))).collect();
-    egui::Window::new("Generate Title Cards").id(egui::Id::unique("rek-title-cards")).open(&mut open).collapsible(false).default_width(720.0).show(ctx, |ui| {
-        ui.label(
+    let inner = rect.shrink2(vec2(10.0, 2.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(rect);
+    let ui = &mut child;
+    ui.add_space(4.0);
+    ui.add(
+        egui::Label::new(
             RichText::new("Full-screen cards for the key moments of the narration, made from the sequence's transcript. Choose the ones you want and change their wording; they go on a Title Cards track and can be edited like any title.")
+                .size(12.0)
                 .color(t.text_dim),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            match &st.job {
-                Some(job) => {
-                    let r = pill(ui, &t, "Stop", Kind::Stop, true);
-                    app.auto.add("cards.ai.stop", r.rect, "Stop");
-                    do_stop = r.clicked();
-                    let m = ui.label(RichText::new(&job.message).color(t.text_dim));
-                    app.auto.add("cards.ai.message", m.rect, &job.message);
-                }
-                None => {
-                    let r = pill(ui, &t, "Scan", Kind::Go, can_ask);
-                    app.auto.add("cards.ai", r.rect, "Scan");
-                    do_ask = r.clicked() && can_ask;
-                    // how many cards the AI is asked for
-                    ui.label(RichText::new("Cards:").color(t.text_dim));
-                    let current = st.density;
-                    let combo = craft_ui::ComboBox::from_id_salt("cards-density").selected_text(current.label()).width(110.0).show_ui(ui, |ui| {
-                        for d in Density::ALL {
-                            ui.selectable_value(&mut st.density, d, d.label());
-                        }
-                    });
-                    app.auto.add("cards.density", combo.response.rect, current.label());
-                    let who = ui.label(RichText::new(format!("Proposed by {}", if st.source.is_empty() { "rules" } else { st.source })).color(t.text_dim));
-                    app.auto.add("cards.source", who.rect, st.source);
-                }
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        match &st.job {
+            Some(job) => {
+                let r = pill(ui, &t, "Stop", Kind::Stop, true);
+                app.auto.add("cards.ai.stop", r.rect, "Stop");
+                do_stop = r.clicked();
+                let m = ui.label(RichText::new(&job.message).color(t.text_dim));
+                app.auto.add("cards.ai.message", m.rect, &job.message);
             }
-        });
-        if st.job.is_none() {
-            ui.label(RichText::new(format!("The AI is asked for {}.", st.density.hint())).small().color(t.text_dim));
-        }
-        if !can_ask && st.job.is_none() {
-            ui.label(RichText::new("The AI needs a model: add one on the Models page of the AI Transcript Scanner (Text panel). The rules, which need no model, find only figures and short sentences.").small().color(t.text_dim));
-        }
-        ui.add_space(4.0);
-        if st.proposals.is_empty() || !st.message.is_empty() {
-            let msg = if !st.message.is_empty() {
-                st.message.as_str()
-            } else {
-                "No moments for cards were found in the transcript."
-            };
-            let r = ui.label(msg);
-            app.auto.add("cards.message", r.rect, msg);
-        }
-        ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-            for (i, p) in st.proposals.iter_mut().enumerate() {
-                egui::Frame::new().fill(t.field_bg).corner_radius(8.0).inner_margin(Margin::same(8)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let r = ui.checkbox(&mut p.on, "");
-                        app.auto.add(&format!("cards.row.{i}"), r.rect, "Use this card");
-                        ui.label(RichText::new(kind_label(p.card["kind"].as_str().unwrap_or(""))).strong().color(t.go_fill));
-                        let dur = Tick(p.card["duration"].as_i64().unwrap_or(0)).seconds();
-                        let at = times.get(i).map(String::as_str).unwrap_or("");
-                        ui.label(RichText::new(format!("{at}  ·  {dur:.1} s")).color(t.text_dim));
-                    });
-                    for (k, v) in p.values.iter_mut() {
-                        ui.horizontal(|ui| {
-                            ui.add_sized(vec2(70.0, 20.0), egui::Label::new(RichText::new(k.replace('_', " ")).color(t.text_dim)));
-                            let r = ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY));
-                            app.auto.add(&format!("cards.row.{i}.{k}"), r.rect, k);
-                        });
-                    }
-                    let said = p.card["text"].as_str().unwrap_or("");
-                    if !said.is_empty() {
-                        ui.label(RichText::new(format!("“{said}”")).italics().small().color(Color32::from_gray(150)));
+            None => {
+                let r = pill(ui, &t, "Scan", Kind::Go, can_ask);
+                app.auto.add("cards.ai", r.rect, "Scan");
+                do_ask = r.clicked() && can_ask;
+                // how many cards the AI is asked for
+                ui.label(RichText::new("Cards:").color(t.text_dim));
+                let current = st.density;
+                let combo = craft_ui::ComboBox::from_id_salt("cards-density").selected_text(current.label()).width(110.0).show_ui(ui, |ui| {
+                    for d in Density::ALL {
+                        ui.selectable_value(&mut st.density, d, d.label());
                     }
                 });
-                ui.add_space(4.0);
+                app.auto.add("cards.density", combo.response.rect, current.label());
+                let who = ui.label(RichText::new(format!("Proposed by {}", if st.source.is_empty() { "rules" } else { st.source })).color(t.text_dim));
+                app.auto.add("cards.source", who.rect, st.source);
             }
-        });
-        ui.add_space(8.0);
-        let chosen = st.proposals.iter().filter(|p| p.on).count();
-        ui.horizontal(|ui| {
-            if ui.button("Select all").clicked() {
-                st.proposals.iter_mut().for_each(|p| p.on = true);
-            }
-            if ui.button("Select none").clicked() {
-                st.proposals.iter_mut().for_each(|p| p.on = false);
-            }
-            let r = ui.button("Refresh");
-            app.auto.add("cards.refresh", r.rect, "Refresh");
-            do_refresh = r.clicked();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = match chosen {
-                    1 => "Add 1 card".to_string(),
-                    n => format!("Add {n} cards"),
-                };
-                let r = pill(ui, &t, &label, Kind::Go, chosen > 0);
-                app.auto.add("cards.add", r.rect, &label);
-                do_add = r.clicked() && chosen > 0;
+        }
+    });
+    if st.job.is_none() {
+        ui.add(egui::Label::new(RichText::new(format!("The AI is asked for {}.", st.density.hint())).small().color(t.text_dim)).wrap());
+    }
+    if !can_ask && st.job.is_none() {
+        ui.add(
+            egui::Label::new(
+                RichText::new("The AI needs a model: add one with Models and graphics card, below. The rules, which need no model, find only figures and short sentences.")
+                    .small()
+                    .color(t.text_dim),
+            )
+            .wrap(),
+        );
+    }
+    ui.add_space(4.0);
+    if st.proposals.is_empty() || !st.message.is_empty() {
+        let msg = if !st.message.is_empty() { st.message.as_str() } else { "No moments for cards were found in the transcript." };
+        let r = ui.add(egui::Label::new(msg).wrap());
+        app.auto.add("cards.message", r.rect, msg);
+    }
+    // the list takes what the add row and the model controls (the same as the AI Transcript Scanner's) leave
+    let foot_h = 36.0 + 84.0;
+    let list_h = (ui.available_height() - foot_h).max(60.0);
+    ScrollArea::vertical().id_salt("cards-list").max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (i, p) in st.proposals.iter_mut().enumerate() {
+            egui::Frame::new().fill(t.field_bg).corner_radius(8.0).inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let r = ui.checkbox(&mut p.on, "");
+                    app.auto.add(&format!("cards.row.{i}"), r.rect, "Use this card");
+                    ui.label(RichText::new(kind_label(p.card["kind"].as_str().unwrap_or(""))).strong().color(t.go_fill));
+                    let dur = Tick(p.card["duration"].as_i64().unwrap_or(0)).seconds();
+                    let at = times.get(i).map(String::as_str).unwrap_or("");
+                    ui.label(RichText::new(format!("{at}  ·  {dur:.1} s")).color(t.text_dim));
+                });
+                for (k, v) in p.values.iter_mut() {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(vec2(70.0, 20.0), egui::Label::new(RichText::new(k.replace('_', " ")).color(t.text_dim)));
+                        let r = ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY));
+                        app.auto.add(&format!("cards.row.{i}.{k}"), r.rect, k);
+                    });
+                }
+                let said = p.card["text"].as_str().unwrap_or("");
+                if !said.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(format!("“{said}”")).italics().small().color(Color32::from_gray(150))).wrap());
+                }
             });
+            ui.add_space(4.0);
+        }
+    });
+    ui.add_space(4.0);
+    let chosen = st.proposals.iter().filter(|p| p.on).count();
+    ui.horizontal(|ui| {
+        if ui.button("All").clicked() {
+            st.proposals.iter_mut().for_each(|p| p.on = true);
+        }
+        if ui.button("None").clicked() {
+            st.proposals.iter_mut().for_each(|p| p.on = false);
+        }
+        let r = ui.button("Refresh");
+        app.auto.add("cards.refresh", r.rect, "Refresh");
+        do_refresh = r.clicked();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = match chosen {
+                1 => "Add 1 card".to_string(),
+                n => format!("Add {n} cards"),
+            };
+            let r = pill(ui, &t, &label, Kind::Go, chosen > 0);
+            app.auto.add("cards.add", r.rect, &label);
+            do_add = r.clicked() && chosen > 0;
         });
     });
-    if do_add && add(app, &st) {
-        open = false;
-    }
+    ui.add_space(6.0);
+    // ---- the model, under the list like the AI Transcript Scanner's (one choice for both tabs)
     app.rek.cards = st;
-    app.rek.cards.open = open;
+    let do_load = crate::panels::rek_ai::model_controls(app, ui, inner.width());
+
+    if do_add {
+        let proposals = std::mem::take(&mut app.rek.cards.proposals);
+        if add(app, &proposals) {
+            // done: the list is cleared so the same cards are not added twice
+            app.rek.cards.message = app.ui.status.clone();
+        } else {
+            app.rek.cards.proposals = proposals;
+        }
+    }
     if do_stop {
         stop_ai(app);
+    }
+    if do_load {
+        crate::panels::rek_ai::load_model(app);
     }
     if do_refresh {
         refresh(app);

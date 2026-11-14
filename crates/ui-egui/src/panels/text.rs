@@ -16,7 +16,7 @@ use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
-const TABS: [&str; 4] = ["Transcript", "AI Transcript Scanner", "Captions", "Graphics"];
+const TABS: [&str; 5] = ["Transcript", "AI Transcript Scanner", "Title Cards", "Captions", "Graphics"];
 
 /// The width a tab label needs: 7 px per character, which the strip was laid out with for Latin
 /// text, or the label as drawn if that is wider (Japanese glyphs are about twice as wide, and a
@@ -74,6 +74,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     ui.data_mut(|d| d.insert_temp(last_tab, app.ui.text_tab.clone()));
     match app.ui.text_tab.as_str() {
         "Captions" => captions(app, ui, body),
+        "Title Cards" => crate::panels::title_cards::show_tab(app, ui, body),
         // "AI Finder" is the tab's old name, in a layout saved before the rename
         "AI Transcript Scanner" | "AI Finder" => crate::panels::rek_ai::show(app, ui, body),
         "Transcript" => crate::panels::transcript_scope::show(app, ui, body),

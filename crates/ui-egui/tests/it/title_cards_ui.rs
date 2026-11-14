@@ -110,8 +110,27 @@ fn the_window_proposes_cards_from_the_transcript_and_adds_the_chosen_ones() {
     assert_eq!(cards.len(), 1, "the one card that was chosen");
     let number = cards[0].effects.iter().find(|e| e.params.get("name").and_then(|p| p.text_ref_at(Tick::ZERO)) == Some("Number")).unwrap();
     assert_eq!(number.params["text"].text_ref_at(Tick::ZERO), Some("$66 MILLION"));
-    assert!(d.label_of("cards.add").is_none(), "the window closed");
+    assert_eq!(d.label_of("cards.add").as_deref(), Some("Add 0 cards"), "the list is cleared, so the same cards are not added twice");
     assert!(d.harness.state().ui.status.contains("1 title cards"), "{}", d.harness.state().ui.status);
+    assert!(d.label_of("cards.message").is_some_and(|m| m.contains("1 title cards")), "the tab says what was done");
+}
+
+#[test]
+fn the_tab_has_the_same_model_controls_as_the_scanner() {
+    let mut d = Driver::demo(true);
+    d.harness.state_mut().rek.ai.use_no_models();
+    d.open_window();
+    assert_eq!(d.harness.state().ui.text_tab, "Title Cards");
+    for id in ["rek.ai.model", "rek.ai.load", "rek.ai.models"] {
+        assert!(d.label_of(id).is_some(), "{id} is under the cards: {:?}", d.elements("rek.ai."));
+    }
+    // and the scanner tab shows the very same controls (one choice for both)
+    d.call("ui.click", json!({"id": "text.tab.AI Transcript Scanner"}));
+    d.frames(4);
+    for id in ["rek.ai.model", "rek.ai.load", "rek.ai.models"] {
+        assert!(d.label_of(id).is_some(), "{id}");
+    }
+    assert!(d.label_of("cards.ai").is_none(), "the cards controls are on their own tab");
 }
 
 #[test]

@@ -41,7 +41,31 @@ pub fn list_models(dir: &Path) -> Vec<ModelFile> {
     out
 }
 
-/// The model to select by default: the Gemma-4 E4B file the user chose for this app if present,
+fn choice_file() -> std::path::PathBuf {
+    crate::paths::app_data_dir().join("llm-model.json")
+}
+
+/// The model file name the user chose last, if any.
+pub fn load_last_model() -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(choice_file()).ok()?).ok()?;
+    v.get("model").and_then(|m| m.as_str()).filter(|s| !s.trim().is_empty()).map(str::to_string)
+}
+
+/// Remember the model the user chose, so the next session starts with it.
+pub fn save_last_model(name: &str) {
+    let path = choice_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, serde_json::json!({ "model": name }).to_string());
+}
+
+/// The model to start with: the one chosen last time if it is still there, else [`default_model`].
+pub fn starting_model<'a>(models: &'a [ModelFile], last: Option<&str>) -> Option<&'a ModelFile> {
+    last.and_then(|n| models.iter().find(|m| m.name == n)).or_else(|| default_model(models))
+}
+
+/// The model to select when none was chosen yet (or the chosen one is gone): the Gemma-4 E4B file the user chose for this app if present,
 /// else the first Gemma, else the first model.
 pub fn default_model(models: &[ModelFile]) -> Option<&ModelFile> {
     let l = |m: &ModelFile| m.name.to_lowercase();
@@ -430,6 +454,19 @@ mod tests {
     fn transcript(n_words: usize) -> Transcript {
         let words: Vec<Word> = (0..n_words).map(|i| Word { t: format!("word{i}"), s: i as f64, e: i as f64 + 0.9 }).collect();
         Transcript::from_words("en", "x", words)
+    }
+
+    #[test]
+    fn the_model_chosen_last_time_is_the_one_started_with() {
+        let file = |n: &str| ModelFile { name: n.into(), path: n.into(), size_mb: 1 };
+        let models = [file("gemma-4-e4b-uncensored.gguf"), file("Qwen3.5-9B.gguf")];
+        // no choice yet: the app's default
+        assert_eq!(starting_model(&models, None).unwrap().name, "gemma-4-e4b-uncensored.gguf");
+        // a choice made earlier wins over the default
+        assert_eq!(starting_model(&models, Some("Qwen3.5-9B.gguf")).unwrap().name, "Qwen3.5-9B.gguf");
+        // a model that was deleted since falls back to the default
+        assert_eq!(starting_model(&models, Some("gone.gguf")).unwrap().name, "gemma-4-e4b-uncensored.gguf");
+        assert!(starting_model(&[], Some("Qwen3.5-9B.gguf")).is_none());
     }
 
     #[test]

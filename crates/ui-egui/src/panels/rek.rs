@@ -188,7 +188,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     crate::panels::rek_ai::poll(app, ctx);
     crate::panels::rek_cc::update(app, ctx);
     crate::panels::titler::show(app, ctx);
-    crate::panels::title_cards::show(app, ctx);
+    crate::panels::title_cards::poll(app, ctx);
     if app.rek.new_open {
         new_project_window(app, ctx);
     }

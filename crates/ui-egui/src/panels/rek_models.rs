@@ -211,7 +211,7 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 m.note = Some((true, format!("Downloaded {name}.")));
                 // use it
                 if let Some(n) = path.file_name() {
-                    app.rek.ai.model = n.to_string_lossy().into_owned();
+                    app.rek.ai.choose_model(n.to_string_lossy().into_owned());
                 }
                 app.rek.ai.rescan();
             }
@@ -619,7 +619,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         app.rek.ai.drop_server();
     }
     if let Some(name) = use_model {
-        app.rek.ai.model = name;
+        app.rek.ai.choose_model(name);
     }
     if let Some(d) = delete {
         let m = &mut app.rek.ai.mdl;
