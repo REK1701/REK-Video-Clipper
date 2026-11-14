@@ -370,3 +370,162 @@ fn without_a_transcript_there_is_nothing_to_plan() {
     assert_eq!(r["placed"], json!([]));
     assert!(s.active_sequence().unwrap().video_tracks.iter().all(|t| t.name != CARDS_TRACK), "no empty track is left");
 }
+
+// ---------------------------------------------------------------------------------- a language model's cards
+
+/// A narration of three sentences, 10 seconds apart: a figure, a place and an event, and a short one.
+fn narration() -> Vec<SeqWord> {
+    let mut w = say(0.0, "The World Bank lent $66 million to the program.");
+    w.extend(say(10.0, "In the Baltic Sea a Russian warship was struck by a missile."));
+    w.extend(say(20.0, "NATO jets scramble."));
+    w
+}
+
+fn chunk() -> AiChunk {
+    ai_chunks(&narration()).remove(0)
+}
+
+#[test]
+fn the_prompt_numbers_every_sentence_with_its_time() {
+    let chunks = ai_chunks(&narration());
+    assert_eq!(chunks.len(), 1);
+    let c = &chunks[0];
+    assert_eq!(c.lines.iter().map(|l| l.number).collect::<Vec<_>>(), [1, 2, 3]);
+    assert!(c.user.contains("1 [0:00] The World Bank lent $66 million to the program."), "{}", c.user);
+    assert!(c.user.contains("2 [0:10] In the Baltic Sea"), "{}", c.user);
+    assert!(c.user.contains("3 [0:20] NATO jets scramble."), "{}", c.user);
+    for must in ["stat", "headline", "statement", "JSON", "never invent"] {
+        assert!(c.user.contains(must), "the prompt says {must}");
+    }
+    assert!(c.system.contains("JSON only"));
+    assert!((2..=20).contains(&c.max_cards));
+    assert!(ai_chunks(&[]).is_empty());
+}
+
+#[test]
+fn a_long_narration_is_asked_about_in_parts_that_cover_every_sentence() {
+    let mut words = Vec::new();
+    for i in 0..600 {
+        words.extend(say(i as f64 * 6.0, "The committee met on Tuesday to discuss the long proposal at some length."));
+    }
+    let chunks = ai_chunks(&words);
+    assert!(chunks.len() > 3, "{} parts", chunks.len());
+    let numbers: Vec<usize> = chunks.iter().flat_map(|c| c.lines.iter().map(|l| l.number)).collect();
+    assert_eq!(numbers, (1..=600).collect::<Vec<_>>(), "every sentence once, in order, numbered over the whole narration");
+    for c in &chunks {
+        assert!(c.user.len() < 14_000, "a part is no bigger than a model can be given: {}", c.user.len());
+        assert!((2..=20).contains(&c.max_cards));
+    }
+}
+
+#[test]
+fn a_reply_becomes_cards_with_the_transcripts_times() {
+    let c = chunk();
+    let reply = r#"Here are my picks:
+```json
+{"cards": [
+  {"line": 1, "kind": "stat", "number": "$66 MILLION", "label": "WORLD BANK LOAN TO THE PROGRAM"},
+  {"line": 2, "kind": "headline", "line1": "THE BALTIC SEA", "line2": "A RUSSIAN WARSHIP IS STRUCK"},
+  {"line": 3, "kind": "statement", "text": "NATO JETS SCRAMBLE"}
+]}
+```"#;
+    let cards = parse_ai_reply(reply, &c);
+    assert_eq!(cards.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["stat", "headline", "statement"]);
+    assert_eq!(cards[0].template, STAT);
+    assert_eq!(cards[0].values["number"], "$66 MILLION");
+    assert_eq!(cards[0].values["label"], "WORLD BANK LOAN TO THE PROGRAM");
+    assert_eq!(cards[1].template, filmcraft_project::gtemplate_cards::HEADLINE);
+    assert_eq!((cards[1].values["line1"].as_str(), cards[1].values["line2"].as_str()), ("THE BALTIC SEA", "A RUSSIAN WARSHIP IS STRUCK"));
+    assert_eq!(cards[2].template, STATEMENT);
+    // times are the transcript's, never the model's: the number card starts as "$66" is said, the others with their sentence
+    let n = narration();
+    assert_eq!(cards[0].start, n[4].start - sec(0.15));
+    assert_eq!(cards[1].start, c.lines[1].start);
+    assert_eq!(cards[2].start, c.lines[2].start);
+    assert_eq!(cards[0].text, "The World Bank lent $66 million to the program.");
+    for card in &cards {
+        assert!(card.duration >= sec(1.8) && card.duration <= sec(5.0), "{:?}", card.duration);
+    }
+}
+
+#[test]
+fn what_does_not_hold_up_is_left_out() {
+    let c = chunk();
+    let one = |item: &str| parse_ai_reply(&format!(r#"{{"cards":[{item}]}}"#), &c);
+    assert_eq!(one(r#"{"line":1,"kind":"stat","number":"$66 MILLION"}"#).len(), 1, "a label is not required");
+    assert_eq!(one(r#"{"line":"3","kind":"statement","text":"NATO JETS SCRAMBLE"}"#).len(), 1, "a line number written as text");
+    assert_eq!(one(r#"{"line":3.0,"kind":"statement","text":"NATO JETS SCRAMBLE"}"#).len(), 1, "or as a float");
+    for (item, why) in [
+        (r#"{"line":9,"kind":"statement","text":"X Y"}"#, "a sentence that is not there"),
+        (r#"{"line":0,"kind":"statement","text":"X Y"}"#, "line zero"),
+        (r#"{"line":-1,"kind":"statement","text":"X Y"}"#, "a negative line"),
+        (r#"{"kind":"statement","text":"X Y"}"#, "no line"),
+        (r#"{"line":3,"kind":"poster","text":"X Y"}"#, "an unknown kind"),
+        (r#"{"line":3,"text":"X Y"}"#, "no kind"),
+        (r#"{"line":3,"kind":"statement"}"#, "no words"),
+        (r#"{"line":3,"kind":"statement","text":"   "}"#, "blank words"),
+        (r#"{"line":3,"kind":"statement","text":"THIS IS FAR TOO LONG FOR ANY CARD TO SHOW AT A READABLE SIZE"}"#, "words far too long"),
+        (r#"{"line":3,"kind":"statement","text":["a","b"]}"#, "words that are a list"),
+        (r#"{"line":2,"kind":"headline","line1":"THE BALTIC SEA"}"#, "a headline without its second line"),
+        (r#"{"line":1,"kind":"stat","label":"WORLD BANK LOAN"}"#, "a figure card without a figure"),
+        (r#"{"line":1,"kind":"stat","number":"$99 MILLION","label":"X"}"#, "a figure that is not in its sentence"),
+        ("42", "an item that is not an object"),
+        ("null", "an item that is null"),
+    ] {
+        assert!(one(item).is_empty(), "{why}: {item}");
+    }
+    // a sentence is used once; the first card for it stands
+    let twice = parse_ai_reply(r#"{"cards":[{"line":3,"kind":"statement","text":"FIRST ONE"},{"line":3,"kind":"statement","text":"SECOND ONE"}]}"#, &c);
+    assert_eq!(twice.len(), 1);
+    assert_eq!(twice[0].values["text"], "FIRST ONE");
+    // a spelled-out figure has no digits to compare: it stands
+    let spelled = say(0.0, "The bank lent sixty six million dollars to the program.");
+    let c2 = ai_chunks(&spelled).remove(0);
+    assert_eq!(parse_ai_reply(r#"{"cards":[{"line":1,"kind":"stat","number":"$66 MILLION"}]}"#, &c2).len(), 1);
+}
+
+#[test]
+fn replies_that_are_not_what_was_asked_for_give_no_cards() {
+    let c = chunk();
+    for reply in
+        ["", "I could not find anything.", "{", "}{", "[[[[", r#"{"cards": "none"}"#, r#"{"cards": null}"#, r#"{"other": []}"#, "true", "[1,2,3]", "\u{0}\u{0}"]
+    {
+        assert!(parse_ai_reply(reply, &c).is_empty(), "{reply:?}");
+    }
+    // an array at the top is read as the list
+    assert_eq!(parse_ai_reply(r#"[{"line":3,"kind":"statement","text":"NATO JETS SCRAMBLE"}]"#, &c).len(), 1);
+    // a huge reply is bounded
+    let many: Vec<String> = (0..5000).map(|_| r#"{"line":3,"kind":"statement","text":"A B"}"#.to_string()).collect();
+    assert!(parse_ai_reply(&format!("[{}]", many.join(",")), &c).len() <= 1);
+}
+
+#[test]
+fn the_models_cards_are_merged_like_the_rules_cards() {
+    let c = chunk();
+    let all = parse_ai_reply(
+        r#"[{"line":1,"kind":"stat","number":"$66 MILLION","label":"WORLD BANK LOAN"},
+            {"line":2,"kind":"headline","line1":"THE BALTIC SEA","line2":"A RUSSIAN WARSHIP IS STRUCK"},
+            {"line":3,"kind":"statement","text":"NATO JETS SCRAMBLE"}]"#,
+        &c,
+    );
+    let merged = merge_ai_plans(all.clone(), &PlanOptions::default());
+    assert_eq!(merged.len(), 3);
+    assert!(merged.windows(2).all(|w| w[0].start < w[1].start), "in time order");
+    let stat_only = merge_ai_plans(all.clone(), &PlanOptions { kinds: vec!["stat".into()], ..Default::default() });
+    assert_eq!(stat_only.len(), 1);
+    assert_eq!(merge_ai_plans(all.clone(), &PlanOptions { max_cards: 2, ..Default::default() }).len(), 2);
+    // two cards for the same moment: the figure wins
+    let mut clash = all[0].clone();
+    clash.kind = "statement".into();
+    clash.template = STATEMENT.into();
+    clash.values = BTreeMap::from([("text".to_string(), "SAME MOMENT".to_string())]);
+    let merged = merge_ai_plans(vec![clash, all[0].clone()], &PlanOptions::default());
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].kind, "stat");
+    // and what they make can be placed
+    let mut s = demo();
+    let list: Vec<Value> =
+        all.iter().map(|c| json!({"template": c.template, "values": c.values, "start": sec(700.0 + c.start.seconds()).0, "duration": c.duration.0})).collect();
+    let r = s.execute("graphics.cards.place", json!({"cards": list})).unwrap();
+    assert_eq!(r["placed"].as_array().unwrap().len(), 3, "{r}");
+}

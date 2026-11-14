@@ -9,7 +9,11 @@ use filmcraft_project::{Transcript, Word};
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
+use rek_clipper::llm::LlmServer;
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 
 struct Driver {
     harness: Harness<'static, FilmcraftApp>,
@@ -118,4 +122,146 @@ fn without_a_transcript_the_window_says_what_to_do() {
     assert!(msg.contains("transcript"), "{msg}");
     assert_eq!(d.label_of("cards.add").as_deref(), Some("Add 0 cards"));
     assert!(d.cards().is_empty());
+}
+
+// ---------------------------------------------------------------------------------- the AI
+
+/// A stand-in for llama-server: answers each chat request with the next of `replies` as `(status, assistant text)` (the last
+/// one repeats), and keeps the request bodies.
+fn mock_model(replies: Vec<(u16, String)>) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let kept = bodies.clone();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut s) = stream else { break };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let (head, len) = loop {
+                let k = s.read(&mut tmp).unwrap_or(0);
+                if k == 0 {
+                    break (buf.len(), 0);
+                }
+                buf.extend_from_slice(&tmp[..k]);
+                if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let text = String::from_utf8_lossy(&buf[..at]).to_lowercase();
+                    let len = text.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                    break (at + 4, len);
+                }
+            };
+            while buf.len() < head + len {
+                let k = s.read(&mut tmp).unwrap_or(0);
+                if k == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..k]);
+            }
+            kept.lock().unwrap().push(String::from_utf8_lossy(&buf[head.min(buf.len())..]).to_string());
+            let (code, text) = replies[n.min(replies.len() - 1)].clone();
+            let body = if code == 200 { json!({"choices": [{"message": {"content": text}}]}).to_string() } else { text };
+            let reply = format!("HTTP/1.1 {code} Reply\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = s.write_all(reply.as_bytes());
+        }
+    });
+    (port, bodies)
+}
+
+impl Driver {
+    /// Frames until `done` says so (the model works on another thread).
+    fn wait_for(&mut self, what: &str, done: impl Fn(&mut Driver) -> bool) {
+        for _ in 0..400 {
+            self.frames(3);
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        panic!("waited for {what}: {:?}", self.elements("cards."));
+    }
+}
+
+#[test]
+fn the_ai_chooses_the_cards_and_the_times_stay_the_transcripts() {
+    let reply = json!({"cards": [
+        {"line": 1, "kind": "stat", "number": "$66 MILLION", "label": "WORLD BANK LOAN TO THE PROGRAM"},
+        {"line": 2, "kind": "statement", "text": "NATO JETS SCRAMBLE", "start": 99999}
+    ]})
+    .to_string();
+    let (port, bodies) = mock_model(vec![(200, reply)]);
+    let mut d = Driver::demo(true);
+    d.harness.state_mut().rek.ai.set_server(LlmServer::external(port, "key"));
+    d.open_window();
+    assert_eq!(d.label_of("cards.source").as_deref(), Some("rules"));
+    d.call("ui.click", json!({"id": "cards.ai"}));
+    d.wait_for("the model's cards", |d| d.label_of("cards.source").as_deref() == Some("the AI model"));
+    assert_eq!(d.label_of("cards.add").as_deref(), Some("Add 2 cards"));
+
+    // what the model was asked: the numbered sentences, as JSON was asked for
+    let sent = bodies.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "one part of narration, one question");
+    let q: Value = serde_json::from_str(&sent[0]).unwrap();
+    let user = q["messages"][1]["content"].as_str().unwrap();
+    assert!(user.contains("1 [0:00] The World Bank lent $66 million to the program."), "{user}");
+    assert!(user.contains("2 [0:03] NATO jets scramble."), "{user}");
+    assert_eq!(q["response_format"]["type"], "json_object");
+
+    // add them: the model's words, the transcript's times
+    let first_start = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].start;
+    d.call("ui.click", json!({"id": "cards.add"}));
+    d.frames(6);
+    let cards = d.cards();
+    assert_eq!(cards.len(), 2);
+    let text_of = |it: &filmcraft_project::TrackItem, name: &str| {
+        it.effects
+            .iter()
+            .find(|e| e.params.get("name").and_then(|p| p.text_ref_at(Tick::ZERO)) == Some(name))
+            .and_then(|e| e.params["text"].text_ref_at(Tick::ZERO))
+            .map(str::to_string)
+    };
+    assert_eq!(text_of(&cards[0], "Label").as_deref(), Some("WORLD BANK LOAN TO THE PROGRAM"), "the model's label, not the rules'");
+    assert_eq!(text_of(&cards[1], "Statement").as_deref(), Some("NATO JETS SCRAMBLE"));
+    let seconds = |t: Tick| t.seconds();
+    // "$66" is said 0.5 s into the clip: the card appears a moment before; the model's own `start` was ignored
+    assert!((seconds(cards[0].start) - (seconds(first_start) + 0.35)).abs() < 0.1, "{}", seconds(cards[0].start));
+    assert!(seconds(cards[1].start) < 10.0, "{}", seconds(cards[1].start));
+}
+
+#[test]
+fn a_model_that_fails_leaves_the_rules_proposals_and_says_so() {
+    let (port, _) = mock_model(vec![(500, "boom".to_string())]);
+    let mut d = Driver::demo(true);
+    d.harness.state_mut().rek.ai.set_server(LlmServer::external(port, "key"));
+    d.open_window();
+    d.call("ui.click", json!({"id": "cards.ai"}));
+    d.wait_for("the error", |d| d.label_of("cards.message").is_some());
+    let msg = d.label_of("cards.message").unwrap();
+    assert!(msg.contains("500"), "{msg}");
+    assert_eq!(d.label_of("cards.source").as_deref(), Some("rules"), "the list is still the rules'");
+    assert_eq!(d.label_of("cards.add").as_deref(), Some("Add 2 cards"));
+    assert!(d.label_of("cards.ai").is_some(), "and it can be asked again");
+}
+
+#[test]
+fn a_reply_with_nothing_usable_says_so_and_keeps_the_list() {
+    let (port, _) = mock_model(vec![(200, "I could not find anything worth a card.".to_string())]);
+    let mut d = Driver::demo(true);
+    d.harness.state_mut().rek.ai.set_server(LlmServer::external(port, "key"));
+    d.open_window();
+    d.call("ui.click", json!({"id": "cards.ai"}));
+    d.wait_for("the answer", |d| d.label_of("cards.message").is_some());
+    assert!(d.label_of("cards.message").unwrap().contains("did not suggest"));
+    assert_eq!(d.label_of("cards.source").as_deref(), Some("rules"));
+    assert_eq!(d.label_of("cards.add").as_deref(), Some("Add 2 cards"));
+}
+
+#[test]
+fn without_a_model_the_ai_cannot_be_asked() {
+    let mut d = Driver::demo(true);
+    d.open_window();
+    d.call("ui.click", json!({"id": "cards.ai"}));
+    d.frames(6);
+    assert!(d.label_of("cards.ai.stop").is_none(), "nothing started");
+    assert_eq!(d.label_of("cards.source").as_deref(), Some("rules"));
+    assert_eq!(d.label_of("cards.add").as_deref(), Some("Add 2 cards"), "the rules' cards are there to use");
 }

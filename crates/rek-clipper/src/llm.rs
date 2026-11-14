@@ -103,6 +103,11 @@ fn healthy(port: u16) -> bool {
 }
 
 impl LlmServer {
+    /// A server that somebody else runs (one started by hand, or a stand-in in a test): talked to, never started or stopped here.
+    pub fn external(port: u16, key: &str) -> LlmServer {
+        LlmServer { child: None, port, key: key.to_string(), model: String::new(), n_ctx: 0, device: "external".into() }
+    }
+
     /// Start the server on `place` and wait until it is healthy. Falls back to the CPU if a card
     /// fails to start it.
     pub fn start(

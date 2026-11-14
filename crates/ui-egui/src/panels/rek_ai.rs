@@ -56,6 +56,8 @@ pub struct AiUi {
     stick: bool,
     /// The "Models and graphics card" page.
     pub mdl: crate::panels::rek_models::ModelsUi,
+    /// Generate Title Cards is asking the model (the model is not to be unloaded, and a search waits).
+    cards_busy: bool,
 }
 
 impl AiUi {
@@ -65,7 +67,16 @@ impl AiUi {
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.cards_busy
+    }
+
+    pub(crate) fn set_cards_busy(&mut self, busy: bool) {
+        self.cards_busy = busy;
+    }
+
+    /// Use a model server that is already running (hand-started, or a stand-in in a test) instead of loading a model.
+    pub fn set_server(&mut self, server: LlmServer) {
+        self.server = Some(server);
     }
 
     /// What the loaded model runs on, when one is loaded.
@@ -168,12 +179,78 @@ fn source_transcript(app: &FilmcraftApp) -> Option<(ItemId, rt::Transcript)> {
     (!words.is_empty()).then(|| (root, rt::Transcript::from_cleaned(&tr.language, &tr.source, words)))
 }
 
-/// Start the worker: load the model if it is not running, then (when `ask` is given) search.
-fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
+/// What a worker thread needs to reach the model: the running server's address, or what it takes to start one. Made on the UI
+/// thread by [`model_access`]; [`ModelAccess::connect`] runs on the worker. The AI Transcript Scanner and Generate Title Cards
+/// share one server, so the model stays loaded between them.
+pub(crate) struct ModelAccess {
+    running: Option<(u16, String)>,
+    model: Option<ModelFile>,
+    placement: gpu::Placement,
+    stop_programs_in: Option<fn(&Path, &str) -> usize>,
+}
+
+impl ModelAccess {
+    /// Whether there is something to ask: a server is running or a model can be started.
+    pub(crate) fn usable(&self) -> bool {
+        self.running.is_some() || self.model.is_some()
+    }
+
+    /// Whether the model is already loaded.
+    pub(crate) fn loaded(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// The address of the server, starting it (and handing it back through `on_server`, to be kept) when it is not running.
+    pub(crate) fn connect(
+        self,
+        cancel: &Arc<AtomicBool>,
+        progress: &mut dyn FnMut(&str),
+        on_devices: &mut dyn FnMut(Vec<GpuDevice>),
+        on_server: &mut dyn FnMut(LlmServer),
+    ) -> Result<(u16, String), String> {
+        if let Some(pk) = self.running {
+            return Ok(pk);
+        }
+        let model = self.model.ok_or("No AI model was found.")?;
+        let exe = paths::llama_server().ok_or("The built-in AI engine (llama-server) is missing from this installation.")?;
+        if let Some(d) = exe.parent() {
+            // helpers a crashed session left running from this folder (no PowerShell: see platform::system)
+            if let Some(stop) = self.stop_programs_in {
+                stop(d, "llama-server.exe");
+            }
+        }
+        // which card (or the CPU) it runs on, from the choice made on the models page
+        let devices = gpu::list_devices(&exe);
+        let place = gpu::resolve(&self.placement, &devices, model.size_mb);
+        on_devices(devices);
+        let srv = LlmServer::start(&exe, Path::new(&model.path), CTX, &place, cancel, |m| progress(m))?;
+        let pk = (srv.port, srv.key.clone());
+        on_server(srv);
+        Ok(pk)
+    }
+}
+
+/// How to reach the model, from what the models page has chosen. A different model than the loaded one is chosen: the loaded
+/// one is dropped first.
+pub(crate) fn model_access(app: &mut FilmcraftApp) -> ModelAccess {
     let placement = crate::panels::rek_models::placement(app);
     let stop_programs_in = app.hooks.stop_programs_in;
     let ai = &mut app.rek.ai;
-    let Some(model) = ai.models.iter().find(|m| m.name == ai.model).cloned() else {
+    let model = ai.models.iter().find(|m| m.name == ai.model).cloned();
+    if let Some(m) = &model
+        && ai.server.as_ref().is_some_and(|s| !s.model.is_empty() && s.model != m.path)
+    {
+        ai.server = None;
+    }
+    let running = ai.server.as_ref().map(|s| (s.port, s.key.clone()));
+    ModelAccess { running, model, placement, stop_programs_in }
+}
+
+/// Start the worker: load the model if it is not running, then (when `ask` is given) search.
+fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
+    let access = model_access(app);
+    let ai = &mut app.rek.ai;
+    if !access.usable() {
         ai.chat.push(Chat {
             from_user: false,
             text: format!("No AI model was found. Put a .gguf model file in:\n{}", paths::shared_llm_dir().display()),
@@ -181,42 +258,26 @@ fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
             matches: vec![],
         });
         return;
-    };
-    // a different model is loaded: drop it first
-    if ai.server.as_ref().is_some_and(|s| s.model != model.path) {
-        ai.server = None;
     }
-    let running = ai.server.as_ref().map(|s| (s.port, s.key.clone()));
-    let size_mb = model.size_mb;
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
-    ai.job = Some(Job { rx, cancel, message: if running.is_some() { "Thinking...".into() } else { "Loading the AI model...".into() } });
+    ai.job = Some(Job { rx, cancel, message: if access.loaded() { "Thinking...".into() } else { "Loading the AI model...".into() } });
     std::thread::spawn(move || {
         let tx2 = tx.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<Option<(String, Vec<Match>)>, String> {
-            let (port, key) = match running {
-                Some(pk) => pk,
-                None => {
-                    let exe = paths::llama_server().ok_or("The built-in AI engine (llama-server) is missing from this installation.")?;
-                    if let Some(d) = exe.parent() {
-                        // helpers a crashed session left running from this folder (no PowerShell: see platform::system)
-                        if let Some(stop) = stop_programs_in {
-                            stop(d, "llama-server.exe");
-                        }
-                    }
-                    // which card (or the CPU) it runs on, from the choice made on the models page
-                    let devices = gpu::list_devices(&exe);
-                    let place = gpu::resolve(&placement, &devices, size_mb);
-                    let _ = tx.send(Msg::Devices(devices));
-                    let srv = LlmServer::start(&exe, Path::new(&model.path), CTX, &place, &c2, |m| {
-                        let _ = tx.send(Msg::Progress(m.to_string()));
-                    })?;
-                    let pk = (srv.port, srv.key.clone());
-                    let _ = tx.send(Msg::Server(Box::new(srv)));
-                    pk
-                }
-            };
+            let (port, key) = access.connect(
+                &c2,
+                &mut |m| {
+                    let _ = tx.send(Msg::Progress(m.to_string()));
+                },
+                &mut |d| {
+                    let _ = tx.send(Msg::Devices(d));
+                },
+                &mut |s| {
+                    let _ = tx.send(Msg::Server(Box::new(s)));
+                },
+            )?;
             let Some((request, t)) = ask else { return Ok(None) };
             let found = llm::find_sections(port, &key, &t, &request, CHUNK_CHARS, &c2, &mut |_, m| {
                 let _ = tx.send(Msg::Progress(m.to_string()));
@@ -229,7 +290,7 @@ fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
 
 fn send(app: &mut FilmcraftApp) {
     let request = app.rek.ai.prompt.trim().to_string();
-    if request.is_empty() || app.rek.ai.job.is_some() {
+    if request.is_empty() || app.rek.ai.is_busy() {
         return;
     }
     let Some((_, t)) = source_transcript(app) else {

@@ -241,7 +241,21 @@ pub fn plan_cards(words: &[SeqWord], opts: &PlanOptions) -> Vec<CardPlan> {
             ));
         }
     }
-    // keep the best first, then in time order, with room between
+    choose(found, opts)
+}
+
+/// How much a kind of card is wanted when two would overlap: a number first, then a headline, then a statement.
+fn priority(kind: &str) -> u8 {
+    match kind {
+        "stat" => 3,
+        "headline" => 2,
+        _ => 1,
+    }
+}
+
+/// From candidate cards `(priority, card)` keep the best first, never more than `max_cards`, none overlapping another or
+/// closer than `min_gap`; in time order.
+fn choose(found: Vec<(u8, CardPlan)>, opts: &PlanOptions) -> Vec<CardPlan> {
     let mut order: Vec<usize> = (0..found.len()).collect();
     order.sort_by_key(|&i| (std::cmp::Reverse(found[i].0), found[i].1.start));
     let mut kept: Vec<usize> = Vec::new();
@@ -261,6 +275,10 @@ pub fn plan_cards(words: &[SeqWord], opts: &PlanOptions) -> Vec<CardPlan> {
     kept.sort_by_key(|&i| found[i].1.start);
     kept.into_iter().map(|i| found[i].1.clone()).collect()
 }
+
+/// Cards chosen by a language model: the prompt to give it and how to read its reply.
+pub mod ai;
+pub use ai::{AiChunk, AiLine, ai_chunks, merge_ai_plans, parse_ai_reply};
 
 fn ends_with_question(s: &str) -> bool {
     s.trim_end().trim_end_matches(['"', '\'', ')']).ends_with('?')
