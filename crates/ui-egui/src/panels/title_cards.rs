@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{Color32, Margin, RichText, ScrollArea, vec2};
-use filmcraft_engine::title_cards::{self, CardPlan, PlanOptions};
+use filmcraft_engine::title_cards::{self, CardPlan, Density};
 use filmcraft_time::{Tick, TimeDisplay};
 use rek_clipper::gpu::GpuDevice;
 use rek_clipper::llm::{self, LlmServer};
@@ -36,6 +36,15 @@ pub struct CardsUi {
     source: &'static str,
     /// The model is at work.
     job: Option<Job>,
+    /// How many cards the model is asked for.
+    density: Density,
+}
+
+impl CardsUi {
+    /// Choose how many cards the model is asked for (the window's Cards choice).
+    pub fn set_density(&mut self, density: Density) {
+        self.density = density;
+    }
 }
 
 /// One proposed card: the planner's JSON, whether it is wanted, and its wording (editable).
@@ -56,10 +65,14 @@ struct Job {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
     message: String,
+    /// What was asked for, to merge the answers: how many cards, over how much narration.
+    density: Density,
+    narration: filmcraft_time::Tick,
+    sentences: usize,
 }
 
-/// The most tokens the model may write for one part of the narration.
-const REPLY_TOKENS: u32 = 1600;
+/// The most tokens the model may write for one part of the narration (a part is asked for about 20 cards, with room).
+const REPLY_TOKENS: u32 = 3200;
 
 /// Open the window with fresh proposals for the active sequence.
 pub fn open(app: &mut FilmcraftApp) {
@@ -113,7 +126,13 @@ fn ask_ai(app: &mut FilmcraftApp) {
         return;
     }
     let words = filmcraft_engine::transcript::sequence_words(&app.session);
-    let chunks = title_cards::ai_chunks(&words);
+    let density = app.rek.cards.density;
+    let chunks = title_cards::ai_chunks(&words, density);
+    let narration = match (words.first(), words.last()) {
+        (Some(a), Some(b)) => (b.end - a.start).max(filmcraft_time::Tick::ZERO),
+        _ => filmcraft_time::Tick::ZERO,
+    };
+    let sentences: usize = chunks.iter().map(|c| c.lines.len()).sum();
     if chunks.is_empty() {
         app.rek.cards.message = "There is no transcript to read: make one in the Text panel first.".into();
         return;
@@ -127,7 +146,14 @@ fn ask_ai(app: &mut FilmcraftApp) {
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
     app.rek.cards.message.clear();
-    app.rek.cards.job = Some(Job { rx, cancel, message: if access.loaded() { "The AI is reading...".into() } else { "Loading the AI model...".into() } });
+    app.rek.cards.job = Some(Job {
+        rx,
+        cancel,
+        message: if access.loaded() { "The AI is reading...".into() } else { "Loading the AI model...".into() },
+        density,
+        narration,
+        sentences,
+    });
     app.rek.ai.set_cards_busy(true);
     std::thread::spawn(move || {
         let tx2 = tx.clone();
@@ -199,21 +225,32 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
         return;
     };
-    app.rek.cards.job = None;
+    let (density, narration, sentences) =
+        app.rek.cards.job.take().map_or((Density::default(), filmcraft_time::Tick::ZERO, 0), |j| (j.density, j.narration, j.sentences));
     app.rek.ai.set_cards_busy(false);
     match result {
         Ok(plans) => {
-            let cards = title_cards::merge_ai_plans(plans, &PlanOptions::default());
+            let asked = plans.len();
+            let cards = title_cards::merge_ai_plans(plans, &density.plan_options(narration));
             if cards.is_empty() {
                 app.rek.cards.message =
                     "The AI did not suggest any cards for this narration. The list is still the rules' proposals; Refresh brings them back if you changed it."
                         .into();
             } else {
+                let secs = narration.seconds().max(0.0) as u64;
+                let note = format!(
+                    "The AI chose {} cards for {}:{:02} of narration ({} sentences){}.",
+                    cards.len(),
+                    secs / 60,
+                    secs % 60,
+                    sentences,
+                    if asked > cards.len() { format!("; {} more overlapped and were left out", asked - cards.len()) } else { String::new() }
+                );
                 let json: Vec<Value> = cards.iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
                 let st = &mut app.rek.cards;
                 st.proposals = proposals_from(json);
                 st.source = "the AI model";
-                st.message.clear();
+                st.message = note;
             }
         }
         Err(e) if e == "cancelled" => app.rek.cards.message = "Stopped.".into(),
@@ -305,13 +342,25 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     let r = pill(ui, &t, "Ask the AI", Kind::Go, can_ask);
                     app.auto.add("cards.ai", r.rect, "Ask the AI");
                     do_ask = r.clicked() && can_ask;
+                    // how many cards the AI is asked for
+                    ui.label(RichText::new("Cards:").color(t.text_dim));
+                    let current = st.density;
+                    let combo = craft_ui::ComboBox::from_id_salt("cards-density").selected_text(current.label()).width(110.0).show_ui(ui, |ui| {
+                        for d in Density::ALL {
+                            ui.selectable_value(&mut st.density, d, d.label());
+                        }
+                    });
+                    app.auto.add("cards.density", combo.response.rect, current.label());
                     let who = ui.label(RichText::new(format!("Proposed by {}", if st.source.is_empty() { "rules" } else { st.source })).color(t.text_dim));
                     app.auto.add("cards.source", who.rect, st.source);
                 }
             }
         });
+        if st.job.is_none() {
+            ui.label(RichText::new(format!("The AI is asked for {}.", st.density.hint())).small().color(t.text_dim));
+        }
         if !can_ask && st.job.is_none() {
-            ui.label(RichText::new("The AI needs a model: add one on the Models page of the AI Transcript Scanner (Text panel). These proposals come from rules and need no model.").small().color(t.text_dim));
+            ui.label(RichText::new("The AI needs a model: add one on the Models page of the AI Transcript Scanner (Text panel). The rules, which need no model, find only figures and short sentences.").small().color(t.text_dim));
         }
         ui.add_space(4.0);
         if st.proposals.is_empty() || !st.message.is_empty() {

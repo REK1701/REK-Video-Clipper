@@ -293,7 +293,7 @@ fn placing_refuses_what_it_cannot_place() {
     let mut s = demo();
     let clips = |s: &Session| s.active_sequence().unwrap().video_tracks.iter().map(|t| t.items.len()).sum::<usize>();
     let before = (clips(&s), s.active_sequence().unwrap().video_tracks.len());
-    let many: Vec<Value> = (0..301).map(|i| card(STATEMENT, json!({"text": "X"}), 700.0 + f64::from(i) * 5.0, 3.0)).collect();
+    let many: Vec<Value> = (0..1001).map(|i| card(STATEMENT, json!({"text": "X"}), 700.0 + f64::from(i) * 5.0, 3.0)).collect();
     for (p, why) in [
         (json!({}), "no cards"),
         (json!({"cards": []}), "an empty list"),
@@ -383,12 +383,12 @@ fn narration() -> Vec<SeqWord> {
 }
 
 fn chunk() -> AiChunk {
-    ai_chunks(&narration()).remove(0)
+    ai_chunks(&narration(), Density::KeyMoments).remove(0)
 }
 
 #[test]
 fn the_prompt_numbers_every_sentence_with_its_time() {
-    let chunks = ai_chunks(&narration());
+    let chunks = ai_chunks(&narration(), Density::KeyMoments);
     assert_eq!(chunks.len(), 1);
     let c = &chunks[0];
     assert_eq!(c.lines.iter().map(|l| l.number).collect::<Vec<_>>(), [1, 2, 3]);
@@ -399,8 +399,8 @@ fn the_prompt_numbers_every_sentence_with_its_time() {
         assert!(c.user.contains(must), "the prompt says {must}");
     }
     assert!(c.system.contains("JSON only"));
-    assert!((2..=20).contains(&c.max_cards));
-    assert!(ai_chunks(&[]).is_empty());
+    assert!(c.target_cards >= 1 && c.max_cards >= c.target_cards);
+    assert!(ai_chunks(&[], Density::KeyMoments).is_empty());
 }
 
 #[test]
@@ -409,13 +409,13 @@ fn a_long_narration_is_asked_about_in_parts_that_cover_every_sentence() {
     for i in 0..600 {
         words.extend(say(i as f64 * 6.0, "The committee met on Tuesday to discuss the long proposal at some length."));
     }
-    let chunks = ai_chunks(&words);
+    let chunks = ai_chunks(&words, Density::KeyMoments);
     assert!(chunks.len() > 3, "{} parts", chunks.len());
     let numbers: Vec<usize> = chunks.iter().flat_map(|c| c.lines.iter().map(|l| l.number)).collect();
     assert_eq!(numbers, (1..=600).collect::<Vec<_>>(), "every sentence once, in order, numbered over the whole narration");
     for c in &chunks {
         assert!(c.user.len() < 14_000, "a part is no bigger than a model can be given: {}", c.user.len());
-        assert!((2..=20).contains(&c.max_cards));
+        assert!(c.target_cards >= 1 && c.max_cards > c.target_cards, "{} cards in a part", c.target_cards);
     }
 }
 
@@ -481,7 +481,7 @@ fn what_does_not_hold_up_is_left_out() {
     assert_eq!(twice[0].values["text"], "FIRST ONE");
     // a spelled-out figure has no digits to compare: it stands
     let spelled = say(0.0, "The bank lent sixty six million dollars to the program.");
-    let c2 = ai_chunks(&spelled).remove(0);
+    let c2 = ai_chunks(&spelled, Density::KeyMoments).remove(0);
     assert_eq!(parse_ai_reply(r#"{"cards":[{"line":1,"kind":"stat","number":"$66 MILLION"}]}"#, &c2).len(), 1);
 }
 
@@ -529,4 +529,83 @@ fn the_models_cards_are_merged_like_the_rules_cards() {
         all.iter().map(|c| json!({"template": c.template, "values": c.values, "start": sec(700.0 + c.start.seconds()).0, "duration": c.duration.0})).collect();
     let r = s.execute("graphics.cards.place", json!({"cards": list})).unwrap();
     assert_eq!(r["placed"].as_array().unwrap().len(), 3, "{r}");
+}
+
+// ---------------------------------------------------------------------------------- how many cards
+
+/// An hour of narration: a sentence every 6 seconds.
+fn an_hour() -> Vec<SeqWord> {
+    (0..600).flat_map(|i| say(i as f64 * 6.0, "The committee met on Tuesday to discuss the long proposal at length.")).collect()
+}
+
+#[test]
+fn the_density_sets_how_many_cards_a_part_is_asked_for_and_how_long_it_is() {
+    let words = an_hour();
+    let parts = |d| ai_chunks(&words, d);
+    let (key, often, all) = (parts(Density::KeyMoments), parts(Density::Often), parts(Density::Throughout));
+    assert!(key.len() < often.len() && often.len() < all.len(), "denser asks in shorter parts: {} {} {}", key.len(), often.len(), all.len());
+    for (d, chunks) in [(Density::KeyMoments, &key), (Density::Often, &often), (Density::Throughout, &all)] {
+        let total: usize = chunks.iter().map(|c| c.target_cards).sum();
+        let want = (60.0 * d.per_minute()) as usize;
+        assert!(total * 10 >= want * 8 && total * 10 <= want * 12 + 20, "{d:?}: asked for {total} cards over an hour, about {want} wanted");
+        for c in chunks.iter() {
+            assert!(c.target_cards <= 40 && c.max_cards >= c.target_cards);
+            let seconds = (c.lines.last().unwrap().end - c.lines[0].start).seconds();
+            assert!(seconds <= 20.0 / d.per_minute() * 60.0 + 7.0, "{d:?}: a part of {seconds} s");
+            assert!(c.user.contains(&format!("about {} cards", c.target_cards)), "{d:?}: the prompt names the number: {}", c.user);
+        }
+    }
+    // what each is told
+    assert!(key[0].user.contains("nothing striking"));
+    assert!(all[0].user.contains("every stretch of the narration"));
+    assert!(all[0].user.contains("more than 12 seconds without one"));
+    assert!(!all[0].user.contains("nothing striking"), "Throughout does not tell the model to skip things");
+    // every sentence is in exactly one part, whatever the density
+    for chunks in [&key, &often, &all] {
+        let n: Vec<usize> = chunks.iter().flat_map(|c| c.lines.iter().map(|l| l.number)).collect();
+        assert_eq!(n, (1..=600).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn the_merge_options_follow_the_density_and_the_length_of_the_narration() {
+    let minutes = |m: f64| sec(m * 60.0);
+    let opts = Density::Throughout.plan_options(minutes(6.0));
+    assert!(opts.fill, "Throughout fills out");
+    assert!(opts.max_cards >= 60 && opts.max_cards <= 120, "room for about 10 a minute over 6 minutes: {}", opts.max_cards);
+    assert!(!Density::Often.plan_options(minutes(6.0)).fill && !Density::KeyMoments.plan_options(minutes(6.0)).fill);
+    assert!(Density::KeyMoments.plan_options(minutes(6.0)).max_cards < Density::Often.plan_options(minutes(6.0)).max_cards);
+    // the least and the most
+    assert_eq!(Density::KeyMoments.plan_options(Tick::ZERO).max_cards, 10);
+    assert_eq!(Density::Throughout.plan_options(minutes(100_000.0)).max_cards, 1000);
+    assert!(Density::Throughout.plan_options(Tick(-5)).max_cards >= 10, "a negative length is no length");
+    assert_eq!(Density::default(), Density::Throughout);
+    for d in Density::ALL {
+        assert!(!d.label().is_empty() && !d.hint().is_empty());
+    }
+}
+
+#[test]
+fn filled_cards_stay_until_the_next_begins() {
+    let card = |at: f64, dur: f64| CardPlan {
+        kind: "statement".into(),
+        template: STATEMENT.into(),
+        values: BTreeMap::from([("text".to_string(), "X Y".to_string())]),
+        start: sec(at),
+        duration: sec(dur),
+        text: String::new(),
+    };
+    let plans = vec![card(0.0, 2.0), card(5.0, 2.0), card(8.0, 2.0), card(40.0, 2.0)];
+    let filled = merge_ai_plans(plans.clone(), &PlanOptions { fill: true, min_gap: sec(0.2), ..Default::default() });
+    let d = |i: usize| filled[i].duration.seconds();
+    assert!((d(0) - 4.8).abs() < 0.01, "to the next, less the gap: {}", d(0));
+    assert!((d(1) - 2.8).abs() < 0.01, "{}", d(1));
+    assert!((d(2) - 8.0).abs() < 0.01, "no more than 8 seconds when the next is far off: {}", d(2));
+    assert!((d(3) - 2.0).abs() < 0.01, "the last is left as it was");
+    // without fill nothing changes
+    let plain = merge_ai_plans(plans, &PlanOptions { fill: false, min_gap: sec(0.2), ..Default::default() });
+    assert!(plain.iter().all(|c| (c.duration.seconds() - 2.0).abs() < 0.01));
+    // a card is never made shorter
+    let long = merge_ai_plans(vec![card(0.0, 6.0), card(3.0, 2.0)], &PlanOptions { fill: true, min_gap: sec(5.0), max_cards: 10, kinds: vec![] });
+    assert!(long.iter().all(|c| c.duration >= sec(2.0)));
 }

@@ -265,3 +265,31 @@ fn without_a_model_the_ai_cannot_be_asked() {
     assert_eq!(d.label_of("cards.source").as_deref(), Some("rules"));
     assert_eq!(d.label_of("cards.add").as_deref(), Some("Add 2 cards"), "the rules' cards are there to use");
 }
+
+#[test]
+fn the_cards_setting_changes_what_the_model_is_asked_for() {
+    use filmcraft_engine::title_cards::Density;
+    let reply = json!({"cards": [{"line": 2, "kind": "statement", "text": "NATO JETS SCRAMBLE"}]}).to_string();
+    let ask = |density: Option<Density>| -> String {
+        let (port, bodies) = mock_model(vec![(200, reply.clone())]);
+        let mut d = Driver::demo(true);
+        d.harness.state_mut().rek.ai.set_server(LlmServer::external(port, "key"));
+        if let Some(density) = density {
+            d.harness.state_mut().rek.cards.set_density(density);
+        }
+        d.open_window();
+        assert!(d.label_of("cards.density").is_some(), "the choice is in the window: {:?}", d.elements("cards."));
+        d.call("ui.click", json!({"id": "cards.ai"}));
+        d.wait_for("the answer", |d| d.label_of("cards.source").as_deref() == Some("the AI model"));
+        let sent = bodies.lock().unwrap().clone();
+        let q: Value = serde_json::from_str(&sent[0]).unwrap();
+        q["messages"][1]["content"].as_str().unwrap().to_string()
+    };
+    // Throughout is what it starts as: a card for the whole narration
+    let all = ask(None);
+    assert!(all.contains("every stretch of the narration") && all.contains("nearly every one of the 2 sentences"), "{all}");
+    assert!(!all.contains("nothing striking"));
+    // Key moments asks only for the striking ones
+    let key = ask(Some(Density::KeyMoments));
+    assert!(key.contains("nothing striking") && !key.contains("every stretch"), "{key}");
+}

@@ -29,7 +29,7 @@ use crate::{EngineError, Result, Session};
 pub const CARDS_TRACK: &str = "Title Cards";
 
 /// Most cards one command places, and the most values a card takes.
-const MAX_CARDS: usize = 300;
+const MAX_CARDS: usize = 1000;
 const MAX_VALUES: usize = 32;
 const MAX_VALUE_CHARS: usize = 400;
 
@@ -60,11 +60,13 @@ pub struct PlanOptions {
     pub min_gap: Tick,
     /// Which kinds to propose (empty: all).
     pub kinds: Vec<String>,
+    /// Each card stays until the next begins (at most 8 seconds), so that the cards cover the narration.
+    pub fill: bool,
 }
 
 impl Default for PlanOptions {
     fn default() -> Self {
-        PlanOptions { max_cards: 40, min_gap: Tick::from_seconds_f64(0.5), kinds: Vec::new() }
+        PlanOptions { max_cards: 40, min_gap: Tick::from_seconds_f64(0.5), kinds: Vec::new(), fill: false }
     }
 }
 
@@ -278,7 +280,7 @@ fn choose(found: Vec<(u8, CardPlan)>, opts: &PlanOptions) -> Vec<CardPlan> {
 
 /// Cards chosen by a language model: the prompt to give it and how to read its reply.
 pub mod ai;
-pub use ai::{AiChunk, AiLine, ai_chunks, merge_ai_plans, parse_ai_reply};
+pub use ai::{AiChunk, AiLine, Density, ai_chunks, merge_ai_plans, parse_ai_reply};
 
 fn ends_with_question(s: &str) -> bool {
     s.trim_end().trim_end_matches(['"', '\'', ')']).ends_with('?')
