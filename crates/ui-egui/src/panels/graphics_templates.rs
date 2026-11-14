@@ -90,7 +90,7 @@ fn lib_id() -> egui::Id {
 }
 
 /// The template library, re-read at most every two seconds (or after [`invalidate`]).
-fn cached_library(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<LibraryEntry> {
+pub(crate) fn cached_library(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<LibraryEntry> {
     let now = ctx.input(|i| i.time);
     if let Some(Lib(l)) = ctx.data(|d| d.get_temp::<Lib>(lib_id()))
         && now - l.0 < 2.0
@@ -102,13 +102,13 @@ fn cached_library(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<LibraryEntry> 
     v
 }
 
-fn invalidate(ctx: &egui::Context) {
+pub(crate) fn invalidate(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Lib>(lib_id()));
 }
 
 const THUMB_W: u32 = 192;
 
-fn thumb_texture(ctx: &egui::Context, e: &LibraryEntry) -> egui::TextureHandle {
+pub(crate) fn thumb_texture(ctx: &egui::Context, e: &LibraryEntry) -> egui::TextureHandle {
     let px = thumbnail_cached(&e.template, THUMB_W);
     let key = egui::Id::unique(("gfx-thumb", e.template.id.as_str(), Arc::as_ptr(&px) as usize));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {

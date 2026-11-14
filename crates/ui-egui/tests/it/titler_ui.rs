@@ -17,8 +17,18 @@ struct Driver {
 
 impl Driver {
     fn demo() -> Self {
+        Self::build(None)
+    }
+
+    /// The demo project with a data folder of its own, where the user's templates (title styles) are kept.
+    fn with_data_dir(dir: &std::path::Path) -> Self {
+        Self::build(Some(dir.join("prefs.json")))
+    }
+
+    fn build(prefs_path: Option<std::path::PathBuf>) -> Self {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
+        session.prefs_path = prefs_path;
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 1208.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |_cc| app);
@@ -554,4 +564,74 @@ fn double_clicking_a_title_in_the_bin_opens_only_the_designer() {
     d.frames(8);
     assert!(d.label_of("titler.save").is_some());
     assert_eq!(timeline_and_project(&mut d).0, clips, "no clip of the title was placed to edit it");
+}
+
+/// A folder of its own for a test's data (its templates), empty.
+fn fresh_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("rek-titler-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn style_files(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> =
+        std::fs::read_dir(dir.join("Graphics Templates")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    v.sort();
+    v
+}
+
+/// Save as style puts the whole title in the Title styles row as a picture; clicking the picture starts a new title like it; a
+/// right-click deletes it. None of this touches the open sequence.
+#[test]
+fn a_title_is_saved_as_a_style_and_starts_new_titles() {
+    let dir = fresh_dir("styles");
+    let mut d = Driver::with_data_dir(&dir);
+    let before = timeline_and_project(&mut d);
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(8);
+    assert!(d.label_of("titler.saveStyle").is_some(), "{:?}", d.elements("titler."));
+    assert!(d.elements("titler.savedStyle.").is_empty(), "no saved style yet");
+
+    d.call("ui.click", json!({"id": "titler.saveStyle"}));
+    d.frames(8);
+    let files = style_files(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with(".fcgt"), "{files:?}");
+    let saved: Vec<(String, String)> = d.elements("titler.savedStyle.").into_iter().filter(|(i, _)| i != "titler.savedStyle.delete").collect();
+    assert_eq!(saved.len(), 1, "the saved title is in the row: {:?}", d.elements("titler."));
+    let tile = saved[0].0.clone();
+    assert_eq!(timeline_and_project(&mut d), before, "saving a style leaves the open sequence alone");
+
+    // another title takes its place; the style brings the first one back as a new title
+    d.call("ui.click", json!({"id": "titler.template.Lower third"}));
+    d.frames(8);
+    assert_ne!(d.label_of("titler.text").as_deref(), Some("Your Title"));
+    d.call("ui.click", json!({"id": tile}));
+    d.frames(10);
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("Your Title"), "{:?}", d.elements("titler."));
+    assert_eq!(timeline_and_project(&mut d), before);
+
+    // a right-click deletes the style
+    d.call("ui.click", json!({"id": tile, "button": "right"}));
+    d.frames(4);
+    d.call("ui.click", json!({"id": "titler.savedStyle.delete"}));
+    d.frames(8);
+    assert!(style_files(&dir).is_empty(), "the file is gone");
+    assert!(d.elements("titler.savedStyle.").into_iter().all(|(i, _)| i == "titler.savedStyle.delete"), "and the picture");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A title style is only of the Title styles category: another template the user saved does not crowd the row.
+#[test]
+fn only_title_styles_are_in_the_row() {
+    let dir = fresh_dir("category");
+    let mut d = Driver::with_data_dir(&dir);
+    let clip = d.exec("graphics.newText", json!({"text": "Not a style", "seconds": 3}))["clip"].as_u64().unwrap();
+    d.exec("graphics.template.export", json!({"clip": clip, "name": "Elsewhere", "category": "My Templates"}));
+    assert_eq!(style_files(&dir).len(), 1);
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(8);
+    assert!(d.elements("titler.savedStyle.").is_empty(), "{:?}", d.elements("titler.savedStyle."));
+    let _ = std::fs::remove_dir_all(&dir);
 }

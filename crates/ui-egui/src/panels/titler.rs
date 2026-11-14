@@ -45,6 +45,8 @@ pub struct TitlerUi {
     scratch: Option<Scratch>,
     /// `app.session` is the private copy right now (see [`Scratch::parked`]).
     swapped: bool,
+    /// How far the row of Title styles is scrolled, in points.
+    style_scroll: f32,
     /// Private copies made so far: part of the key of their pictures, so one never shows another's.
     generation: u64,
     /// Closing was asked for while the new title had changes that are not saved: say so and ask.
@@ -159,6 +161,8 @@ fn begin(app: &mut FilmcraftApp, item: Option<filmcraft_project::ItemId>) {
     copy.media = main.media.clone();
     copy.previews = main.previews.clone();
     copy.prefs = main.prefs.clone();
+    // where the user's templates are: a title style saved in the copy goes to the same folder (the copy never saves preferences)
+    copy.prefs_path = main.prefs_path.clone();
     copy.state = main.state.clone();
     copy.state.selection.clear();
     copy.state.graphic_layers.clear();
@@ -685,32 +689,76 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
     designer_keys(app, ui.ctx());
 
-    // ---- styles
+    // ---- styles: the text styles (applied to the selected text), then the titles the user saved as styles (each starts a new
+    // title like it); the row scrolls with the wheel when it is longer than the window
     ui.painter().text(
         pos2(styles.min.x, styles.min.y + 4.0),
         Align2::LEFT_TOP,
-        "Title styles (applied to the selected text)",
+        "Title styles: a text style applies to the selected text; a picture is a saved title and starts a new one",
         Tokens::semibold(12.0),
         t.text_dim,
     );
-    let mut sx = styles.min.x;
+    let saved_styles: Vec<filmcraft_engine::graphic_templates::LibraryEntry> = crate::panels::graphics_templates::cached_library(app, ui.ctx())
+        .into_iter()
+        .filter(|e| e.path.is_some() && e.template.category == STYLES_CATEGORY)
+        .collect();
     let sy = styles.min.y + 24.0;
+    let strip = Rect::from_min_max(pos2(styles.min.x, sy), pos2(styles.max.x, sy + 68.0));
+    let max_scroll = ((STYLES.len() + saved_styles.len()) as f32 * 100.0 - strip.width()).max(0.0);
+    if ui.rect_contains_pointer(strip) {
+        let d = ui.input(|i| i.smooth_scroll_delta);
+        app.rek.titler.style_scroll -= d.x + d.y;
+    }
+    app.rek.titler.style_scroll = app.rek.titler.style_scroll.clamp(0.0, max_scroll);
+    let off = app.rek.titler.style_scroll;
+    let pc = ui.painter_at(strip.expand2(vec2(0.0, 2.0)));
+    let mut style_action: Option<StyleAction> = None;
     for (i, st) in STYLES.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(sx, sy), vec2(92.0, 68.0));
-        let resp = ui.interact(r, egui::Id::unique(("titler-style", i)), Sense::click());
-        ui.painter().rect_filled(r, 10.0, t.field_bg);
-        ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0, if resp.hovered() { t.go_fill } else { t.panel_line }), StrokeKind::Inside);
+        let r = Rect::from_min_size(pos2(styles.min.x + i as f32 * 100.0 - off, sy), vec2(92.0, 68.0));
+        if !r.intersects(strip) {
+            continue;
+        }
+        let resp = ui.interact(r.intersect(strip), egui::Id::unique(("titler-style", i)), Sense::click());
+        pc.rect_filled(r, 10.0, t.field_bg);
+        pc.rect_stroke(r, 10.0, Stroke::new(1.0, if resp.hovered() { t.go_fill } else { t.panel_line }), StrokeKind::Inside);
         let fill = filmcraft_color::parse_hex(st.fill).map(color32).unwrap_or(Color32::WHITE);
-        ui.painter().text(pos2(r.center().x, r.min.y + 26.0), Align2::CENTER_CENTER, "Aa", Tokens::semibold(24.0), fill);
-        ui.painter().text(pos2(r.center().x, r.max.y - 12.0), Align2::CENTER_CENTER, st.name, Tokens::ui(10.5), t.text_dim);
-        app.auto.add(&format!("titler.style.{}", st.name), r, st.name);
+        pc.text(pos2(r.center().x, r.min.y + 26.0), Align2::CENTER_CENTER, "Aa", Tokens::semibold(24.0), fill);
+        pc.text(pos2(r.center().x, r.max.y - 12.0), Align2::CENTER_CENTER, st.name, Tokens::ui(10.5), t.text_dim);
+        app.auto.add(&format!("titler.style.{}", st.name), r.intersect(strip), st.name);
         if resp.clicked()
             && let Some((clip, it)) = &sel
             && let Some(l) = app.session.state.graphic_layers.first().copied().filter(|l| *l < layer_indices(&it.effects).len())
         {
             actions.push(("graphics.set".into(), json!({"clip": clip.0, "layer": l, "props": (st.props)()})));
         }
-        sx += 100.0;
+    }
+    for (k, e) in saved_styles.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(styles.min.x + (STYLES.len() + k) as f32 * 100.0 - off, sy), vec2(92.0, 68.0));
+        if !r.intersects(strip) {
+            continue;
+        }
+        let resp = ui.interact(r.intersect(strip), egui::Id::unique(("titler-saved-style", e.template.id.as_str())), Sense::click());
+        pc.rect_filled(r, 10.0, t.field_bg);
+        let tex = crate::panels::graphics_templates::thumb_texture(ui.ctx(), e);
+        let pic = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(84.0, 47.0));
+        pc.image(tex.id(), pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        pc.rect_stroke(r, 10.0, Stroke::new(1.0, if resp.hovered() { t.go_fill } else { t.panel_line }), StrokeKind::Inside);
+        let name: String =
+            if e.template.name.chars().count() > 14 { e.template.name.chars().take(13).chain(['…']).collect() } else { e.template.name.clone() };
+        pc.text(pos2(r.center().x, r.max.y - 9.0), Align2::CENTER_CENTER, name, Tokens::ui(10.0), t.text_dim);
+        app.auto.add(&format!("titler.savedStyle.{}", filmcraft_project::gtemplate::slug(&e.template.name)), r.intersect(strip), &e.template.name);
+        let resp = resp.on_hover_text("Start a new title like this one");
+        if resp.clicked() {
+            style_action = Some(StyleAction::Start(e.template.id.clone()));
+        }
+        resp.context_menu(|ui| {
+            let del = ui.button("Delete this style");
+            app.auto.add("titler.savedStyle.delete", del.rect, "Delete this style");
+            if del.clicked() {
+                style_action = Some(StyleAction::Delete(e.template.id.clone()));
+                ui.close();
+            }
+        });
     }
 
     // ---- save to the project panel
@@ -745,6 +793,18 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             (_, false) => "Save to project",
         };
         let name = app.rek.titler.name.trim().to_string();
+        // Save as style: the whole title, with the keyframes of its elements, goes to the Title styles row
+        let style_r = Rect::from_min_size(pos2(go_r.min.x + 158.0, go_r.min.y), vec2(130.0, 28.0));
+        if pill_at(ui, app, style_r, "titler.saveStyle", "Save as style", false) && !name.is_empty() {
+            let p = json!({"clip": clip.0, "name": name, "category": STYLES_CATEGORY, "description": "A title style saved from the Legacy Title Designer"});
+            match app.session.execute("graphics.template.export", p) {
+                Ok(_) => {
+                    crate::panels::graphics_templates::invalidate(ui.ctx());
+                    app.ui.status = format!("Title style \"{name}\" saved: click its picture in Title styles to start a new title like it.");
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
         if (pill_at(ui, app, go_r, "titler.save", label, true) || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && !name.is_empty() {
             if in_copy.is_some() {
                 // from the private copy into the Project panel: no clip is placed anywhere
@@ -785,8 +845,8 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
 
     // ---- act
-    // (in a private copy a new template replaces the title being designed, as the title is the only thing in there)
-    if template.is_some()
+    // (in a private copy a new template or style replaces the title being designed, as the title is the only thing in there)
+    if (template.is_some() || matches!(style_action, Some(StyleAction::Start(_))))
         && let Some(clip) = app.rek.titler.scratch.as_ref().map(|sc| sc.clip)
         && let Err(e) = app.session.execute("edit.clear", json!({"clips": [clip.0]}))
     {
@@ -802,7 +862,30 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     {
         app.ui.status = e;
     }
+    match style_action {
+        Some(StyleAction::Start(id)) => {
+            if let Err(e) = run(app, "graphics.template.apply", json!({"template": id})) {
+                app.ui.status = e;
+            }
+        }
+        Some(StyleAction::Delete(id)) => match run(app, "graphics.template.remove", json!({"template": id})) {
+            Ok(_) => crate::panels::graphics_templates::invalidate(ui.ctx()),
+            Err(e) => app.ui.status = e,
+        },
+        None => {}
+    }
 }
+
+/// What a click on a title style the user saved asks for.
+enum StyleAction {
+    /// Start a new title from the style (template id).
+    Start(String),
+    /// Delete the style.
+    Delete(String),
+}
+
+/// The category a title saved as a style is filed under (the Title styles row lists these).
+const STYLES_CATEGORY: &str = "Title Styles";
 
 fn pill_at(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: &str, go: bool) -> bool {
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));

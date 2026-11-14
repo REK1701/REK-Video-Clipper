@@ -538,3 +538,39 @@ fn character_style_merge_preserves_default_calls_and_separate_clips() {
     }
     assert_eq!(s.history.undo.len(), n + 2, "distinct layers do not merge");
 }
+
+/// A title whose element was animated by hand keeps that animation when it is saved as a template (a title style) and when a new
+/// title is made from it.
+#[test]
+fn a_title_style_keeps_the_keyframes_of_its_elements() {
+    let mut s = demo("gt-style-keyframes");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Animated", "seconds": 4})).unwrap());
+    let it = item(&s, c);
+    let layer = filmcraft_project::graphic::layer_indices(&it.effects)[0];
+    // the element's opacity: a keyframe at the start and another a second in
+    let start = it.start;
+    s.execute("playhead.set", json!({"time": start.0})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": c.0, "effect": layer, "param": "opacity"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": layer, "param": "opacity", "value": 0})).unwrap();
+    s.execute("playhead.set", json!({"time": (start + Tick::from_seconds_f64(1.0)).0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": layer, "param": "opacity", "value": 100})).unwrap();
+    let keys = |it: &TrackItem, e: usize| it.effects[e].params["opacity"].keyframes.len();
+    assert_eq!(keys(&item(&s, c), layer), 2, "two keyframes on the element");
+
+    let dir = tmp_dir("gt-style-keyframes-out");
+    let path = dir.join("style.fcgt");
+    s.execute("graphics.template.export", json!({"clip": c.0, "name": "My Style", "category": "Title Styles", "path": path.to_string_lossy()})).unwrap();
+    let t = filmcraft_project::gtemplate::GraphicsTemplate::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(t.category, "Title Styles");
+    assert_eq!(t.layers[0].params["opacity"].keyframes.len(), 2, "the template holds them");
+
+    // a new title from the style is animated the same way
+    s.execute("playhead.set", json!({"seconds": 800})).unwrap();
+    let r = s.execute("graphics.template.apply", json!({"template": path.to_string_lossy()})).unwrap();
+    let c2 = clip_of(&r);
+    let it2 = item(&s, c2);
+    let l2 = filmcraft_project::graphic::layer_indices(&it2.effects)[0];
+    assert_eq!(keys(&it2, l2), 2, "and so is the new title");
+    assert_eq!(texts(&s, c2), vec!["Animated"]);
+    assert!(it2.effects[l2].params["opacity"].keyframes[0].time <= Tick::from_seconds_f64(0.1), "relative to the new clip's start");
+}
