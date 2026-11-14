@@ -355,7 +355,9 @@ impl FilmcraftApp {
         let t = self.tokens;
         let shown = dock::LayoutExt::visible_panels(&self.ui.dock);
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        let painter = ui.painter();
+        // a window's tab strip lies outside the body the `ui` is clipped to: paint on the same layer, unclipped
+        let layer_painter = ui.ctx().layer_painter(ui.layer_id());
+        let painter = if window.is_some() { &layer_painter } else { ui.painter() };
         let in_window = |panel: &PanelKind| -> Option<bool> {
             let floating = self.ui.dock.floating.iter().find(|w| w.contains(panel))?;
             Some(window.is_some_and(|vp| DockArea::<PanelKind>::window_viewport(area_id(), floating.id) == vp))
@@ -382,6 +384,21 @@ impl FilmcraftApp {
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             painter.galley_with_override_text_color(egui::pos2(pill.min.x + 8.0, pill.center().y - galley.size().y / 2.0), galley, t.btn_text);
         }
+    }
+
+    /// The tab pills of the native floating window `viewport`, from the tab widgets read in this window's own pass (the area's
+    /// recorded hit rects come from the main window's pass and never hold this window's tabs).
+    fn paint_window_tab_pills(&self, ui: &egui::Ui, viewport: egui::ViewportId) {
+        let mut hits: Vec<(Hit<PanelKind>, Rect)> = Vec::new();
+        for window in self.ui.dock.floating.iter().filter(|w| DockArea::<PanelKind>::window_viewport(area_id(), w.id) == viewport) {
+            for panel in window.panels() {
+                let hit = Hit::Tab(*panel);
+                if let Some(response) = ui.ctx().read_response(DockArea::hit_id(area_id(), &hit)) {
+                    hits.push((hit, response.rect));
+                }
+            }
+        }
+        self.paint_tab_pills(ui, &hits, Some(viewport));
     }
 
     fn register_dock_hits(&mut self, hits: &[(Hit<PanelKind>, Rect)]) {
@@ -509,6 +526,11 @@ impl DockContent<PanelKind> for FilmContent<'_> {
             craft_ui::docking::route_app_drag(ui.ctx(), area_id());
         }
         self.app.auto.viewport = egui::ViewportId::ROOT;
+        // In a native floating window the tabs are drawn before the body, in this window's own pass: the pills go over them now
+        // (the main window's are painted after the whole area, in `show`).
+        if viewport != egui::ViewportId::ROOT {
+            self.app.paint_window_tab_pills(ui, viewport);
+        }
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(ui.max_rect(), Sense::hover());
         // Painted after the body so child backgrounds cannot hide the focus outline (#1075).
@@ -520,9 +542,6 @@ impl DockContent<PanelKind> for FilmContent<'_> {
     /// A native floating window drew its last body: its end-of-pass IME check, for the Program
     /// monitor's text editor when it is there.
     fn window_drawn(&mut self, ui: &mut egui::Ui) {
-        // the tab pills of this window (the main window's are painted after the whole area, in `show`)
-        let hits = DockArea::<PanelKind>::hit_rects(ui.ctx(), area_id());
-        self.app.paint_tab_pills(ui, &hits, Some(ui.ctx().viewport_id()));
         self.app.finish_ime_window(ui.ctx());
     }
 
