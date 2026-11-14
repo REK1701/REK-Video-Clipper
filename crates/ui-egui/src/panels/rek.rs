@@ -50,6 +50,8 @@ pub struct RekUi {
     pub dl_opts: Option<rek_clipper::options::DownloadOptions>,
     panel_checked: bool,
     pub titler: crate::panels::titler::TitlerUi,
+    /// The Generate Title Cards window.
+    pub cards: crate::panels::title_cards::CardsUi,
     /// The project file the Export screen's folder was chosen for.
     pub export_for: String,
 }
@@ -186,6 +188,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     crate::panels::rek_ai::poll(app, ctx);
     crate::panels::rek_cc::update(app, ctx);
     crate::panels::titler::show(app, ctx);
+    crate::panels::title_cards::show(app, ctx);
     if app.rek.new_open {
         new_project_window(app, ctx);
     }

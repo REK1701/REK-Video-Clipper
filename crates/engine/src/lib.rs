@@ -63,6 +63,7 @@ pub mod shortcut_presets;
 pub mod shortcuts;
 pub mod source_monitor;
 pub mod sync;
+pub mod title_cards;
 pub mod transcript;
 mod transcript_doc;
 mod transcript_text;

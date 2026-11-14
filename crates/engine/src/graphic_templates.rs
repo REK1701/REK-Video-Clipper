@@ -330,7 +330,11 @@ fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
     let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or(EngineError::NoSequence)?;
     let (layers, meta) = t.instantiate((w, h));
     let before = s.history.undo.len();
-    let dur = t.duration;
+    // a card or title can be given its own length (the template's intro and outro keep theirs: Responsive Design - Time)
+    let dur = match f64_p(p, "duration") {
+        Some(d) if d.is_finite() && d > 0.0 => Tick::from_seconds_f64(d.min(86_400.0)),
+        _ => t.duration,
+    };
     let clip = place_video_clip(s, "graphics.template.apply", &t.name, p, "Apply Graphics Template", layers, move |pr, (w, h, rate)| {
         let src = crate::graphics::graphic_source(pr, w, h, rate);
         (src, rate.snap_nearest(dur))
@@ -1230,7 +1234,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.template.apply",
             "Apply Graphics Template",
             &[],
-            r#"{"template":id|name|path,"values":{control id or name: value}?,"time":ticks?,"track":index?}"#,
+            r#"{"template":id|name|path,"duration":seconds? (default: the template's),"values":{control id or name: value}?,"time":ticks?,"track":index?}"#,
             has_seq,
             apply_template,
         ),
@@ -1277,7 +1281,7 @@ pub fn commands() -> Vec<CommandSpec> {
         query(
             "graphics.template.thumbnail",
             "Graphics Template Thumbnail",
-            r#"{"template":id|name|path,"width":px=320,"path":str? (write a PNG there; else returned as pngBase64)}"#,
+            r#"{"template":id|name|path,"duration":seconds? (default: the template's),"width":px=320,"path":str? (write a PNG there; else returned as pngBase64)}"#,
             template_thumbnail,
         ),
         spec(

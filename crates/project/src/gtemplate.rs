@@ -411,16 +411,16 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
 // Built-in templates (original designs)
 // ------------------------------------------------------------------------------------------------
 
-fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
+pub(crate) fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
     e.params.insert(id.to_string(), Param::new(v));
 }
 
-fn rgb(hex: u32) -> ParamValue {
+pub(crate) fn rgb(hex: u32) -> ParamValue {
     let c = |s: u32| ((hex >> s) & 0xff) as f32 / 255.0;
     ParamValue::Color([c(16), c(8), c(0), 1.0])
 }
 
-fn text(uid: u64, name: &str, s: &str, pos: (f64, f64), size: f64, style: &str) -> EffectInstance {
+pub(crate) fn text(uid: u64, name: &str, s: &str, pos: (f64, f64), size: f64, style: &str) -> EffectInstance {
     let mut e = new_text_layer(s, Vec2::new(pos.0, pos.1), size);
     set(&mut e, "name", ParamValue::Text(name.into()));
     set(&mut e, "font", ParamValue::Text("Inter".into()));
@@ -429,7 +429,7 @@ fn text(uid: u64, name: &str, s: &str, pos: (f64, f64), size: f64, style: &str) 
     e
 }
 
-fn shape(uid: u64, name: &str, kind: u32, pos: (f64, f64), size: (f64, f64), color: u32) -> EffectInstance {
+pub(crate) fn shape(uid: u64, name: &str, kind: u32, pos: (f64, f64), size: (f64, f64), color: u32) -> EffectInstance {
     let mut e = new_shape_layer(kind, Vec2::new(pos.0, pos.1), Vec2::new(size.0, size.1), vec![]);
     set(&mut e, "name", ParamValue::Text(name.into()));
     set(&mut e, "fill_color", rgb(color));
@@ -443,7 +443,7 @@ fn pin(e: &mut EffectInstance, to: u64, edges: [bool; 4], offsets: [f64; 4]) {
     e.layer.get_or_insert_with(Default::default).pin = Some(p);
 }
 
-fn ctl(id: &str, name: &str, layer: u64, param: &str) -> TemplateControl {
+pub(crate) fn ctl(id: &str, name: &str, layer: u64, param: &str) -> TemplateControl {
     TemplateControl { id: id.into(), name: name.into(), kind: ControlKind::for_param(param), layer, param: param.into(), min: None, max: None }
 }
 
@@ -451,7 +451,7 @@ fn slider(id: &str, name: &str, layer: u64, param: &str, min: f64, max: f64) -> 
     TemplateControl { min: Some(min), max: Some(max), ..ctl(id, name, layer, param) }
 }
 
-fn builtin(
+pub(crate) fn builtin(
     id: &str,
     name: &str,
     category: &str,
@@ -703,6 +703,7 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
         t.graphic.roll = Roll { mode: RollMode::CrawlLeft, start_off_screen: true, end_off_screen: true, ..Default::default() };
         v.push(t);
     }
+    v.extend(crate::gtemplate_cards::cards());
     v
 }
 

@@ -63,6 +63,7 @@ pub mod timeline_captions;
 pub mod timeline_framing;
 pub mod timeline_hit;
 pub mod timeline_volume;
+pub mod title_cards;
 pub mod titler;
 pub mod tools;
 pub mod transcript_export;

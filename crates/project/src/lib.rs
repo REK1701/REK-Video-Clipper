@@ -18,6 +18,7 @@ pub mod framing;
 pub mod graphic;
 pub mod graphic_design;
 pub mod gtemplate;
+pub mod gtemplate_cards;
 pub mod keyframe;
 mod marker_color;
 pub use marker_color::HexColor;

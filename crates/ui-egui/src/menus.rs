@@ -154,6 +154,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("rek.ai.show", "AI Transcript Scanner", ["Window"], None),
     uic!("rek.audio.addVolumeKeyframe", "Add Volume Keyframe at Playhead", ["Clip", "Audio Options"], None),
     uic!("rek.titler.dialog", "Legacy Title Designer…", ["Graphics and Titles"], None),
+    uic!("rek.cards.dialog", "Generate Title Cards…", ["Graphics and Titles"], None),
     uic!("mode.import", "Import", [], None),
     uic!("mode.edit", "Edit", [], None),
     uic!("mode.export", "Export", ["File", "Export"], Some("Cmd+M")),
@@ -514,6 +515,10 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params:
         }
         "rek.titler.dialog" => {
             crate::panels::titler::open(app);
+            return Ok(Value::Null);
+        }
+        "rek.cards.dialog" => {
+            crate::panels::title_cards::open(app);
             return Ok(Value::Null);
         }
         "rek.titler.openItem" => {
