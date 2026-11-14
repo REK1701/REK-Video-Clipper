@@ -164,3 +164,30 @@ fn an_import_with_missing_media_asks_for_it_like_opening_a_project_does() {
     assert!(!s.offline.prompt, "everything linked");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn media_a_document_describes_differently_still_links_to_its_file() {
+    // The document says the file is 100 frames at 12 per second (interpreted or retimed in the editor's project); the real
+    // file is 1 s at 24. Nothing has measured the file yet, so the document's numbers must not refuse it.
+    let d = tmp_dir("ix-claimed");
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xmeml version="4"><sequence id="sequence-1"><name>Cut</name><duration>24</duration><rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>
+<media><video><format><samplecharacteristics><rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate><width>1920</width><height>1080</height></samplecharacteristics></format>
+<track><clipitem id="clipitem-1"><name>shot</name><rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate><start>0</start><end>24</end><in>0</in><out>24</out>
+<file id="file-1"><name>shot.mov</name><pathurl>file://localhost/Nowhere/shot.mov</pathurl><rate><timebase>12</timebase><ntsc>FALSE</ntsc></rate><duration>100</duration>
+<media><video><samplecharacteristics><rate><timebase>12</timebase><ntsc>FALSE</ntsc></rate><width>64</width><height>36</height></samplecharacteristics></video></media></file>
+</clipitem></track></video></media></sequence></xmeml>"#;
+    std::fs::write(d.join("cut.xml"), xml).unwrap();
+    let real = d.join("shot.mov");
+    make_movie(&real, filmcraft_media::DemoScene::OceanSunset, 64, 36, 24);
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [d.join("cut.xml").to_string_lossy()]})).unwrap();
+    let item = s.offline.missing[0];
+    let r = s.execute("media.relink", json!({"item": item.0, "path": real.to_string_lossy()})).unwrap();
+    assert_eq!(r["relinked"].as_array().map(Vec::len), Some(1), "linked without forcing: {r}");
+    assert!(s.offline.missing.is_empty());
+    // the file's own numbers replace the document's
+    let m = s.project.item(item).unwrap().as_media().unwrap();
+    assert!(m.identity.is_some() && (m.info.duration.seconds() - 1.0).abs() < 0.05, "{:?}", m.info.duration);
+    let _ = std::fs::remove_dir_all(&d);
+}

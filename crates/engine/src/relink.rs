@@ -238,11 +238,17 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     }
     if c.problems.is_empty() {
+        // Media that was never linked to a real file (it came in from an interchange document, or is a placeholder) has no
+        // measurement of its own: its length, frame rate and channels are what the document says, and an editor's document
+        // says them as the clips use them (a file interpreted at another frame rate, a conformed or retimed source). Holding
+        // the real file to those would refuse the very file the document means, so they are only compared against a
+        // recorded identity.
+        let claimed = m.identity.is_none();
         match s.media.open_file(path, &*s.services) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
-                if o.duration && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
+                if o.duration && !claimed && m.info.duration > Tick::ZERO && (info.duration - m.info.duration).0.abs() > fd.0 {
                     c.problems.push(format!("duration differs ({:.3}s vs {:.3}s)", info.duration.seconds(), m.info.duration.seconds()));
                 }
                 if o.media_start && info.start_timecode != m.info.start_timecode {
@@ -250,7 +256,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                 }
                 if o.metadata {
                     if let (Some(a), Some(b)) = (&info.video, &m.info.video)
-                        && ((a.width, a.height) != (b.width, b.height) || a.frame_rate != b.frame_rate)
+                        && ((a.width, a.height) != (b.width, b.height) || (!claimed && a.frame_rate != b.frame_rate))
                     {
                         c.problems.push(format!(
                             "video differs ({}×{} {} vs {}×{} {})",
@@ -266,6 +272,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                         c.problems.push("video stream presence differs".into());
                     }
                     if let (Some(a), Some(b)) = (info.audio(), m.info.audio())
+                        && !claimed
                         && a.channels != b.channels
                     {
                         c.problems.push(format!("audio channels differ ({} vs {})", a.channels, b.channels));
