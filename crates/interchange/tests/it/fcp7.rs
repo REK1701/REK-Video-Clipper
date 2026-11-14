@@ -636,21 +636,26 @@ fn balances(imp: &Imported) -> Vec<f64> {
         .collect()
 }
 
-/// #371: the halves of a split stereo file played centred, so both channels summed on both sides
-/// (+3 dB for a stereo effect, +6 dB for dual-mono dialogue). They now play on their own side.
+/// #371: the halves of a stereo file written as two mono tracks played centred, so both channels summed on both sides
+/// (+3 dB for a stereo effect, +6 dB for dual-mono dialogue). The pair is one stereo clip on one stereo track now, which
+/// plays each channel on its own side as the file does.
 #[test]
-fn split_stereo_halves_are_panned_to_their_side() {
+fn a_stereo_pair_of_tracks_is_one_stereo_clip() {
     let (imp, _) = import(split_stereo_doc("").as_bytes(), Format::Fcp7Xml, None).unwrap();
-    assert_eq!(balances(&imp), vec![-100.0, 100.0]);
+    let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(seq.tracks(TrackKind::Audio).len(), 1, "one track, not one per channel");
+    assert_eq!(seq.tracks(TrackKind::Audio)[0].items.len(), 1);
+    assert!(seq.tracks(TrackKind::Audio)[0].items[0].source_channels.is_empty(), "the whole file, both channels");
+    assert_eq!(balances(&imp), vec![0.0], "centred: each channel plays on its own side");
 }
 
-/// An Audio Pan filter on a split half still wins.
+/// An Audio Pan filter on the clip is kept.
 #[test]
-fn split_stereo_half_keeps_its_audio_pan() {
+fn a_stereo_pair_keeps_its_audio_pan() {
     let pan = r#"<filter><effect><name>Audio Pan</name><effectid>audiopan</effectid><effectcategory>audiopan</effectcategory><effecttype>audiopan</effecttype><mediatype>audio</mediatype>
-      <parameter><parameterid>pan</parameterid><name>Pan</name><valuemin>-1</valuemin><valuemax>1</valuemax><value>0</value></parameter></effect></filter>"#;
+      <parameter><parameterid>pan</parameterid><name>Pan</name><valuemin>-1</valuemin><valuemax>1</valuemax><value>0.5</value></parameter></effect></filter>"#;
     let (imp, _) = import(split_stereo_doc(pan).as_bytes(), Format::Fcp7Xml, None).unwrap();
-    assert_eq!(balances(&imp), vec![0.0, 100.0]);
+    assert_eq!(balances(&imp), vec![50.0]);
 }
 
 /// A centred one-channel clip (Breakout to Mono) round-trips centred: export writes its Audio Pan.
@@ -893,4 +898,48 @@ fn a_lumetri_filter_maps_its_sliders_onto_ours() {
     // curves / wheels / HSL come as an opaque blob: said once, not per clip
     assert_eq!(report.warnings().filter(|w| w.message.contains("cannot be read")).count(), 1, "{:?}", report.warnings().collect::<Vec<_>>());
     assert!(!report.mentions("is not supported"), "Lumetri is no longer a skipped effect");
+}
+
+#[test]
+fn a_stereo_track_written_as_two_mono_tracks_comes_back_as_one_stereo_track() {
+    // Premiere's "exploded" export: a stereo track "Dialog" is two tracks (channel 0 and 1) holding the same clips,
+    // each pointing at its own channel of the stereo file (sourcetrack/trackindex 1 and 2).
+    let clip = |id: &str, start: i64, end: i64, channel: i64| {
+        format!(
+            r#"<clipitem id="{id}"><name>take.wav</name><enabled>TRUE</enabled><duration>5000</duration>{RATE}<start>{start}</start><end>{end}</end><in>0</in><out>{}</out>
+<file id="file-1"><name>take.wav</name><pathurl>file://localhost/Volumes/Shoot/take.wav</pathurl>{RATE}<duration>5000</duration>
+<media><audio><samplecharacteristics><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio></media></file>
+<sourcetrack><mediatype>audio</mediatype><trackindex>{channel}</trackindex></sourcetrack></clipitem>"#,
+            end - start
+        )
+    };
+    let track = |index: i64, clips: &str| {
+        format!(r#"<track MZ.TrackName="Dialog" currentExplodedTrackIndex="{index}" totalExplodedTrackCount="2" premiereTrackType="Stereo">{clips}</track>"#)
+    };
+    let left = format!("{}{}", clip("l1", 0, 100, 1), clip("l2", 200, 260, 1));
+    let right = format!("{}{}", clip("r1", 0, 100, 2), clip("r2", 200, 260, 2));
+    let doc = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xmeml version="4"><sequence id="sequence-1"><name>Pairs</name><duration>600</duration>{RATE}
+<media><video><format><samplecharacteristics>{RATE}<width>1920</width><height>1080</height></samplecharacteristics></format><track></track></video>
+<audio>{}{}<track MZ.TrackName="Music" currentExplodedTrackIndex="0" totalExplodedTrackCount="1" premiereTrackType="Mono"></track></audio></media></sequence></xmeml>"#,
+        track(0, &left),
+        track(1, &right)
+    );
+    let (imp, report) = import(doc.as_bytes(), Format::Fcp7Xml, None).expect("imports");
+    let q = sequence_of(&imp);
+    assert_eq!(q.audio_tracks.len(), 2, "Dialog is one track, then Music: {:?}", q.audio_tracks.iter().map(|t| &t.name).collect::<Vec<_>>());
+    assert_eq!(q.audio_tracks[0].name, "Dialog");
+    assert_eq!(q.audio_tracks[1].name, "Music");
+    let dialog = &q.audio_tracks[0];
+    assert_eq!(dialog.items.len(), 2, "each clip once, not once per channel: {:?}", report.warnings().collect::<Vec<_>>());
+    assert!(dialog.items.iter().all(|i| i.source_channels.is_empty()), "they are whole stereo clips, not one channel of the file each");
+    assert!(
+        dialog.items.iter().all(|i| !i
+            .effects
+            .iter()
+            .any(|e| e.effect == "panner" && matches!(e.params.get("balance").map(|p| &p.value), Some(ParamValue::Float(v)) if *v != 0.0))),
+        "no hard pan"
+    );
+    assert!(!report.mentions("overlapping"));
 }

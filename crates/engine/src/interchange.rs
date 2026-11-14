@@ -156,6 +156,12 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
             None => offline.push(mpath),
         }
     }
+    // Media the document names that is not where it says: ask for it, as opening a project does (Link Media searches a
+    // chosen folder for the files by name and relinks the rest of them in one go).
+    if !offline.is_empty() {
+        crate::relink::refresh(s);
+        s.offline.prompt = !s.offline.missing.is_empty();
+    }
     if let Some(&first) = seqs.first() {
         s.state.active_sequence = Some(first);
         if !s.state.open_sequences.contains(&first) {

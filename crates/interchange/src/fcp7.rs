@@ -122,6 +122,8 @@ struct Imp<'a, 'i, 'r> {
     adjustment_items: HashMap<(u32, u32), ItemId>,
     /// The report has said that Lumetri curves, wheels and HSL cannot be read.
     lumetri_blob_warned: bool,
+    /// The track being read is one channel of a stereo pair (see [`stereo_pair_channel`]).
+    pair: bool,
 }
 
 /// The `(sequence key, file key)` an audio clip item belongs to, if it references a file.
@@ -169,10 +171,14 @@ pub(crate) fn import(text_in: &str, opts: &ImportOptions, report: &mut Report) -
         split_files: HashSet::new(),
         adjustment_items: HashMap::new(),
         lumetri_blob_warned: false,
+        pair: false,
     };
     for n in root.descendants().filter(|n| n.is_element()) {
         match n.tag_name().name() {
-            "clipitem" if audio_track_index(n).is_some_and(|i| i > 1) => {
+            // (the second channel's track of a stereo pair is not a split of the file: its clips are the stereo clips again)
+            "clipitem"
+                if audio_track_index(n).is_some_and(|i| i > 1) && !n.ancestors().any(|a| a.has_tag_name("track") && stereo_pair_channel(a).is_some()) =>
+            {
                 if let Some(key) = clip_seq_file(n) {
                     imp.split_files.insert(key);
                 }
@@ -355,12 +361,30 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         let media = child(def, "media");
         for (kind, tag) in [(TrackKind::Video, "video"), (TrackKind::Audio, "audio")] {
             let Some(m) = media.and_then(|m| child(m, tag)) else { continue };
-            for (ti, tn) in children(m, "track").enumerate() {
+            // the track each XML track goes on: its own, except the second channel of a stereo pair, which joins the first
+            let (mut next, mut lead, mut previous) = (0usize, 0usize, None::<(i64, Option<&str>)>);
+            for tn in children(m, "track") {
+                let channel = if kind == TrackKind::Audio { stereo_pair_channel(tn) } else { None };
+                let name = tn.attribute("MZ.TrackName");
+                let second = channel == Some(1) && previous.is_some_and(|(c, n)| c == 0 && n == name);
+                let ti = if second {
+                    lead
+                } else {
+                    next += 1;
+                    lead = next - 1;
+                    lead
+                };
+                previous = channel.map(|c| (c, name));
                 if !self.b.ensure_tracks(&mut seq, kind, ti + 1) {
                     self.report.warn(format!("FCP7 {kind:?} tracks beyond {MAX_IMPORTED_TRACKS} were skipped"));
                     break;
                 }
-                self.track(&mut seq, id, kind, ti, tn, rate, (w, h));
+                if !second && let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+                    seq.tracks_mut(kind)[ti].name = n.to_string();
+                }
+                self.pair = channel.is_some();
+                self.track(&mut seq, id, kind, ti, tn, rate, (w, h), second);
+                self.pair = false;
             }
         }
         if seq.video_tracks.is_empty() {
@@ -375,8 +399,8 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn track(&mut self, seq: &mut Sequence, seq_id: ItemId, kind: TrackKind, ti: usize, tn: Node<'a, 'i>, rate: FrameRate, frame: (u32, u32)) {
-        {
+    fn track(&mut self, seq: &mut Sequence, seq_id: ItemId, kind: TrackKind, ti: usize, tn: Node<'a, 'i>, rate: FrameRate, frame: (u32, u32), second: bool) {
+        if !second {
             let t = &mut seq.tracks_mut(kind)[ti];
             t.enabled = child_bool(tn, "enabled").unwrap_or(true);
             t.locked = child_bool(tn, "locked").unwrap_or(false);
@@ -392,6 +416,15 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                     let cuts = (cut_of(si.checked_sub(1).and_then(|p| siblings.get(p))), cut_of(siblings.get(si + 1)));
                     if let Some((ti_item, refs)) = self.clip_item(c, kind, rate, frame, cuts) {
                         let xml_id = node_key(c);
+                        // the second channel of a stereo pair holds the same clips again: they are the first channel's clips
+                        if second
+                            && let Some(same) = seq.tracks_mut(kind)[ti].items.iter().find(|o| {
+                                o.item == ti_item.item && o.start == ti_item.start && o.duration == ti_item.duration && o.source_in == ti_item.source_in
+                            })
+                        {
+                            self.xml_clip_ids.insert((seq_id, xml_id), same.id);
+                            continue;
+                        }
                         self.xml_clip_ids.insert((seq_id, xml_id), ti_item.id);
                         if !refs.is_empty() {
                             self.links.push(PendingLink { seq: seq_id, kind, track: ti, clip: ti_item.id, refs });
@@ -566,6 +599,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         // item of the same file in this sequence uses a higher index (the file is split); otherwise it keeps the
         // default (empty) channel mapping.
         if kind == TrackKind::Audio
+            && !self.pair
             && let Some(idx) = audio_track_index(c)
             && (idx > 1 || (idx == 1 && clip_seq_file(c).is_some_and(|k| self.split_files.contains(&k))))
             && let Ok(ch) = u16::try_from(idx - 1)
@@ -830,6 +864,10 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             _ if cut == e => TransitionAlign::EndAtCut,
             _ => TransitionAlign::CenterAtCut,
         };
+        // (the second channel of a stereo pair carries the same transitions as the first)
+        if track.transitions.iter().any(|t| t.start == s && t.duration == e - s) {
+            return;
+        }
         let id = TransitionId(self.b.alloc());
         track.transitions.push(Transition { id, effect, start: s, duration: e - s, from: from.map(|f| f.0), to: to.map(|t| t.0), align, reverse: false });
         track.sort();
@@ -1615,4 +1653,13 @@ fn transition_cut(t: Node) -> Option<i64> {
 /// The value of a Premiere filter parameter written as `time,value,…`: the second field (a number, or `true` / `false`).
 fn lumetri_value<'a>(p: Node<'a, '_>) -> Option<&'a str> {
     child_text(p, "value")?.split(',').nth(1).map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// Premiere writes a stereo audio track as two mono tracks, one per channel (`explodedTracks`): they carry
+/// `currentExplodedTrackIndex` 0 and 1 of `totalExplodedTrackCount` 2 and `premiereTrackType="Stereo"`, with the same clips
+/// on both. The channel a track of such a pair carries (0 or 1), or `None` for any other track.
+fn stereo_pair_channel(track: Node) -> Option<i64> {
+    let number = |name: &str| track.attribute(name).and_then(|v| v.trim().parse::<i64>().ok());
+    let stereo = track.attribute("premiereTrackType").is_some_and(|t| t.eq_ignore_ascii_case("stereo"));
+    (stereo && number("totalExplodedTrackCount") == Some(2)).then(|| number("currentExplodedTrackIndex")).flatten().filter(|c| (0..2).contains(c))
 }

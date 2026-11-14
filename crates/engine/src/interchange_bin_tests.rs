@@ -147,3 +147,20 @@ fn an_aaf_lands_in_the_bin_from_file_import_and_file_import_aaf() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn an_import_with_missing_media_asks_for_it_like_opening_a_project_does() {
+    let d = tmp_dir("ix-relink-prompt");
+    std::fs::write(d.join("cut.xml"), fcp7_xml()).unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [d.join("cut.xml").to_string_lossy()]})).unwrap();
+    assert!(s.offline.prompt, "shot.mov is not there: the Link Media dialog opens");
+    assert_eq!(s.offline.missing.len(), 1);
+
+    // with the media in place nothing is asked
+    make_movie(&d.join("shot.mov"), filmcraft_media::DemoScene::OceanSunset, 64, 36, 24);
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [d.join("cut.xml").to_string_lossy()]})).unwrap();
+    assert!(!s.offline.prompt, "everything linked");
+    let _ = std::fs::remove_dir_all(&d);
+}
