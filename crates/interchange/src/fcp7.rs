@@ -118,6 +118,8 @@ struct Imp<'a, 'i, 'r> {
     /// `(sequence key, file key)` pairs where some audio clip item of that file uses `sourcetrack/trackindex` > 1,
     /// i.e. the file's channels are split onto mono tracks in that sequence (#463).
     split_files: HashSet<(String, String)>,
+    /// The adjustment layer item made for the clip items Premiere writes as a black slug, by frame size.
+    adjustment_items: HashMap<(u32, u32), ItemId>,
 }
 
 /// The `(sequence key, file key)` an audio clip item belongs to, if it references a file.
@@ -163,6 +165,7 @@ pub(crate) fn import(text_in: &str, opts: &ImportOptions, report: &mut Report) -
         links: Vec::new(),
         xml_clip_ids: HashMap::new(),
         split_files: HashSet::new(),
+        adjustment_items: HashMap::new(),
     };
     for n in root.descendants().filter(|n| n.is_element()) {
         match n.tag_name().name() {
@@ -376,10 +379,15 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             t.locked = child_bool(tn, "locked").unwrap_or(false);
         }
         let mut trans_nodes = Vec::new();
-        for c in elements(tn) {
+        let siblings: Vec<Node<'a, 'i>> = elements(tn).collect();
+        for (si, c) in siblings.iter().copied().enumerate() {
             match c.tag_name().name() {
                 "clipitem" | "generatoritem" => {
-                    if let Some((ti_item, refs)) = self.clip_item(c, kind, rate, frame) {
+                    // A clip item that starts or ends under a transition carries -1 for that edge: the edge is where the
+                    // transition next to it puts the cut (Premiere writes it so for every clip with a fade or dissolve).
+                    let cut_of = |t: Option<&Node<'a, 'i>>| t.filter(|t| t.has_tag_name("transitionitem")).and_then(|t| transition_cut(*t));
+                    let cuts = (cut_of(si.checked_sub(1).and_then(|p| siblings.get(p))), cut_of(siblings.get(si + 1)));
+                    if let Some((ti_item, refs)) = self.clip_item(c, kind, rate, frame, cuts) {
                         let xml_id = node_key(c);
                         self.xml_clip_ids.insert((seq_id, xml_id), ti_item.id);
                         if !refs.is_empty() {
@@ -406,10 +414,21 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         }
     }
 
-    fn clip_item(&mut self, c: Node<'a, 'i>, kind: TrackKind, seq_rate: FrameRate, frame: (u32, u32)) -> Option<(TrackItem, Vec<String>)> {
+    /// `cuts`: where the transitions before and after this clip item put the cut (frames), for an edge written as -1.
+    fn clip_item(
+        &mut self,
+        c: Node<'a, 'i>,
+        kind: TrackKind,
+        seq_rate: FrameRate,
+        frame: (u32, u32),
+        cuts: (Option<i64>, Option<i64>),
+    ) -> Option<(TrackItem, Vec<String>)> {
         let name = child_text(c, "name").unwrap_or("").to_string();
         let rate = read_rate(c).unwrap_or(seq_rate);
-        let item = if c.has_tag_name("generatoritem") {
+        let adjustment = if kind == TrackKind::Video { self.adjustment_layer(c, frame, seq_rate) } else { None };
+        let item = if let Some(layer) = adjustment {
+            layer
+        } else if c.has_tag_name("generatoritem") {
             let eff = child(c, "effect");
             let gname = eff.and_then(|e| child_text(e, "name")).unwrap_or(&name).to_string();
             let gid = eff.and_then(|e| child_text(e, "effectid")).unwrap_or("").to_string();
@@ -488,17 +507,34 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         let src_len = (src_out - src_in).abs();
         let (start_t, dur) = match (start >= 0, end >= 0) {
             (true, true) => (seq_rate.tick_of(start), seq_rate.tick_of(end) - seq_rate.tick_of(start)),
+            // an edge under a transition ends where the transition puts the cut; the source length (which runs on into the
+            // transition) is the fallback
             (true, false) => {
                 let d = if hold { rate.tick_of(out_f - in_f) } else { unscaled(src_len, speed) };
-                (seq_rate.tick_of(start), d)
+                match cuts.1.filter(|b| *b > start) {
+                    Some(b) => (seq_rate.tick_of(start), seq_rate.tick_of(b) - seq_rate.tick_of(start)),
+                    None => (seq_rate.tick_of(start), d),
+                }
             }
             (false, true) => {
                 let d = if hold { rate.tick_of(out_f - in_f) } else { unscaled(src_len, speed) };
-                (seq_rate.tick_of(end) - d, d)
+                match cuts.0.filter(|a| *a < end) {
+                    Some(a) => (seq_rate.tick_of(a), seq_rate.tick_of(end) - seq_rate.tick_of(a)),
+                    None => (seq_rate.tick_of(end) - d, d),
+                }
             }
+            // both edges under transitions: the cuts place it; one cut and the source length place it too
             (false, false) => {
-                self.report.warn(format!("clip \"{name}\" has neither start nor end; skipped"));
-                return None;
+                let d = if hold { rate.tick_of(out_f - in_f) } else { unscaled(src_len, speed) };
+                match cuts {
+                    (Some(a), Some(b)) if b > a => (seq_rate.tick_of(a), seq_rate.tick_of(b) - seq_rate.tick_of(a)),
+                    (Some(a), _) => (seq_rate.tick_of(a), d),
+                    (None, Some(b)) => (seq_rate.tick_of(b) - d, d),
+                    (None, None) => {
+                        self.report.warn(format!("clip \"{name}\" has neither start nor end; skipped"));
+                        return None;
+                    }
+                }
             }
         };
         if dur <= Tick::ZERO {
@@ -512,7 +548,10 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         let mut ti = self.b.clip(item, kind, if name.is_empty() { "Clip" } else { &name }, start_t, dur, src_in.min(src_out));
         ti.speed = speed;
         ti.reverse = reverse;
-        if hold {
+        if adjustment.is_some() {
+            // an adjustment layer has no source to run through: it covers the clip's span at normal speed
+            (ti.source_in, ti.speed, ti.reverse) = (Tick::ZERO, 1.0, false);
+        } else if hold {
             ti.frame_hold = Some(src_in);
         }
         ti.enabled = child_bool(c, "enabled").unwrap_or(true);
@@ -552,6 +591,41 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         }
         let refs: Vec<String> = children(c, "link").filter_map(|l| child_text(l, "linkclipref")).map(str::to_string).collect();
         Some((ti, refs))
+    }
+
+    /// The adjustment layer a Premiere clip item stands for. Premiere writes an adjustment layer as a clip item of a video-only
+    /// black slug with no file behind it (the media it names is "Black Video", with `mediaSource` Slug), which would import as
+    /// offline media. It is recognized by that slug and either its name (the layer is named "Adjustment Layer", and given a
+    /// number or a size when more are made) or the shape Premiere gives them: alpha ignored, with effects on it.
+    fn adjustment_layer(&mut self, c: Node<'a, 'i>, frame: (u32, u32), seq_rate: FrameRate) -> Option<ItemId> {
+        if c.has_tag_name("generatoritem") {
+            return None;
+        }
+        let f = child(c, "file")?;
+        let def = if elements(f).next().is_some() { f } else { *self.files.get(&node_key(f))? };
+        let slug = child_text(def, "mediaSource").is_some_and(|m| m.eq_ignore_ascii_case("slug"));
+        let no_path = child_text(def, "pathurl").is_none_or(str::is_empty);
+        let video_only = child(def, "media").is_some_and(|m| child(m, "video").is_some() && child(m, "audio").is_none());
+        if !(slug && no_path && video_only) {
+            return None;
+        }
+        let name = child_text(c, "name").unwrap_or("").trim().to_ascii_lowercase();
+        let black = child_text(def, "name").is_some_and(|n| n.eq_ignore_ascii_case("black video"));
+        let alpha_ignored = child_text(c, "alphatype").is_some_and(|a| a.eq_ignore_ascii_case("none"));
+        let has_effects = c.children().any(|x| x.has_tag_name("filter"));
+        if !(name.starts_with("adjustment layer") || (black && alpha_ignored && has_effects)) {
+            return None;
+        }
+        if let Some(id) = self.adjustment_items.get(&frame) {
+            return Some(*id);
+        }
+        // as long as the slug Premiere made it from (it is the whole media of every layer of that size), else an hour
+        let duration =
+            child_i64(def, "duration").filter(|d| *d > 0).map(|d| read_rate(def).unwrap_or(seq_rate).tick_of(d)).unwrap_or_else(|| seq_rate.tick_of(108_000));
+        let kind = ItemKind::AdjustmentLayer { width: frame.0, height: frame.1, rate: seq_rate, duration };
+        let id = self.b.p.add_item("Adjustment Layer", Label::Lavender, kind, None);
+        self.adjustment_items.insert(frame, id);
+        Some(id)
     }
 
     fn source_frame(&self, item: ItemId) -> Option<(u32, u32)> {
@@ -1450,4 +1524,18 @@ fn write_markers(w: &mut XmlWriter, markers: &[Marker], rate: FrameRate) {
         w.text("color", m.color.name());
         w.close();
     }
+}
+
+/// Where a `transitionitem` puts the cut, in frames: the start of the transition when it starts at the cut (and for a fade in
+/// from black), its end when it ends at the cut (and for a fade out to black), the middle when it is centred.
+fn transition_cut(t: Node) -> Option<i64> {
+    let (s, e) = (child_i64(t, "start")?, child_i64(t, "end")?);
+    if s < 0 || e < s {
+        return None;
+    }
+    Some(match child_text(t, "alignment").unwrap_or("").to_ascii_lowercase().as_str() {
+        "start" | "start-black" => s,
+        "end" | "end-black" => e,
+        _ => s + (e - s) / 2,
+    })
 }

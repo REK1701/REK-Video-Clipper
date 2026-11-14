@@ -711,3 +711,126 @@ fn absurd_start_timecode_is_bounded() {
     }
     assert!(report.mentions("out-of-range start timecode"), "{report}");
 }
+
+/// A one-track Premiere-style document: `video_items` and `audio_items` are the raw track contents (clip items and transitions).
+fn premiere_track_doc(video_items: &str, audio_items: &str, files: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xmeml version="4"><sequence id="sequence-1"><name>Fades</name><duration>600</duration>{RATE}
+<media><video><format><samplecharacteristics>{RATE}<width>1920</width><height>1080</height></samplecharacteristics></format>
+<track>{video_items}</track></video>
+<audio><track>{audio_items}</track></audio></media></sequence>{files}</xmeml>"#
+    )
+}
+
+fn audio_file(id: &str, name: &str) -> String {
+    format!(
+        r#"<file id="{id}"><name>{name}</name><pathurl>file://localhost/Volumes/Shoot/{name}</pathurl>{RATE}<duration>5000</duration>
+<media><audio><samplecharacteristics><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio></media></file>"#
+    )
+}
+
+fn fade(start: i64, end: i64, alignment: &str) -> String {
+    format!(
+        r#"<transitionitem><start>{start}</start><end>{end}</end><alignment>{alignment}</alignment>{RATE}
+<effect><name>Cross Fade (+3dB)</name><effectid>KGAudioTransCrossFade3dB</effectid><effecttype>transition</effecttype><mediatype>audio</mediatype></effect></transitionitem>"#
+    )
+}
+
+#[test]
+fn a_clip_with_a_fade_at_each_end_keeps_its_place_between_the_transitions() {
+    // Premiere writes -1 for an edge that lies under a transition: this clip has a fade in and a fade out, so both its
+    // start and its end are -1 and only the transitions say where it is.
+    let wind = audio_file("file-1", "wind.mp3");
+    let clip = format!(
+        r#"<clipitem id="clipitem-1"><name>wind.mp3</name><enabled>TRUE</enabled><duration>5000</duration>{RATE}<start>-1</start><end>-1</end>
+<in>100</in><out>400</out>{wind}</clipitem>"#
+    );
+    let audio = format!("{}{clip}{}", fade(100, 124, "start-black"), fade(376, 400, "end-black"));
+    let doc = premiere_track_doc("", &audio, "");
+    let (imp, report) = import(doc.as_bytes(), Format::Fcp7Xml, None).expect("imports");
+    let q = sequence_of(&imp);
+    let track = &q.audio_tracks[0];
+    assert_eq!(track.items.len(), 1, "the clip is kept: {:?}", report.warnings().collect::<Vec<_>>());
+    let rate = q.settings.frame_rate;
+    let it = &track.items[0];
+    // starts where the fade in starts, ends where the fade out ends (not at in/out lengths past the start)
+    assert_eq!(rate.frame_at(it.start), 100);
+    assert_eq!(rate.frame_at(it.end()), 400);
+    assert_eq!(track.transitions.len(), 2, "both fades attach to it");
+    assert!(!report.mentions("neither start nor end"));
+}
+
+#[test]
+fn a_clip_between_centred_transitions_ends_at_the_cut() {
+    // The source length of a clip next to a centred transition runs on into it: the cut, not in/out, is where it ends.
+    let (a, b) = (audio_file("file-1", "one.wav"), audio_file("file-2", "two.wav"));
+    let one = format!(
+        r#"<clipitem id="c1"><name>one.wav</name><enabled>TRUE</enabled><duration>5000</duration>{RATE}<start>0</start><end>-1</end><in>0</in><out>230</out>{a}</clipitem>"#
+    );
+    let two = format!(
+        r#"<clipitem id="c2"><name>two.wav</name><enabled>TRUE</enabled><duration>5000</duration>{RATE}<start>-1</start><end>300</end><in>0</in><out>112</out>{b}</clipitem>"#
+    );
+    let audio = format!("{one}{}{two}", fade(190, 210, "center"));
+    let doc = premiere_track_doc("", &audio, "");
+    let (imp, report) = import(doc.as_bytes(), Format::Fcp7Xml, None).expect("imports");
+    let q = sequence_of(&imp);
+    let track = &q.audio_tracks[0];
+    assert_eq!(track.items.len(), 2, "no overlap, so nothing is moved to another track: {:?}", report.warnings().collect::<Vec<_>>());
+    let rate = q.settings.frame_rate;
+    assert_eq!(rate.frame_at(track.items[0].end()), 200, "the cut is the middle of the transition");
+    assert_eq!(rate.frame_at(track.items[1].start), 200);
+    assert_eq!(track.transitions.len(), 1);
+}
+
+#[test]
+fn premieres_black_slug_clip_named_adjustment_layer_imports_as_an_adjustment_layer() {
+    let slug = format!(
+        r#"<file id="file-9"><name>Black Video</name><mediaSource>Slug</mediaSource>{RATE}<duration>100000</duration>
+<media><video><samplecharacteristics>{RATE}<width>3840</width><height>2160</height></samplecharacteristics></video></media></file>"#
+    );
+    let layer = |id: &str, name: &str, start: i64, end: i64, file: &str| {
+        format!(
+            r#"<clipitem id="{id}"><name>{name}</name><enabled>TRUE</enabled><duration>100000</duration>{RATE}<start>{start}</start><end>{end}</end>
+<in>5000</in><out>{}</out><alphatype>none</alphatype>{file}<filter><effect><name>Gain</name><effectid>x</effectid></effect></filter></clipitem>"#,
+            5000 + end - start
+        )
+    };
+    let video = format!("{}{}", layer("a1", "Adjustment Layer", 0, 100, &slug), layer("a2", "Adjustment Layer", 200, 260, r#"<file id="file-9"/>"#));
+    let doc = premiere_track_doc(&video, "", "");
+    let (imp, report) = import(doc.as_bytes(), Format::Fcp7Xml, None).expect("imports");
+    let q = sequence_of(&imp);
+    let items = &q.video_tracks[0].items;
+    assert_eq!(items.len(), 2);
+    let kinds: Vec<bool> = items.iter().map(|i| matches!(imp.project.item(i.item).map(|p| &p.kind), Some(ItemKind::AdjustmentLayer { .. }))).collect();
+    assert_eq!(kinds, [true, true], "both are adjustment layers, not offline media");
+    assert_eq!(items[0].item, items[1].item, "one adjustment layer item serves them all");
+    assert!(items.iter().all(|i| i.source_in == Tick::ZERO && (i.speed - 1.0).abs() < 1e-9), "they have no source position of their own");
+    assert!(!report.mentions("no pathurl"), "{:?}", report.warnings().collect::<Vec<_>>());
+    let media = imp.project.items.values().filter(|i| matches!(i.kind, ItemKind::Media(_))).count();
+    assert_eq!(media, 0, "no offline black video is left behind");
+}
+
+#[test]
+fn a_black_slug_that_is_not_an_adjustment_layer_stays_media() {
+    // a plain black video clip (no adjustment name, no effects) is not mistaken for an adjustment layer
+    let slug = format!(
+        r#"<file id="file-9"><name>Black Video</name><mediaSource>Slug</mediaSource>{RATE}<duration>100000</duration>
+<media><video><samplecharacteristics>{RATE}<width>1920</width><height>1080</height></samplecharacteristics></video></media></file>"#
+    );
+    let clip = format!(
+        r#"<clipitem id="b1"><name>Black Video</name><enabled>TRUE</enabled><duration>100000</duration>{RATE}<start>0</start><end>50</end><in>0</in><out>50</out>{slug}</clipitem>"#
+    );
+    let doc = premiere_track_doc(&clip, "", "");
+    let (imp, _) = import(doc.as_bytes(), Format::Fcp7Xml, None).expect("imports");
+    let q = sequence_of(&imp);
+    let it = &q.video_tracks[0].items[0];
+    assert!(matches!(imp.project.item(it.item).map(|p| &p.kind), Some(ItemKind::Media(_))));
+}
+
+fn sequence_of(imp: &Imported) -> &filmcraft_project::Sequence {
+    match imp.project.item(imp.sequences[0]).map(|i| &i.kind) {
+        Some(ItemKind::Sequence(q)) => q,
+        _ => panic!("the first sequence"),
+    }
+}
