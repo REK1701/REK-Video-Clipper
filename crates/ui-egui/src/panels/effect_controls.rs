@@ -351,6 +351,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     crate::panels::masks::effect_rows(app, bui, body, clip, idx, e, mt_now, &mut actions, &lane, &lx, it, &mut keys);
                 }
             }
+            if matches!(kind, TrackKind::Video) {
+                title_elements(app, bui, body, &lane, &lx, clip, it, mt_now, &mut actions, &mut keys);
+            }
         }
     });
     let _ = scroll_out;
@@ -396,6 +399,105 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     run(app, ui.ctx(), actions);
 }
 
+/// The Title Elements bracket of a title clip: closed until it is opened, it lists the title's text and shape elements (the one in
+/// front first), each with its own Position, Scale, Rotation and Opacity, which can be animated like any effect's parameters.
+/// The clip's Motion, Opacity and Time Remapping above it still act on the title as a whole. A title has no animation of its own
+/// unless it is given here.
+#[allow(clippy::too_many_arguments)]
+fn title_elements(
+    app: &mut FilmcraftApp,
+    bui: &mut egui::Ui,
+    body: Rect,
+    lane: &Rect,
+    lx: &dyn Fn(Tick) -> f32,
+    clip: ClipId,
+    it: &TrackItem,
+    mt: Tick,
+    actions: &mut Vec<(String, Value)>,
+    keys: &mut Interaction,
+) {
+    let layers = filmcraft_project::graphic::layer_indices(&it.effects);
+    if layers.is_empty() {
+        return;
+    }
+    let t = app.tokens;
+    let key = format!("elements:{}", clip.0);
+    let open = app.ui.expanded_fx.contains(&key);
+    let toggle = |app: &mut FilmcraftApp, key: &str, open: bool| {
+        if open {
+            app.ui.expanded_fx.retain(|k| k != key);
+        } else {
+            app.ui.expanded_fx.push(key.to_string());
+        }
+    };
+    let (r, resp) = bui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::click());
+    row_line(bui, r, lane, &t);
+    if resp.hovered() {
+        bui.painter().rect_filled(row_fill(r), 0.0, t.hover);
+    }
+    let tw = Rect::from_center_size(pos2(r.min.x + 10.0, r.center().y), vec2(10.0, 10.0));
+    icons::paint(bui.painter(), tw, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
+    row_label(
+        bui,
+        pos2(r.min.x + 28.0, r.center().y),
+        &format!("{} ({})", tl!("Title Elements"), layers.len()),
+        r.max.x - 40.0 - (r.min.x + 28.0),
+        Tokens::semibold(12.0),
+        t.text,
+    );
+    app.auto.add("effectControls.titleElements", r, "Title Elements");
+    if resp.clicked() {
+        toggle(app, &key, open);
+    }
+    if !open {
+        return;
+    }
+    // the layer's time: the clip's media time, except where Responsive Design - Time remaps a title's keyframes
+    let layer_mt = filmcraft_render::graphic_clip::graphic_time(it, mt).0;
+    for (n, &idx) in layers.iter().enumerate().rev() {
+        let e = &it.effects[idx];
+        let Some(def) = e.def() else { continue };
+        let ekey = format!("element:{}:{}", clip.0, idx);
+        let eopen = app.ui.expanded_fx.contains(&ekey);
+        let (r, resp) = bui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::click());
+        row_line(bui, r, lane, &t);
+        if resp.hovered() {
+            bui.painter().rect_filled(row_fill(r), 0.0, t.hover);
+        }
+        let tw = Rect::from_center_size(pos2(r.min.x + 24.0, r.center().y), vec2(10.0, 10.0));
+        icons::paint(bui.painter(), tw, if eopen { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
+        let fxr = Rect::from_center_size(pos2(r.min.x + 44.0, r.center().y), vec2(18.0, 14.0));
+        let fxresp = bui.interact(fxr, egui::Id::unique(("elfx", clip.0, idx)), Sense::click());
+        bui.painter().text(fxr.center(), Align2::CENTER_CENTER, "fx", Tokens::semibold(10.5), if e.enabled { t.text } else { t.text_faint });
+        if !e.enabled {
+            bui.painter().line_segment([fxr.left_bottom(), fxr.right_top()], Stroke::new(1.0, t.text_faint));
+        }
+        app.auto.add(&format!("effectControls.element.{idx}.enabled"), fxr, "Show element");
+        if fxresp.clicked() {
+            actions.push(("effects.toggleEnabled".into(), json!({"clip": clip.0, "index": idx})));
+        }
+        let name = filmcraft_project::graphic::layer_display_name(e, n);
+        row_label(bui, pos2(r.min.x + 60.0, r.center().y), &name, r.max.x - 12.0 - (r.min.x + 60.0), Tokens::ui(12.0), t.text);
+        app.auto.add(&format!("effectControls.element.{idx}"), r, &name);
+        if resp.clicked() && !fxresp.clicked() {
+            toggle(app, &ekey, eopen);
+        }
+        if !eopen {
+            continue;
+        }
+        for id in ["position", "scale", "rotation", "opacity"] {
+            let Some(pd) = def.params.iter().find(|p| p.id == id) else { continue };
+            param_row(app, bui, body, clip, idx, e, None, pd, layer_mt, actions, lane, lx, it, keys);
+            if app.ui.expanded_fx.contains(&graph_key(clip, idx, pd.id))
+                && let Some(param) = e.params.get(pd.id)
+                && param.is_animated()
+                && graphable(&param.value)
+            {
+                graph_rows(app, bui, body, clip, idx, None, pd, param, lane, it, actions);
+            }
+        }
+    }
+}
 /// The thin line under a row, across the names, the values and the keyframe lane, so a row can be
 /// followed across the panel, as in Premiere (#640). It runs through the middle of the spacing
 /// between rows, so each row sits centred between its two lines.
@@ -615,6 +717,9 @@ pub(crate) fn param_row(
         None => e.params.get(pd.id),
     };
     let Some(param) = param else { return };
+    // the automation id of the effect: a title's element is told by its place in the clip (there can be many of one kind)
+    let is_element = filmcraft_project::graphic::is_layer(e);
+    let fxid: String = if is_element { format!("element.{idx}") } else { e.effect.clone() };
     // mask parameters: automation ids / widget ids get a `m<k>.` prefix, commands a `mask` field
     let pkey: String = match mask {
         Some(k) => format!("mask{k}.{}", pd.id),
@@ -630,7 +735,7 @@ pub(crate) fn param_row(
     let (r, row) = ui.allocate_exact_size(vec2(body.width(), ROW_H), if mask.is_none() { Sense::click() } else { Sense::hover() });
     row_line(ui, r, lane, &t);
     // clicking one of an effect's properties selects the effect, as clicking its header does
-    if row.clicked() {
+    if row.clicked() && !is_element {
         actions.push(("effects.select".into(), json!({"clip": clip.0, "effect": idx})));
     }
     let mut x = r.min.x + 26.0;
@@ -641,7 +746,7 @@ pub(crate) fn param_row(
         let tw = Rect::from_center_size(pos2(r.min.x + 12.0, r.center().y), vec2(12.0, 12.0));
         let tresp = ui.interact(tw.expand(2.0), egui::Id::unique(("twirl", clip.0, idx, pkey)), Sense::click()).on_hover_text(tl!("Show graphs"));
         icons::paint(ui.painter(), tw, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
-        app.auto.add(&format!("effectControls.{}.{}.graphs", e.effect, pkey), tw, "Show graphs");
+        app.auto.add(&format!("effectControls.{}.{}.graphs", fxid, pkey), tw, "Show graphs");
         if tresp.clicked() {
             if open {
                 app.ui.expanded_fx.retain(|k| *k != key);
@@ -657,7 +762,7 @@ pub(crate) fn param_row(
         if resp.clicked() {
             actions.push(("effects.toggleAnimation".into(), with_mask(json!({"clip": clip.0, "effect": idx, "param": pd.id}))));
         }
-        app.auto.add(&format!("effectControls.{}.{}.stopwatch", e.effect, pkey), sw, "Toggle animation");
+        app.auto.add(&format!("effectControls.{}.{}.stopwatch", fxid, pkey), sw, "Toggle animation");
     }
     x += 14.0;
     let vx = r.min.x + (r.width() * 0.5).max(150.0);
@@ -739,7 +844,7 @@ pub(crate) fn param_row(
             let target = crate::state::Eyedropper { clip: clip.0, effect: idx, param: pd.id.to_string(), mask };
             let armed = app.ui.eyedropper.as_ref() == Some(&target);
             let drop = icons::button(&mut vui, Icon::Eyedropper, 18.0, armed, &t, tl!("Eyedropper (pick a color from the Program monitor)"));
-            app.auto.add(&format!("effectControls.{}.{}.eyedropper", e.effect, pkey), drop.rect, "Eyedropper");
+            app.auto.add(&format!("effectControls.{}.{}.eyedropper", fxid, pkey), drop.rect, "Eyedropper");
             if drop.clicked() {
                 app.ui.eyedropper = if armed { None } else { Some(target) };
             }
@@ -774,7 +879,7 @@ pub(crate) fn param_row(
     let eff_json = json!(idx);
     if pd.animatable && param.is_animated() {
         let at = pos2(r.max.x - 42.0, r.center().y);
-        let auto = format!("effectControls.{}.{}", e.effect, pkey);
+        let auto = format!("effectControls.{}.{}", fxid, pkey);
         if keyframe_nav(app, ui, at, Some(param), mt, it, egui::Id::unique(("knav", clip.0, idx, pkey)), &auto, "Add/Remove Keyframe", actions) {
             actions.push(("effects.addKeyframe".into(), with_mask(json!({"clip": clip.0, "effect": eff_json, "param": pd.id}))));
         }
@@ -785,7 +890,7 @@ pub(crate) fn param_row(
         let rr = Rect::from_center_size(pos2(r.max.x - 14.0, r.center().y), vec2(12.0, 12.0));
         let rresp = ui.interact(rr, egui::Id::unique(("param-reset", clip.0, idx, pkey)), Sense::click()).on_hover_text(tl!("Reset Parameter"));
         icons::paint(ui.painter(), rr, Icon::Reset, if rresp.hovered() { t.text } else { t.text_dim });
-        app.auto.add(&format!("effectControls.{}.{}.reset", e.effect, pkey), rr, "Reset Parameter");
+        app.auto.add(&format!("effectControls.{}.{}.reset", fxid, pkey), rr, "Reset Parameter");
         if rresp.clicked() {
             actions.push(("effects.resetParam".into(), json!({"clip": clip.0, "effect": eff_json, "param": pd.id})));
         }
@@ -805,7 +910,7 @@ pub(crate) fn param_row(
             let resp = ui.interact(original.expand(2.0), id, Sense::click_and_drag());
             let reference = KeyframeRef { clip: clip.0, effect: idx, param: pd.id.to_string(), mask, time: k.time };
             let kr = keys.key(app, ui, reference.clone(), it, *lane, original, &resp, k.interp);
-            app.auto.add(&format!("effectControls.{}.{}.keyframe.{}", e.effect, pkey, k.time.0), kr, "keyframe");
+            app.auto.add(&format!("effectControls.{}.{}.keyframe.{}", fxid, pkey, k.time.0), kr, "keyframe");
             let selected = app.ui.keyframe_selection.contains(&reference);
             let col = if selected { t.hot_text } else { Color32::from_rgb(0xb0, 0xb0, 0xb0) };
             selection::paint(ui.painter(), kr, k.interp, col);

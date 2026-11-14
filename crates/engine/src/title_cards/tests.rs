@@ -199,9 +199,10 @@ fn cards_are_placed_on_a_title_cards_track_with_their_text() {
     assert_eq!(text_of(&clips[0], "Number"), "$66 MILLION");
     assert_eq!(text_of(&clips[0], "Label"), "WORLD BANK LOAN");
     assert_eq!(text_of(&clips[1], "Statement"), "NATO JETS SCRAMBLE");
-    // the intro and outro keep their length: the card is a template with Responsive Design - Time
+    // a card has no animation: no keyframes and no responsive timing; it is a template, so its text and colours are editable
     let meta = clips[1].graphic.as_ref().unwrap();
-    assert!(meta.has_responsive_time() && meta.template.is_some());
+    assert!(!meta.has_responsive_time() && meta.template.is_some());
+    assert!(clips[1].effects.iter().all(|e| e.params.values().all(|p| !p.is_animated())), "no layer is animated");
     assert_eq!(s.state.selection, clips.iter().map(|c| c.id).collect::<Vec<_>>(), "the new cards are selected");
 
     // a second run uses the same track

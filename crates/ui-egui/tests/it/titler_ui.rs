@@ -5,6 +5,7 @@ use std::sync::mpsc::{Sender, channel};
 
 use egui_kittest::Harness;
 use filmcraft_engine::Session;
+use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
@@ -188,9 +189,10 @@ fn moving_the_title_on_the_timeline_does_not_move_it_in_the_designer() {
 }
 
 /// On the Timeline a title is one layer like any other: Effect Controls lists Motion, Opacity and Time Remapping (and effects
-/// added to it), not its text and shape settings, which belong to the Title Designer.
+/// added to it) for the title as a whole. Its text and shape elements are in a Title Elements bracket that is closed until it is
+/// opened.
 #[test]
-fn effect_controls_does_not_list_a_titles_text_and_shape_settings() {
+fn effect_controls_keeps_a_titles_elements_in_a_closed_bracket() {
     let mut d = Driver::demo();
     let clip = d.exec("graphics.newText", json!({"text": "Not here", "seconds": 4}))["clip"].as_u64().unwrap();
     d.exec("graphics.newShape", json!({"clip": clip, "shape": "rectangle"}));
@@ -199,12 +201,88 @@ fn effect_controls_does_not_list_a_titles_text_and_shape_settings() {
     d.call("ui.click", json!({"id": "panel.tab.EffectControls"}));
     d.frames(6);
     let ids: Vec<String> = d.elements("effectControls.").into_iter().map(|(i, _)| i).collect();
-    for standard in ["effectControls.effect.motion", "effectControls.effect.opacity"] {
+    for standard in ["effectControls.effect.motion", "effectControls.effect.opacity", "effectControls.titleElements"] {
         assert!(ids.iter().any(|i| i == standard), "{standard} is listed: {ids:?}");
     }
-    assert!(ids.iter().all(|i| !i.contains("graphic_")), "a title's text and shape layers are not in Effect Controls: {ids:?}");
+    assert_eq!(d.label_of("effectControls.titleElements").as_deref(), Some("Title Elements"));
+    assert!(ids.iter().all(|i| !i.starts_with("effectControls.element.")), "the bracket is closed: {ids:?}");
+    assert!(ids.iter().all(|i| !i.contains("graphic_")), "no effect of the title's layers is listed as one: {ids:?}");
 }
 
+/// The layers of the clip, as indices into its effects, back to front.
+fn layer_indices(d: &mut Driver, clip: u64) -> Vec<usize> {
+    let it = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    filmcraft_project::graphic::layer_indices(&it.effects)
+}
+
+/// Opening the bracket lists the elements (the front one first), each closed; opening one gives it Position, Scale, Rotation and
+/// Opacity with a stopwatch each, which animates that element and nothing else.
+#[test]
+fn the_title_elements_bracket_animates_one_element_at_a_time() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Back", "seconds": 4}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newText", json!({"clip": clip, "text": "Front"}));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.call("ui.click", json!({"id": "panel.tab.EffectControls"}));
+    d.frames(6);
+    let layers = layer_indices(&mut d, clip);
+    assert_eq!(layers.len(), 2);
+    d.call("ui.click", json!({"id": "effectControls.titleElements"}));
+    d.frames(4);
+    assert_eq!(d.label_of("effectControls.titleElements").as_deref(), Some("Title Elements"));
+    let (back, front) = (layers[0], layers[1]);
+    assert_eq!(d.label_of(&format!("effectControls.element.{front}")).as_deref(), Some("Front"));
+    assert_eq!(d.label_of(&format!("effectControls.element.{back}")).as_deref(), Some("Back"));
+    let ids: Vec<String> = d.elements("effectControls.element.").into_iter().map(|(i, _)| i).collect();
+    assert!(ids.iter().all(|i| !i.ends_with(".stopwatch")), "each element is closed: {ids:?}");
+
+    // open the front element: its four controls
+    d.call("ui.click", json!({"id": format!("effectControls.element.{front}")}));
+    d.frames(4);
+    for p in ["position", "scale", "rotation", "opacity"] {
+        let id = format!("effectControls.element.{front}.{p}.stopwatch");
+        assert!(d.label_of(&id).is_some(), "{id}: {:?}", d.elements("effectControls.element."));
+    }
+    assert!(d.label_of(&format!("effectControls.element.{back}.opacity.stopwatch")).is_none(), "the other element is still closed");
+
+    // animate its opacity: a keyframe at the playhead, on that element only
+    d.call("ui.click", json!({"id": format!("effectControls.element.{front}.opacity.stopwatch")}));
+    d.frames(4);
+    let animated = |d: &mut Driver, e: usize| {
+        let it = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+        it.effects[e].params.get("opacity").is_some_and(|p| p.is_animated())
+    };
+    assert!(animated(&mut d, front), "the front element's opacity is animated");
+    assert!(!animated(&mut d, back), "the back element's is not");
+    let nav: Vec<String> = d.elements(&format!("effectControls.element.{front}.opacity.")).into_iter().map(|(i, _)| i).collect();
+    assert!(nav.iter().any(|i| !i.ends_with(".stopwatch") && !i.ends_with(".reset")), "an animated element has its keyframe arrows: {nav:?}");
+}
+
+/// A title has no animation until one is given: a new card, made by hand or by Generate Title Cards, starts still, and shows its
+/// elements in the bracket like any title.
+#[test]
+fn a_card_starts_still_and_lists_its_elements() {
+    let mut d = Driver::demo();
+    let start = Tick::from_seconds_f64(700.0).0;
+    let r = d.exec(
+        "graphics.cards.place",
+        json!({"cards": [{"template": "builtin:card-stat", "values": {"number": "$66 MILLION", "label": "WORLD BANK LOAN"}, "start": start, "duration": Tick::from_seconds_f64(4.0).0}]}),
+    );
+    let clip = r["placed"][0]["clip"].as_u64().unwrap();
+    let layers = layer_indices(&mut d, clip);
+    assert_eq!(layers.len(), 6, "backdrop, two glows, number, label, source");
+    let it = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.clone();
+    assert!(it.effects.iter().all(|e| e.params.values().all(|p| !p.is_animated())), "nothing animates by itself");
+    d.exec("playhead.set", json!({"time": start}));
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.call("ui.click", json!({"id": "panel.tab.EffectControls"}));
+    d.frames(6);
+    d.call("ui.click", json!({"id": "effectControls.titleElements"}));
+    d.frames(4);
+    let listed: Vec<(String, String)> = d.elements("effectControls.element.").into_iter().filter(|(i, _)| i.matches('.').count() == 2).collect();
+    let names: Vec<&str> = listed.iter().map(|(_, l)| l.as_str()).collect();
+    assert!(names.contains(&"Background") && names.contains(&"Label") && names.contains(&"Source"), "{names:?}");
+}
 /// On the Program monitor a title is one layer like any other: there are no boxes to grab for the text and shapes inside it, and
 /// dragging the picture moves the title by its Motion, leaving its objects exactly where the Title Designer laid them out.
 #[test]
