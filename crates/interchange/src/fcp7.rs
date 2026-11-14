@@ -120,6 +120,8 @@ struct Imp<'a, 'i, 'r> {
     split_files: HashSet<(String, String)>,
     /// The adjustment layer item made for the clip items Premiere writes as a black slug, by frame size.
     adjustment_items: HashMap<(u32, u32), ItemId>,
+    /// The report has said that Lumetri curves, wheels and HSL cannot be read.
+    lumetri_blob_warned: bool,
 }
 
 /// The `(sequence key, file key)` an audio clip item belongs to, if it references a file.
@@ -166,6 +168,7 @@ pub(crate) fn import(text_in: &str, opts: &ImportOptions, report: &mut Report) -
         xml_clip_ids: HashMap::new(),
         split_files: HashSet::new(),
         adjustment_items: HashMap::new(),
+        lumetri_blob_warned: false,
     };
     for n in root.descendants().filter(|n| n.is_element()) {
         match n.tag_name().name() {
@@ -690,6 +693,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                     set_param(ti, "panner", "balance", read_param(p, rate, |v| v * 100.0));
                 }
             }
+            "Lumetri" => self.lumetri(ti, e, &params, enabled),
             _ => {
                 let def = filmcraft_project::find_effect(id).filter(|d| !d.intrinsic).or_else(|| find_effect_by_name(name).filter(|d| !d.intrinsic));
                 let Some(def) = def else {
@@ -714,6 +718,74 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 ti.effects.push(inst);
             }
         }
+    }
+
+    /// A Lumetri Color filter. Premiere writes its parameters by number, each value as `time,value,…` (the time is "always"
+    /// for a value that does not change); the sliders of Basic Correction, Creative and Vignette map onto ours. The curves,
+    /// the colour wheels and the HSL secondary are stored by Premiere as an opaque blob (a hash), which cannot be read: they
+    /// stay neutral, and the report says so once. A Look or Input LUT picked from Premiere's own list has no equivalent.
+    fn lumetri(&mut self, ti: &mut TrackItem, e: Node, params: &[Node], enabled: bool) {
+        let Some(def) = find_effect("lumetri") else { return };
+        let mut inst = def.instance();
+        inst.enabled = enabled && !child_bool(e, "pproBypass").unwrap_or(false);
+        let mut blob = false;
+        for p in params {
+            let Some(id) = child_i64(*p, "parameterid") else { continue };
+            if child(*p, "hash").is_some() && child(*p, "value").is_none() {
+                // the blob of the whole filter is parameter 1; the others are the curves, wheels and HSL
+                blob |= id != 1;
+                continue;
+            }
+            let Some(token) = lumetri_value(*p) else { continue };
+            let number = token.parse::<f64>().ok();
+            let (key, section) = match id {
+                3 => ("basic_on", true),
+                23 => ("creative_on", true),
+                37 => ("curves_on", true),
+                46 => ("wheels_on", true),
+                50 => ("vignette_on", true),
+                7 => ("temperature", false),
+                8 => ("tint", false),
+                11 => ("exposure", false),
+                12 => ("contrast", false),
+                13 => ("highlights", false),
+                14 => ("shadows", false),
+                15 => ("whites", false),
+                16 => ("blacks", false),
+                20 => ("saturation", false),
+                26 => ("look_intensity", false),
+                28 => ("faded_film", false),
+                29 => ("sharpen", false),
+                30 => ("vibrance", false),
+                31 => ("creative_sat", false),
+                33 => ("tint_balance", false),
+                51 => ("vignette_amount", false),
+                52 => ("vignette_midpoint", false),
+                53 => ("vignette_roundness", false),
+                54 => ("vignette_feather", false),
+                5 | 25 => {
+                    if number.is_some_and(|n| n != 0.0) {
+                        let what = if id == 5 { "Input LUT" } else { "Look" };
+                        self.report.warn(format!("Lumetri {what} from Premiere's own list has no equivalent and was left off"));
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let value = if section {
+                ParamValue::Bool(token.eq_ignore_ascii_case("true") || number.is_some_and(|n| n != 0.0))
+            } else {
+                ParamValue::Float(number.unwrap_or(0.0))
+            };
+            if let Some(param) = inst.params.get_mut(key) {
+                *param = Param::new(value);
+            }
+        }
+        if blob && !self.lumetri_blob_warned {
+            self.lumetri_blob_warned = true;
+            self.report.warn("Lumetri curves, colour wheels and HSL secondary are stored by Premiere in a form that cannot be read; they were left neutral");
+        }
+        ti.effects.push(inst);
     }
 
     fn transition(&mut self, seq: &mut Sequence, kind: TrackKind, ti: usize, c: Node, rate: FrameRate) {
@@ -1538,4 +1610,9 @@ fn transition_cut(t: Node) -> Option<i64> {
         "end" | "end-black" => e,
         _ => s + (e - s) / 2,
     })
+}
+
+/// The value of a Premiere filter parameter written as `time,value,…`: the second field (a number, or `true` / `false`).
+fn lumetri_value<'a>(p: Node<'a, '_>) -> Option<&'a str> {
+    child_text(p, "value")?.split(',').nth(1).map(str::trim).filter(|v| !v.is_empty())
 }

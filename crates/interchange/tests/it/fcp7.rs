@@ -834,3 +834,63 @@ fn sequence_of(imp: &Imported) -> &filmcraft_project::Sequence {
         _ => panic!("the first sequence"),
     }
 }
+
+fn lumetri_param(id: u32, name: &str, value: &str) -> String {
+    format!(
+        "<parameter authoringApp=\"PremierePro\"><parameterid>{id}</parameterid><name>{name}</name><IsTimeVarying>false</IsTimeVarying><value>-91445760000000000,{value},0,0,0,0,0,0</value></parameter>"
+    )
+}
+
+#[test]
+fn a_lumetri_filter_maps_its_sliders_onto_ours() {
+    // Premiere names the filter after its preset ("Survivors Night") and numbers its parameters; "Saturation" is there twice,
+    // once in Basic Correction (20) and once in Creative (31).
+    let params = [
+        lumetri_param(3, " ", "true"),
+        lumetri_param(5, "Input LUT", "0"),
+        lumetri_param(7, "Temperature", "42."),
+        lumetri_param(8, "Tint", "-3.5"),
+        lumetri_param(11, "Exposure", "1.25"),
+        lumetri_param(12, "Contrast", "27."),
+        lumetri_param(14, "Shadows", "-63.5"),
+        lumetri_param(20, "Saturation", "120."),
+        lumetri_param(23, " ", "true"),
+        lumetri_param(25, "Look", "0"),
+        lumetri_param(31, "Saturation", "80."),
+        lumetri_param(50, " ", "false"),
+        lumetri_param(51, "Amount", "-1.5"),
+        "<parameter><parameterid>42</parameterid><name>Hue vs Sat</name><hash>ccfaa4df</hash></parameter>".to_string(),
+    ]
+    .concat();
+    let filter = format!(
+        "<filter><effect><name>Survivors Night</name><effectid>Lumetri</effectid><effecttype>filter</effecttype><mediatype>video</mediatype>{params}</effect></filter>"
+    );
+    let slug = format!(
+        r#"<file id="file-9"><name>Black Video</name><mediaSource>Slug</mediaSource>{RATE}<duration>100000</duration>
+<media><video><samplecharacteristics>{RATE}<width>1920</width><height>1080</height></samplecharacteristics></video></media></file>"#
+    );
+    let clip = format!(
+        r#"<clipitem id="a1"><name>Adjustment Layer</name><enabled>TRUE</enabled><duration>100000</duration>{RATE}<start>0</start><end>100</end><in>0</in><out>100</out><alphatype>none</alphatype>{slug}{filter}</clipitem>"#
+    );
+    let doc = premiere_track_doc(&clip, "", "");
+    let (imp, report) = import(doc.as_bytes(), Format::Fcp7Xml, None).expect("imports");
+    let q = sequence_of(&imp);
+    let it = &q.video_tracks[0].items[0];
+    let fx = it.effects.iter().find(|e| e.effect == "lumetri").expect("the Lumetri filter is kept");
+    let float = |k: &str| match &fx.params[k].value {
+        ParamValue::Float(v) => *v,
+        other => panic!("{k}: {other:?}"),
+    };
+    assert!(fx.enabled);
+    assert_eq!(
+        [float("temperature"), float("tint"), float("exposure"), float("contrast"), float("shadows"), float("vignette_amount")],
+        [42.0, -3.5, 1.25, 27.0, -63.5, -1.5]
+    );
+    assert_eq!((float("saturation"), float("creative_sat")), (120.0, 80.0), "the two Saturation sliders stay apart");
+    assert_eq!(fx.params["vignette_on"].value, ParamValue::Bool(false));
+    assert_eq!(fx.params["basic_on"].value, ParamValue::Bool(true));
+    assert_eq!(float("highlights"), 0.0, "what the file does not set stays at its default");
+    // curves / wheels / HSL come as an opaque blob: said once, not per clip
+    assert_eq!(report.warnings().filter(|w| w.message.contains("cannot be read")).count(), 1, "{:?}", report.warnings().collect::<Vec<_>>());
+    assert!(!report.mentions("is not supported"), "Lumetri is no longer a skipped effect");
+}
