@@ -3,7 +3,7 @@
 //! then puts the chosen ones on a "Title Cards" video track. The cards are ordinary graphic clips: they
 //! are edited afterwards in Essential Graphics or the Legacy Title Designer.
 //!
-//! The first proposals come from rules and need no model. "Ask the AI" has the local model (the same
+//! The first proposals come from rules and need no model. "Scan" has the local model (the same
 //! llama-server the AI Transcript Scanner uses, so a loaded model stays loaded) read the narration and
 //! choose the moments and write the cards; it needs a model downloaded on the Models page. The model never
 //! writes a time: every time comes from the transcript's word times (`filmcraft_engine::title_cards::ai`).
@@ -318,6 +318,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
         return;
     }
+    app.rek.ai.refresh_models();
     let can_ask = app.rek.ai.server_info().is_some() || app.rek.ai.selected_model().is_some();
     let mut st = std::mem::take(&mut app.rek.cards);
     let t = app.tokens;
@@ -339,8 +340,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     app.auto.add("cards.ai.message", m.rect, &job.message);
                 }
                 None => {
-                    let r = pill(ui, &t, "Ask the AI", Kind::Go, can_ask);
-                    app.auto.add("cards.ai", r.rect, "Ask the AI");
+                    let r = pill(ui, &t, "Scan", Kind::Go, can_ask);
+                    app.auto.add("cards.ai", r.rect, "Scan");
                     do_ask = r.clicked() && can_ask;
                     // how many cards the AI is asked for
                     ui.label(RichText::new("Cards:").color(t.text_dim));

@@ -258,6 +258,7 @@ fn a_reply_with_nothing_usable_says_so_and_keeps_the_list() {
 #[test]
 fn without_a_model_the_ai_cannot_be_asked() {
     let mut d = Driver::demo(true);
+    d.harness.state_mut().rek.ai.use_no_models();
     d.open_window();
     d.call("ui.click", json!({"id": "cards.ai"}));
     d.frames(6);

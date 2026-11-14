@@ -50,6 +50,7 @@ pub struct AiUi {
     pub(crate) models: Vec<ModelFile>,
     pub model: String,
     last_scan: Option<std::time::Instant>,
+    scan_off: bool,
     server: Option<LlmServer>,
     job: Option<Job>,
     /// Scroll the chat to the newest message on the next frame.
@@ -64,6 +65,21 @@ impl AiUi {
     /// Look at the model folders again now.
     pub(crate) fn rescan(&mut self) {
         scan_models(self);
+    }
+
+    /// Look for model files, at most every few seconds (a model copied in while the app runs shows up). Anything that wants the
+    /// model calls this, so it works without the AI Transcript Scanner tab having been opened.
+    pub(crate) fn refresh_models(&mut self) {
+        if !self.scan_off && self.last_scan.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
+            scan_models(self);
+        }
+    }
+
+    /// Pretend no model files exist and stop looking for them (a test of the no-model case must not depend on the machine's models).
+    pub fn use_no_models(&mut self) {
+        self.models.clear();
+        self.model.clear();
+        self.scan_off = true;
     }
 
     pub(crate) fn is_busy(&self) -> bool {
@@ -236,6 +252,7 @@ pub(crate) fn model_access(app: &mut FilmcraftApp) -> ModelAccess {
     let placement = crate::panels::rek_models::placement(app);
     let stop_programs_in = app.hooks.stop_programs_in;
     let ai = &mut app.rek.ai;
+    ai.refresh_models();
     let model = ai.models.iter().find(|m| m.name == ai.model).cloned();
     if let Some(m) = &model
         && ai.server.as_ref().is_some_and(|s| !s.model.is_empty() && s.model != m.path)
@@ -321,10 +338,7 @@ enum Act {
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let t = app.tokens;
-    // look again every few seconds: a model copied in while the app runs shows up
-    if app.rek.ai.last_scan.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
-        scan_models(&mut app.rek.ai);
-    }
+    app.rek.ai.refresh_models();
     if app.rek.ai.mdl.open {
         crate::panels::rek_models::show(app, ui, rect);
         return;
