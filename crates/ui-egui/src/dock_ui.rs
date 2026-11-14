@@ -316,7 +316,7 @@ impl FilmcraftApp {
             });
         }
         let hits = DockArea::<PanelKind>::hit_rects(&ctx, area_id());
-        self.paint_tab_pills(ui, &hits);
+        self.paint_tab_pills(ui, &hits, None);
         self.register_dock_hits(&hits);
         panels::panel_menu_popup(self, ui);
     }
@@ -347,15 +347,27 @@ impl FilmcraftApp {
     /// registered in that window's viewport.
     /// REK Video Clipper's tab look over the shared dock's plain tabs: a pill, teal on the shown tab of
     /// its group and indigo on the others, dark text on both. The dock reports where each tab is; the
-    /// tabs of panels in floating windows keep the dock's own look (those windows draw above this).
-    fn paint_tab_pills(&self, ui: &egui::Ui, hits: &[(Hit<PanelKind>, Rect)]) {
+    /// tabs of panels in floating windows get the same pills, painted in their own window.
+    ///
+    /// `window` is the native floating window being drawn (its viewport): its tabs get the pills, painted in its own pass after
+    /// the dock drew them, in the window's coordinates. `None` is the main window, which leaves the tabs of floating panels alone.
+    fn paint_tab_pills(&self, ui: &egui::Ui, hits: &[(Hit<PanelKind>, Rect)], window: Option<egui::ViewportId>) {
         let t = self.tokens;
         let shown = dock::LayoutExt::visible_panels(&self.ui.dock);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let painter = ui.painter();
+        let in_window = |panel: &PanelKind| -> Option<bool> {
+            let floating = self.ui.dock.floating.iter().find(|w| w.contains(panel))?;
+            Some(window.is_some_and(|vp| DockArea::<PanelKind>::window_viewport(area_id(), floating.id) == vp))
+        };
         for (hit, rect) in hits {
             let Hit::Tab(panel) = hit else { continue };
-            if self.ui.dock.floating.iter().any(|window| window.contains(panel)) || !rect.is_finite() || rect.width() < 8.0 {
+            // a tab of a floating window belongs to that window's pass; a docked one to the main window's
+            let mine = match in_window(panel) {
+                Some(is_this_window) => is_this_window,
+                None => window.is_none(),
+            };
+            if !mine || !rect.is_finite() || rect.width() < 8.0 {
                 continue;
             }
             let hovered = pointer.is_some_and(|p| rect.contains(p));
@@ -508,6 +520,9 @@ impl DockContent<PanelKind> for FilmContent<'_> {
     /// A native floating window drew its last body: its end-of-pass IME check, for the Program
     /// monitor's text editor when it is there.
     fn window_drawn(&mut self, ui: &mut egui::Ui) {
+        // the tab pills of this window (the main window's are painted after the whole area, in `show`)
+        let hits = DockArea::<PanelKind>::hit_rects(ui.ctx(), area_id());
+        self.app.paint_tab_pills(ui, &hits, Some(ui.ctx().viewport_id()));
         self.app.finish_ime_window(ui.ctx());
     }
 
