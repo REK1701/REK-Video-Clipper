@@ -63,6 +63,13 @@ impl Driver {
     }
 }
 
+/// Open the designer on a title clip of the Timeline, as a double-click on it does (the menu command makes a new title in a
+/// private copy of the project instead).
+fn open_on(d: &mut Driver, clip: u64) {
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.harness.state_mut().rek.titler.open = true;
+}
+
 #[test]
 fn a_new_title_shows_its_text_in_the_designer() {
     let mut d = Driver::demo();
@@ -90,8 +97,7 @@ fn a_title_picked_on_the_timeline_shows_its_text_when_the_designer_opens() {
     d.frames(3);
     // pick something else, then the title again, as a click on the Timeline does
     let clip = d.exec("graphics.newText", json!({"text": "Second", "seconds": 4}))["clip"].as_u64().unwrap();
-    d.exec("timeline.select", json!({"clips": [clip]}));
-    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    open_on(&mut d, clip);
     d.frames(6);
     assert_eq!(d.label_of("titler.text").as_deref(), Some("Second"), "{:?}", d.elements("titler."));
 }
@@ -102,7 +108,7 @@ fn a_title_opened_with_nothing_picked_in_it_starts_on_its_text() {
     let clip = d.exec("graphics.newText", json!({"text": "Fresh from the file", "seconds": 4}))["clip"].as_u64().unwrap();
     // as after opening a saved project: the title is picked, no object in it is
     d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
-    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    open_on(&mut d, clip);
     d.frames(6);
     assert_eq!(d.label_of("titler.text").as_deref(), Some("Fresh from the file"), "{:?}", d.elements("titler."));
 }
@@ -149,8 +155,7 @@ fn a_title_on_a_switched_off_track_says_so_and_can_be_shown() {
         s.video_tracks.iter().find(|t| t.items.iter().any(|i| i.id.0 == clip)).unwrap().id.0
     };
     d.exec("timeline.setTrack", json!({"track": track, "enabled": false}));
-    d.exec("timeline.select", json!({"clips": [clip]}));
-    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    open_on(&mut d, clip);
     d.frames(6);
     assert!(d.label_of("titler.showTitle").is_some(), "the designer says the title is hidden: {:?}", d.elements("titler."));
     d.call("ui.click", json!({"id": "titler.showTitle"}));
@@ -166,8 +171,7 @@ fn a_title_on_a_switched_off_track_says_so_and_can_be_shown() {
 fn moving_the_title_on_the_timeline_does_not_move_it_in_the_designer() {
     let mut d = Driver::demo();
     let clip = d.exec("graphics.newText", json!({"text": "Steady", "seconds": 4}))["clip"].as_u64().unwrap();
-    d.exec("timeline.select", json!({"clips": [clip]}));
-    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    open_on(&mut d, clip);
     d.frames(8);
     let handle = |d: &mut Driver| {
         let el = d.call("ui.elements", json!({"prefix": format!("program.layer.{clip}.0.handle.0")}));
@@ -243,8 +247,7 @@ fn dragging_a_title_on_the_program_monitor_moves_the_layer_not_its_objects() {
 fn two_objects(d: &mut Driver) -> u64 {
     let clip = d.exec("graphics.newText", json!({"text": "Left one", "seconds": 4, "position": [400, 300]}))["clip"].as_u64().unwrap();
     d.exec("graphics.newText", json!({"clip": clip, "text": "Right one", "position": [1300, 700]}));
-    d.exec("timeline.select", json!({"clips": [clip]}));
-    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    open_on(d, clip);
     d.frames(8);
     clip
 }
@@ -354,10 +357,90 @@ fn the_eye_hides_the_timeline_picture_behind_the_title() {
     assert!(!d.harness.state().rek.titler.backdrop_hidden);
 }
 
-/// A double-click on a title in the Project panel opens the designer on it: on its clip on the Timeline, or on one placed at
-/// the playhead when there is none.
+/// What the open Timeline and the project hold, to see that the designer left them alone.
+fn timeline_and_project(d: &mut Driver) -> (usize, usize, u64, Vec<filmcraft_project::ClipId>) {
+    let s = &d.harness.state().session;
+    let q = s.active_sequence().unwrap();
+    (q.video_tracks.iter().map(|t| t.items.len()).sum(), s.project.items.len(), s.revision, s.state.selection.clone())
+}
+
+/// The Legacy Title Designer makes its title in a private copy of the project: choosing it puts nothing on the open sequence,
+/// adds nothing to the project and changes nothing the editor can undo.
 #[test]
-fn double_clicking_a_title_in_the_bin_opens_the_designer_on_it() {
+fn the_menu_opens_a_new_title_without_touching_the_open_sequence() {
+    let mut d = Driver::demo();
+    let before = timeline_and_project(&mut d);
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(10);
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("Your Title"), "a new title is open: {:?}", d.elements("titler."));
+    assert_eq!(timeline_and_project(&mut d), before, "no clip, no item, no edit, no selection on the real project");
+    // working in the designer leaves it that way too
+    d.call("ui.click", json!({"id": "titler.addText"}));
+    d.call("ui.click", json!({"id": "titler.template.Lower third"}));
+    d.frames(8);
+    assert_eq!(timeline_and_project(&mut d), before, "editing in the designer does not touch the real project");
+}
+
+/// Save to project puts the title in the Project panel (and only there); saving again writes later changes back to it.
+#[test]
+fn save_to_project_puts_the_title_in_the_bin_and_not_on_the_timeline() {
+    let mut d = Driver::demo();
+    let (clips, items, _, selection) = timeline_and_project(&mut d);
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(10);
+    assert_eq!(d.label_of("titler.save").as_deref(), Some("Save to project"));
+    d.call("ui.click", json!({"id": "titler.save"}));
+    d.frames(6);
+    let (clips_after, items_after, _, selection_after) = timeline_and_project(&mut d);
+    assert_eq!(clips_after, clips, "no clip was placed");
+    assert_eq!(selection_after, selection);
+    assert_eq!(items_after, items + 1, "one title in the Project panel");
+    let titles: Vec<_> = d.harness.state().session.project.source_graphics.keys().copied().collect();
+    assert_eq!(titles.len(), 1);
+    assert_eq!(d.harness.state().session.project.source_graphics[&titles[0]].layers.len(), 1);
+    assert_eq!(d.label_of("titler.save").as_deref(), Some("Save changes"), "the designer now edits the saved title");
+
+    // another object, saved: the same title in the Project panel has it, and still no clip
+    d.call("ui.click", json!({"id": "titler.addText"}));
+    d.frames(4);
+    assert_eq!(d.harness.state().session.project.source_graphics[&titles[0]].layers.len(), 1, "not saved until it is asked for");
+    d.call("ui.click", json!({"id": "titler.save"}));
+    d.frames(6);
+    assert_eq!(d.harness.state().session.project.source_graphics[&titles[0]].layers.len(), 2);
+    assert_eq!(d.harness.state().session.project.items.len(), items_after, "the same item, not a second one");
+    assert_eq!(timeline_and_project(&mut d).0, clips);
+}
+
+/// Closing the designer on a new title that was changed and not saved asks first; Discard drops it.
+#[test]
+fn an_unsaved_new_title_asks_before_it_is_given_up() {
+    let mut d = Driver::demo();
+    let before = timeline_and_project(&mut d);
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(8);
+    // nothing changed yet: opening another title just replaces it
+    d.call("ui.click", json!({"id": "titler.addText"}));
+    d.frames(4);
+    // asking for the designer again is a way to ask for it to close on this title
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    assert!(d.label_of("titler.discard").is_some(), "asked: {:?}", d.elements("titler."));
+    d.call("ui.click", json!({"id": "titler.keepEditing"}));
+    d.frames(4);
+    assert!(d.label_of("titler.discard").is_none());
+    assert!(d.label_of("titler.save").is_some(), "still open");
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    d.call("ui.click", json!({"id": "titler.discard"}));
+    d.frames(8);
+    assert!(d.label_of("titler.save").is_none(), "closed");
+    assert_eq!(timeline_and_project(&mut d), before, "nothing was kept");
+}
+
+/// A double-click on a title in the Project panel opens the designer on it alone: nothing is placed on the open sequence, what is
+/// changed goes back to the title, and the clips of it on a Timeline follow.
+#[test]
+fn double_clicking_a_title_in_the_bin_opens_only_the_designer() {
     let mut d = Driver::demo();
     let clip = d.exec("graphics.newText", json!({"text": "In the bin", "seconds": 3}))["clip"].as_u64().unwrap();
     let item = d.exec("graphics.upgradeToSourceGraphic", json!({"clip": clip}))["item"].as_u64().unwrap();
@@ -365,23 +448,32 @@ fn double_clicking_a_title_in_the_bin_opens_the_designer_on_it() {
     d.frames(6);
     assert!(d.label_of("titler.save").is_none(), "the designer starts closed");
     assert!(d.label_of(&format!("project.item.{item}")).is_some(), "the title is in the Project panel");
+    let before = timeline_and_project(&mut d);
     d.call("ui.click", json!({"id": format!("project.item.{item}"), "count": 2}));
-    d.frames(8);
+    d.frames(10);
     assert!(d.label_of("titler.save").is_some(), "the designer opened: {:?}", d.elements("titler."));
     assert_eq!(d.label_of("titler.text").as_deref(), Some("In the bin"));
-    assert_eq!(d.call("ui.inspect", json!({}))["selection"], json!([clip]), "on the title's clip");
+    assert_eq!(d.label_of("titler.save").as_deref(), Some("Save changes"), "it is the saved title");
+    assert_eq!(timeline_and_project(&mut d), before, "nothing was placed, picked or edited on the open sequence");
 
-    // with no clip of it in the sequence, one is placed at the playhead
+    // a change made in the designer goes back to the title when it closes, and the clip of it on the Timeline follows
+    d.call("ui.click", json!({"id": "titler.addText"}));
+    d.frames(4);
+    assert_eq!(d.harness.state().session.project.source_graphics[&filmcraft_project::ItemId(item)].layers.len(), 1, "not before");
     d.harness.state_mut().rek.titler.open = false;
+    d.frames(6);
+    let s = &d.harness.state().session;
+    assert_eq!(s.project.source_graphics[&filmcraft_project::ItemId(item)].layers.len(), 2, "the title has the new object");
+    let layers =
+        s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.iter().filter(|e| e.effect.starts_with("graphic_")).count();
+    assert_eq!(layers, 2, "and so does its clip on the Timeline");
+
+    // with no clip of it in the sequence, none is placed
     d.exec("timeline.delete", json!({"clip": clip}));
     d.frames(6);
-    let clips_of = |d: &mut Driver| {
-        let q = d.harness.state().session.active_sequence().unwrap().clone();
-        q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|c| c.item.0 == item).count()
-    };
-    assert_eq!(clips_of(&mut d), 0);
+    let clips = timeline_and_project(&mut d).0;
     d.call("ui.click", json!({"id": format!("project.item.{item}"), "count": 2}));
     d.frames(8);
-    assert_eq!(clips_of(&mut d), 1, "a clip of the title was placed to edit it");
     assert!(d.label_of("titler.save").is_some());
+    assert_eq!(timeline_and_project(&mut d).0, clips, "no clip of the title was placed to edit it");
 }

@@ -356,6 +356,85 @@ fn source_graphics_share_edits() {
     assert_ne!(item(&s, c3).item.0, item_id);
 }
 
+/// The text and shape objects of a graphic clip, as `graphics.saveTitle` takes them.
+fn layers_json(s: &Session, clip: ClipId) -> Value {
+    let layers: Vec<_> = item(s, clip).effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).cloned().collect();
+    serde_json::to_value(layers).unwrap()
+}
+
+fn clip_count(s: &Session) -> usize {
+    s.active_sequence().unwrap().video_tracks.iter().map(|t| t.items.len()).sum()
+}
+
+#[test]
+fn save_title_puts_a_title_in_the_project_without_a_clip_on_the_timeline() {
+    let mut s = demo("gt-save-title");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Made in the designer"})).unwrap());
+    let layers = layers_json(&s, c);
+    // the designer worked on a copy: nothing of it is on this Timeline
+    s.execute("edit.undo", json!({})).unwrap();
+    let (clips, items) = (clip_count(&s), s.project.items.len());
+    let (w, h) = canvas(&s);
+
+    let r = s.execute("graphics.saveTitle", json!({"name": "  Opening title ", "layers": layers})).unwrap();
+    let id = filmcraft_project::ItemId(r["item"].as_u64().unwrap());
+    assert_eq!(clip_count(&s), clips, "no clip was placed");
+    assert_eq!(s.project.items.len(), items + 1, "one item in the Project panel");
+    let it = s.project.item(id).unwrap();
+    assert_eq!(it.name, "Opening title");
+    assert!(matches!(it.kind, filmcraft_project::ItemKind::Graphic { width, height, .. } if (width, height) == (w, h)));
+    assert_eq!(s.project.source_graphics[&id].layers.len(), 1);
+    assert_eq!(s.state.project_selection, vec![id]);
+
+    // one undo step takes it out again
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.items.len(), items);
+    assert!(!s.project.source_graphics.contains_key(&id));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(s.project.source_graphics.contains_key(&id));
+}
+
+#[test]
+fn save_title_with_an_item_writes_back_to_it_and_to_its_clips() {
+    let mut s = demo("gt-save-title-back");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "First"})).unwrap());
+    let id = s.execute("graphics.upgradeToSourceGraphic", json!({"clip": c.0})).unwrap()["item"].as_u64().unwrap();
+    // a copy of the title with other text, as the designer holds it
+    s.execute("graphics.setText", json!({"clip": c.0, "text": "Second"})).unwrap();
+    let changed = layers_json(&s, c);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(texts(&s, c), vec!["First"]);
+
+    s.execute("graphics.saveTitle", json!({"name": "Renamed", "item": id, "layers": changed})).unwrap();
+    assert_eq!(texts(&s, c), vec!["Second"], "the clip of the title follows");
+    assert_eq!(s.project.item(filmcraft_project::ItemId(id)).unwrap().name, "Renamed");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(texts(&s, c), vec!["First"]);
+}
+
+#[test]
+fn save_title_refuses_what_is_not_a_title() {
+    let mut s = demo("gt-save-title-bad");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "x"})).unwrap());
+    let layers = layers_json(&s, c);
+    let items = s.project.items.len();
+    for (p, why) in [
+        (json!({"layers": layers}), "no name"),
+        (json!({"name": "  ", "layers": layers}), "a blank name"),
+        (json!({"name": "T"}), "no layers"),
+        (json!({"name": "T", "layers": "text"}), "layers that are not a list"),
+        (json!({"name": "T", "layers": layers, "item": 987_654}), "an item that is not a title"),
+        (json!({"name": "T", "layers": [{"effect": "gaussian_blur"}]}), "an effect that is not a layer"),
+        (json!({"name": "T", "layers": layers, "width": 0, "height": 1080}), "an empty picture"),
+        (json!({"name": "T", "layers": layers, "width": 1_000_000, "height": 1080}), "a huge picture"),
+    ] {
+        assert!(s.execute("graphics.saveTitle", p).is_err(), "{why}");
+        assert_eq!(s.project.items.len(), items, "{why}: nothing was added");
+    }
+    let many: Vec<Value> = (0..1001).map(|_| layers.as_array().unwrap()[0].clone()).collect();
+    assert!(s.execute("graphics.saveTitle", json!({"name": "T", "layers": many})).is_err(), "too many objects");
+}
+
 #[test]
 fn replace_fonts_in_project() {
     let mut s = demo("gt-fonts");

@@ -39,78 +39,249 @@ pub struct TitlerUi {
     /// The designer is a window inside the main one (no OS window for it): the main window's shortcuts see its keys, so they
     /// are given to the designer first.
     pub(crate) embedded: bool,
+    /// The title being designed lives in a private copy of the project, so nothing of it is on the open Timeline until it is
+    /// saved to the Project panel and dragged there. `None`: the designer is editing a title clip of the open Timeline (a
+    /// double-click on one there).
+    scratch: Option<Scratch>,
+    /// `app.session` is the private copy right now (see [`Scratch::parked`]).
+    swapped: bool,
+    /// Private copies made so far: part of the key of their pictures, so one never shows another's.
+    generation: u64,
+    /// Closing was asked for while the new title had changes that are not saved: say so and ask.
+    close_prompt: bool,
 }
 
+/// A title being designed in a private copy of the project (the designer's own session, sharing the media with the real one).
+struct Scratch {
+    /// The session that `app.session` is NOT right now. While the designer draws, `app.session` is the private copy and this
+    /// holds the project's real session; the rest of the time it is the other way round ([`with_designer`] does the swap).
+    parked: filmcraft_engine::Session,
+    /// The title of the Project panel this edits (`None`: a new one that was not saved yet).
+    item: Option<filmcraft_project::ItemId>,
+    /// The title's clip in the private copy (the picked one, kept for when nothing is).
+    clip: ClipId,
+    /// The title's objects as they were when it was opened or last saved: what differs from them is not saved.
+    baseline: (Vec<filmcraft_project::EffectInstance>, Option<filmcraft_project::graphic_design::GraphicMeta>),
+    generation: u64,
+}
+
+/// Run `f` with `app.session` being the designer's private copy (when the designer has one; else as it is). The copy and the real
+/// session trade places for the call and are put back after it, a panic in `f` included.
+fn with_designer<R>(app: &mut FilmcraftApp, f: impl FnOnce(&mut FilmcraftApp) -> R) -> R {
+    if app.rek.titler.swapped || app.rek.titler.scratch.is_none() {
+        return f(app);
+    }
+    swap_sessions(app);
+    app.rek.titler.swapped = true;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(app)));
+    app.rek.titler.swapped = false;
+    swap_sessions(app);
+    match r {
+        Ok(r) => r,
+        Err(e) => std::panic::resume_unwind(e),
+    }
+}
+
+fn swap_sessions(app: &mut FilmcraftApp) {
+    if let Some(sc) = app.rek.titler.scratch.as_mut() {
+        std::mem::swap(&mut app.session, &mut sc.parked);
+    }
+}
+
+/// The objects of the title the private copy holds (only while `app.session` is that copy).
+fn current_layers(app: &FilmcraftApp) -> Option<(Vec<filmcraft_project::EffectInstance>, Option<filmcraft_project::graphic_design::GraphicMeta>)> {
+    let sc = app.rek.titler.scratch.as_ref()?;
+    let (_, it) = app.session.active_sequence()?.find_item(sc.clip)?;
+    Some((it.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect(), it.graphic.as_deref().cloned()))
+}
+
+/// Whether the private copy's title differs from what is saved (only while `app.session` is that copy).
+fn unsaved(app: &FilmcraftApp) -> bool {
+    match (app.rek.titler.scratch.as_ref(), current_layers(app)) {
+        (Some(sc), Some(now)) => now != sc.baseline,
+        _ => false,
+    }
+}
+
+/// Open the designer on a new title (Graphics and Titles ▸ Legacy Title Designer). It is made in a private copy of the project:
+/// nothing goes onto the open Timeline, and the title is in the Project panel only once it is saved there from the designer.
 pub fn open(app: &mut FilmcraftApp) {
-    if app.session.active_sequence().is_none() {
-        // no sequence yet: start one from the clip open in the Source monitor
-        let Some(item) = app.session.state.source_item else {
-            app.ui.status = "Open a video first (Import, then double-click it): titles are made on top of a sequence.".into();
-            return;
-        };
-        if let Err(e) = app.session.execute("file.newSequenceFromClip", json!({"items": [item.0]})) {
-            app.ui.status = e.to_string();
-            return;
-        }
-    }
-    app.ui.mode = crate::state::Mode::Edit;
-    if selected_graphic(app).is_none_or(|(_, it)| !it.range().contains(app.session.playhead()))
-        && let Err(e) = apply_template(app, Template::Centered)
-    {
-        app.ui.status = e;
-        return;
-    }
-    app.rek.titler.picked_for = None;
-    app.rek.titler.open = true;
+    begin(app, None);
 }
 
 /// Open the designer on the title `clip` (a double-click on it in the Timeline): the clip is picked, the playhead goes into
-/// it when it is elsewhere so the picture shows it, and its front text is the object being edited.
+/// it when it is elsewhere so the picture shows it, and its front text is the object being edited. This edits the clip on the
+/// Timeline itself, as it always did.
 pub fn open_for_clip(app: &mut FilmcraftApp, clip: ClipId) {
-    let Some(start_end) = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| (it.start, it.end())) else { return };
+    if !leave_other_title(app) {
+        return;
+    }
+    if pick_clip(app, clip) {
+        app.ui.mode = crate::state::Mode::Edit;
+        app.rek.titler.picked_for = None;
+        app.rek.titler.open = true;
+    }
+}
+
+/// Select `clip`, and put the playhead into it when it is elsewhere so the picture shows it.
+fn pick_clip(app: &mut FilmcraftApp, clip: ClipId) -> bool {
+    let Some(start_end) = app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| (it.start, it.end())) else { return false };
     if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
         app.ui.status = e.to_string();
-        return;
+        return false;
     }
     let ph = app.session.playhead();
     if ph < start_end.0 || ph >= start_end.1 {
         app.session.set_playhead(start_end.0);
     }
-    app.ui.mode = crate::state::Mode::Edit;
-    app.rek.titler.picked_for = None;
-    app.rek.titler.open = true;
+    true
 }
 
-/// Open the designer on the title `item` of the Project panel (a double-click on it there). Titles in the Project panel are
-/// edited through a clip of them on the Timeline, so the one under the playhead (else the first) is used, and one is placed
-/// at the playhead when the sequence has none.
+/// Open the designer on the title `item` of the Project panel (a double-click on it there). It is edited in a private copy
+/// of the project: nothing is placed on the open Timeline, and what is changed goes back to the title in the Project panel
+/// (Save, or when the designer closes).
 pub fn open_for_item(app: &mut FilmcraftApp, item: filmcraft_project::ItemId) {
-    let ph = app.session.playhead();
-    let found = app.session.active_sequence().and_then(|q| {
-        let mut all = q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|c| c.item == item);
-        let first = all.clone().next().map(|c| c.id);
-        all.find(|c| c.range().contains(ph)).map(|c| c.id).or(first)
-    });
-    let clip = match found {
-        Some(c) => c,
-        None => {
-            if app.session.active_sequence().is_none() {
-                app.ui.status = "Open a sequence first: a title is edited on the Timeline.".into();
-                return;
-            }
-            match app.session.execute("timeline.place", json!({"item": item.0, "time": ph.0})) {
-                Ok(r) => match r["clips"].as_array().and_then(|a| a.first()).and_then(Value::as_u64) {
-                    Some(c) => ClipId(c),
-                    None => return,
-                },
-                Err(e) => {
-                    app.ui.status = e.to_string();
-                    return;
-                }
-            }
+    if !app.session.project.source_graphics.contains_key(&item) {
+        app.ui.status = "That is not a title in the project.".into();
+        return;
+    }
+    begin(app, Some(item));
+}
+
+/// Make the private copy and fill it with a new title or with the Project panel's `item`.
+fn begin(app: &mut FilmcraftApp, item: Option<filmcraft_project::ItemId>) {
+    if !leave_other_title(app) {
+        return;
+    }
+    let main = &app.session;
+    let mut copy = filmcraft_engine::Session::new(main.services.clone());
+    copy.project = main.project.clone();
+    copy.media = main.media.clone();
+    copy.previews = main.previews.clone();
+    copy.prefs = main.prefs.clone();
+    copy.state = main.state.clone();
+    copy.state.selection.clear();
+    copy.state.graphic_layers.clear();
+    copy.state.project_selection.clear();
+    if copy.active_sequence().is_none() {
+        // nothing open to put the title on: a sequence of the usual size, which only the copy has
+        if let Err(e) = copy.execute("file.newSequence", json!({"name": "Title", "video": 1, "audio": 0})) {
+            app.ui.status = e.to_string();
+            return;
         }
-    };
-    open_for_clip(app, clip);
+    }
+    let name = item.and_then(|i| main.project.item(i)).map(|i| i.name.clone());
+    app.rek.titler.generation += 1;
+    let generation = app.rek.titler.generation;
+    app.rek.titler.scratch = Some(Scratch { parked: copy, item, clip: ClipId(0), baseline: Default::default(), generation });
+    // (the real session is app.session until the first swap: the copy is `parked`, so the first swap puts it to work)
+    let made = with_designer(app, |app| -> Result<ClipId, String> {
+        let ph = app.session.playhead();
+        let clip = match item {
+            None => {
+                apply_template(app, Template::Centered)?;
+                selected_graphic(app).map(|(c, _)| c).ok_or("the title was not created")?
+            }
+            Some(i) => {
+                let r = run(app, "timeline.place", json!({"item": i.0, "time": ph.0}))?;
+                ClipId(r["clips"].as_array().and_then(|a| a.first()).and_then(Value::as_u64).ok_or("the title could not be opened")?)
+            }
+        };
+        if !pick_clip(app, clip) {
+            return Err("the title could not be opened".into());
+        }
+        if let Some(sc) = app.rek.titler.scratch.as_mut() {
+            sc.clip = clip;
+        }
+        if let Some(layers) = current_layers(app)
+            && let Some(sc) = app.rek.titler.scratch.as_mut()
+        {
+            sc.baseline = layers;
+        }
+        Ok(clip)
+    });
+    match made {
+        Ok(clip) => {
+            let t = &mut app.rek.titler;
+            t.picked_for = None;
+            t.authored = None;
+            t.close_prompt = false;
+            t.name_for = Some(clip.0);
+            t.name = name.unwrap_or_else(|| "Title".into());
+            app.ui.gfx_edit = None;
+            t.open = true;
+        }
+        Err(e) => {
+            app.rek.titler.scratch = None;
+            app.ui.status = e;
+        }
+    }
+}
+
+/// A title already being designed (in a private copy) is finished before another one is opened: a new one with changes that
+/// are not saved asks first (returns `false`), one of the Project panel is saved back.
+fn leave_other_title(app: &mut FilmcraftApp) -> bool {
+    if app.rek.titler.scratch.is_none() {
+        return true;
+    }
+    let ask = with_designer(app, |app| app.rek.titler.scratch.as_ref().is_some_and(|sc| sc.item.is_none()) && unsaved(app));
+    if ask {
+        app.rek.titler.close_prompt = true;
+        app.ui.status = "Save the title that is open in the designer, or discard it, first.".into();
+        return false;
+    }
+    app.rek.titler.open = false;
+    finish_close(app);
+    true
+}
+
+/// Closing was asked for (the window's close button, or Discard): a new title with unsaved changes asks first.
+fn request_close(app: &mut FilmcraftApp, discard: bool) {
+    if !discard && app.rek.titler.scratch.as_ref().is_some_and(|sc| sc.item.is_none()) && unsaved(app) {
+        app.rek.titler.close_prompt = true;
+        return;
+    }
+    // (a new title that is not saved is simply dropped with its private copy; one of the Project panel is saved back)
+    app.rek.titler.close_prompt = false;
+    app.rek.titler.open = false;
+}
+
+/// The designer is closed (`open` is false, and `app.session` is the real session again): the changes of a title of the Project
+/// panel are saved back to it, and the private copy goes.
+fn finish_close(app: &mut FilmcraftApp) {
+    if app.rek.titler.scratch.is_none() {
+        return;
+    }
+    let bound = app.rek.titler.scratch.as_ref().is_some_and(|sc| sc.item.is_some());
+    if bound {
+        let name = app.rek.titler.name.trim().to_string();
+        let saved = with_designer(app, |app| if unsaved(app) { Some(save_scratch(app, &name)) } else { None });
+        if let Some(Err(e)) = saved {
+            app.ui.status = e;
+        }
+    }
+    app.rek.titler.scratch = None;
+    app.rek.titler.authored = None;
+    app.rek.titler.close_prompt = false;
+    app.ui.gfx_edit = None;
+}
+
+/// Write the private copy's title to the Project panel: as a new title, or back to the one it was opened from. (Only while
+/// `app.session` is the private copy, so the real session is the parked one.)
+fn save_scratch(app: &mut FilmcraftApp, name: &str) -> Result<filmcraft_project::ItemId, String> {
+    if !app.rek.titler.swapped {
+        return Err("The title could not be saved.".into());
+    }
+    let (layers, meta) = current_layers(app).ok_or("There is no title to save.")?;
+    let (w, h, rate) =
+        app.session.active_sequence().map(|q| (q.settings.width, q.settings.height, q.settings.frame_rate)).ok_or("There is no title to save.")?;
+    let sc = app.rek.titler.scratch.as_mut().ok_or("The title could not be saved.")?;
+    let params = json!({"name": name, "layers": layers, "meta": meta, "item": sc.item.map(|i| i.0), "width": w, "height": h, "rate": rate});
+    let r = sc.parked.execute("graphics.saveTitle", params).map_err(|e| e.to_string())?;
+    let id = r.get("item").and_then(Value::as_u64).map(filmcraft_project::ItemId).ok_or("The title was not saved.")?;
+    sc.item = Some(id);
+    sc.baseline = (layers, meta);
+    Ok(id)
 }
 
 // ---------------------------------------------------------------- templates and styles
@@ -241,9 +412,14 @@ const STYLES: [Style; 8] = [
 
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !app.rek.titler.open {
+        // closed (by the window, Discard, or a command): the private copy of a title of the Project panel is written back
+        finish_close(app);
         return;
     }
     floating(app, ctx);
+    if !app.rek.titler.open {
+        finish_close(app);
+    }
 }
 
 /// The designer is a free-floating window of its own, which can go to another screen. Where the
@@ -261,18 +437,22 @@ fn floating(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 .resizable(true)
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    body(app, ui);
+                    with_designer(app, |app| body(app, ui));
                 });
             if !open {
-                app.rek.titler.open = false;
+                with_designer(app, |app| request_close(app, false));
             }
             return;
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(app.tokens.panel_bg).inner_margin(egui::Margin::same(10))).show(ctx, |ui| {
-            body(app, ui);
+            with_designer(app, |app| body(app, ui));
         });
         if ctx.input(|i| i.viewport().close_requested()) {
-            app.rek.titler.open = false;
+            with_designer(app, |app| request_close(app, false));
+            if app.rek.titler.open {
+                // asked about an unsaved new title: the window stays
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
     });
 }
@@ -291,6 +471,9 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let canvas = Rect::from_min_max(pos2(tools.max.x + 8.0, head_bottom + 6.0), pos2(props.min.x - 8.0, full.max.y - 108.0));
     let styles = Rect::from_min_max(pos2(full.min.x, canvas.max.y + 8.0), full.max);
     let sel = selected_graphic(app);
+    if let (Some((clip, _)), Some(sc)) = (&sel, app.rek.titler.scratch.as_mut()) {
+        sc.clip = *clip;
+    }
     let mut actions: Vec<(String, Value)> = Vec::new();
     let mut template: Option<Template> = None;
 
@@ -533,41 +716,82 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // ---- save to the project panel
     let save_area = Rect::from_min_size(pos2(full.min.x, top.max.y + 4.0), vec2(full.width(), 30.0));
     if let Some((clip, it)) = &sel {
+        // in a private copy: `Some(None)` a new title, `Some(Some(item))` one of the Project panel, `None` a clip of the Timeline
+        let in_copy = app.rek.titler.scratch.as_ref().map(|sc| sc.item);
         if app.rek.titler.name_for != Some(clip.0) {
             app.rek.titler.name_for = Some(clip.0);
-            app.rek.titler.name = it.name.clone();
+            if !matches!(in_copy, Some(Some(_))) {
+                app.rek.titler.name = it.name.clone();
+            }
         }
-        let saved = app.session.project.source_graphics.contains_key(&it.item);
-        ui.painter().text(
-            pos2(save_area.min.x + 2.0, save_area.center().y),
-            Align2::LEFT_CENTER,
-            if saved { "Saved in the project panel" } else { "Title name" },
-            Tokens::semibold(12.0),
-            t.text_dim,
-        );
+        let saved = match in_copy {
+            Some(item) => item.is_some(),
+            None => app.session.project.source_graphics.contains_key(&it.item),
+        };
+        let status = match (saved, in_copy.is_some() && unsaved(app)) {
+            (true, true) => "Changed since it was saved",
+            (true, false) => "Saved in the project panel",
+            (false, _) => "Title name",
+        };
+        ui.painter().text(pos2(save_area.min.x + 2.0, save_area.center().y), Align2::LEFT_CENTER, status, Tokens::semibold(12.0), t.text_dim);
         let name_r = Rect::from_min_size(pos2(save_area.min.x + 176.0, save_area.min.y + 3.0), vec2(260.0, 24.0));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(name_r));
         let resp = c.add_sized(name_r.size(), egui::TextEdit::singleline(&mut app.rek.titler.name));
         app.auto.add("titler.name", name_r, "Title name");
         let go_r = Rect::from_min_size(pos2(name_r.max.x + 8.0, name_r.min.y - 2.0), vec2(150.0, 28.0));
-        let label = if saved { "Rename" } else { "Save to project" };
+        let label = match (in_copy.is_some(), saved) {
+            (true, true) => "Save changes",
+            (false, true) => "Rename",
+            (_, false) => "Save to project",
+        };
         let name = app.rek.titler.name.trim().to_string();
         if (pill_at(ui, app, go_r, "titler.save", label, true) || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && !name.is_empty() {
-            let mut item = it.item.0;
-            if !saved {
-                match app.session.execute("graphics.upgradeToSourceGraphic", json!({"clip": clip.0})) {
-                    Ok(r) => item = r["item"].as_u64().unwrap_or(item),
+            if in_copy.is_some() {
+                // from the private copy into the Project panel: no clip is placed anywhere
+                match save_scratch(app, &name) {
+                    Ok(_) => app.ui.status = format!("Title \"{name}\" is in the project panel. Drag it onto the timeline to reuse it."),
+                    Err(e) => app.ui.status = e,
+                }
+            } else {
+                let mut item = it.item.0;
+                if !saved {
+                    match app.session.execute("graphics.upgradeToSourceGraphic", json!({"clip": clip.0})) {
+                        Ok(r) => item = r["item"].as_u64().unwrap_or(item),
+                        Err(e) => app.ui.status = e.to_string(),
+                    }
+                }
+                match app.session.execute("clip.rename", json!({"item": item, "name": name})) {
+                    Ok(_) => app.ui.status = format!("Title \"{name}\" is in the project panel. Drag it onto the timeline to reuse it."),
                     Err(e) => app.ui.status = e.to_string(),
                 }
-            }
-            match app.session.execute("clip.rename", json!({"item": item, "name": name})) {
-                Ok(_) => app.ui.status = format!("Title \"{name}\" is in the project panel. Drag it onto the timeline to reuse it."),
-                Err(e) => app.ui.status = e.to_string(),
             }
         }
     }
 
+    // ---- an unsaved new title, and the window was asked to close
+    if app.rek.titler.close_prompt {
+        let bar = Rect::from_min_size(pic.min + vec2(8.0, 8.0), vec2((pic.width() - 16.0).max(0.0), 36.0));
+        ui.painter().rect_filled(bar, 8.0, t.panel_bg);
+        ui.painter().rect_stroke(bar, 8.0, Stroke::new(1.0, t.danger), StrokeKind::Inside);
+        ui.painter().text(pos2(bar.min.x + 10.0, bar.center().y), Align2::LEFT_CENTER, "This title is not in the project yet.", Tokens::ui(12.0), t.text);
+        let keep = Rect::from_min_size(pos2(bar.max.x - 130.0, bar.min.y + 4.0), vec2(124.0, 28.0));
+        let discard = Rect::from_min_size(pos2(keep.min.x - 96.0, bar.min.y + 4.0), vec2(90.0, 28.0));
+        if pill_at(ui, app, keep, "titler.keepEditing", "Keep editing", true) {
+            app.rek.titler.close_prompt = false;
+        }
+        if pill_at(ui, app, discard, "titler.discard", "Discard", false) {
+            request_close(app, true);
+        }
+    }
+
     // ---- act
+    // (in a private copy a new template replaces the title being designed, as the title is the only thing in there)
+    if template.is_some()
+        && let Some(clip) = app.rek.titler.scratch.as_ref().map(|sc| sc.clip)
+        && let Err(e) = app.session.execute("edit.clear", json!({"clips": [clip.0]}))
+    {
+        app.ui.status = e.to_string();
+    }
     for (cmd, p) in actions {
         if let Err(e) = app.session.execute(&cmd, p) {
             app.ui.status = e.to_string();
@@ -630,7 +854,12 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
         target: crate::frames::Target::SequenceLive(seq_id),
         frame,
         size: (scale * 1000.0) as u32,
-        revision: rev ^ 0x4000_0000_0000_0000 ^ (clip.0 << 20) ^ (u64::from(hidden) << 61),
+        // (a private copy of the project has its own revisions and ids: its generation keeps its pictures apart)
+        revision: rev
+            ^ 0x4000_0000_0000_0000
+            ^ (clip.0 << 20)
+            ^ (u64::from(hidden) << 61)
+            ^ (app.rek.titler.scratch.as_ref().map_or(0, |s| s.generation & 0xFF) << 52),
         draft: false,
     };
     app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
@@ -641,6 +870,11 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
 /// Ctrl+] and Ctrl+[ (with Shift: to the front or back) move it in the stack. Not while a field or the picture's text is
 /// being typed into. `ctx` is the designer's own window (or the main one when the designer is a window inside it).
 pub(crate) fn designer_keys(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // (a title in its private copy: the keys work on that, never on the Timeline behind it)
+    with_designer(app, |app| designer_keys_in(app, ctx));
+}
+
+fn designer_keys_in(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !app.rek.titler.open || app.ui.gfx_edit.is_some() || ctx.memory(|m| m.focused().is_some()) {
         return;
     }

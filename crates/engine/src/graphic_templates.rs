@@ -970,6 +970,92 @@ fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "item": item.0}))
 }
 
+/// Make `new` the layers of the source graphic `item`, in its master and in every clip of it.
+fn write_master(p: &mut Project, item: ItemId, new: SourceGraphic) {
+    let ids: Vec<ItemId> = p.sequences().map(|q| q.id).collect();
+    for id in ids {
+        if let Some(sq) = p.sequence_mut(id) {
+            for tr in &mut sq.video_tracks {
+                for t in tr.items.iter_mut().filter(|t| t.item == item) {
+                    let mut fx: Vec<EffectInstance> = t.effects.iter().filter(|e| !graphic::is_layer(e)).cloned().collect();
+                    let at = fx.iter().position(|e| !e.def().is_some_and(|d| d.intrinsic)).unwrap_or(fx.len());
+                    for (k, l) in new.layers.iter().enumerate() {
+                        fx.insert(at + k, l.clone());
+                    }
+                    t.effects = fx;
+                    t.graphic = new.meta.clone().map(Box::new);
+                }
+            }
+        }
+    }
+    p.source_graphics.insert(item, new);
+}
+
+/// Most objects (text and shapes) a saved title may hold: a bound on what a hostile command can make the project carry.
+const MAX_TITLE_LAYERS: usize = 1000;
+
+/// `graphics.saveTitle`: a title made in the Legacy Title Designer goes into the Project panel as a source graphic, without a
+/// clip on any Timeline; with `item` it is written back to that title (its name too), and every clip of it follows.
+fn save_title(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.saveTitle";
+    let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(ID, "need a `name`"))?.to_string();
+    let mut layers: Vec<EffectInstance> = match p.get("layers") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| bad(ID, format!("`layers`: {e}")))?,
+        None => return Err(bad(ID, "need `layers`")),
+    };
+    if layers.len() > MAX_TITLE_LAYERS {
+        return Err(bad(ID, format!("a title holds at most {MAX_TITLE_LAYERS} objects")));
+    }
+    if !layers.iter().all(graphic::is_layer) {
+        return Err(bad(ID, "`layers` holds something that is not a text or shape object"));
+    }
+    graphic::ensure_layer_uids(&mut layers);
+    let meta: Option<GraphicMeta> = match p.get("meta") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| bad(ID, format!("`meta`: {e}")))?),
+    };
+    let existing = u64_p(p, "item").map(ItemId);
+    if let Some(i) = existing
+        && !s.project.source_graphics.contains_key(&i)
+    {
+        return Err(bad(ID, "`item` is not a title in the Project panel"));
+    }
+    // a new title has the size and rate it was made at; the active sequence's when they are not given
+    let seq = s.active_sequence().map(|q| (q.settings.width, q.settings.height, q.settings.frame_rate));
+    let width = u64_p(p, "width").and_then(|v| u32::try_from(v).ok()).or(seq.map(|q| q.0));
+    let height = u64_p(p, "height").and_then(|v| u32::try_from(v).ok()).or(seq.map(|q| q.1));
+    let rate: Option<filmcraft_time::FrameRate> = match p.get("rate") {
+        None | Some(Value::Null) => seq.map(|q| q.2),
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| bad(ID, format!("`rate`: {e}")))?),
+    };
+    let bin = s.state.project_bin;
+    let item = s.edit("Save Title", move |pr, st| {
+        let item = match existing {
+            Some(i) => {
+                if let Some(it) = pr.items.get_mut(&i) {
+                    it.name = name;
+                }
+                write_master(pr, i, SourceGraphic { layers, meta });
+                i
+            }
+            None => {
+                let (Some(w), Some(h), Some(rate)) = (width, height, rate) else {
+                    return Err(bad(ID, "need `width`, `height` and `rate` (there is no open sequence to take them from)"));
+                };
+                if w == 0 || h == 0 || w > 16_384 || h > 16_384 {
+                    return Err(bad(ID, "the title's size is out of range"));
+                }
+                let i = pr.add_item(&name, Label::Rose, ItemKind::Graphic { width: w, height: h, rate }, bin);
+                pr.source_graphics.insert(i, SourceGraphic { layers, meta });
+                i
+            }
+        };
+        st.project_selection = vec![item];
+        Ok(item)
+    })?;
+    Ok(json!({"item": item.0}))
+}
+
 /// After a `graphics.*` command: copy an edited instance of a source graphic to the shared
 /// layers and every other instance (in the same undo step).
 pub fn sync_source_graphics(s: &mut Session) {
@@ -1000,23 +1086,7 @@ pub fn sync_source_graphics(s: &mut Session) {
             }
         }
         let Some(new) = changed else { continue };
-        let ids: Vec<ItemId> = p.sequences().map(|q| q.id).collect();
-        for id in ids {
-            if let Some(sq) = p.sequence_mut(id) {
-                for tr in &mut sq.video_tracks {
-                    for t in tr.items.iter_mut().filter(|t| t.item == item) {
-                        let mut fx: Vec<EffectInstance> = t.effects.iter().filter(|e| !graphic::is_layer(e)).cloned().collect();
-                        let at = fx.iter().position(|e| !e.def().is_some_and(|d| d.intrinsic)).unwrap_or(fx.len());
-                        for (k, l) in new.layers.iter().enumerate() {
-                            fx.insert(at + k, l.clone());
-                        }
-                        t.effects = fx;
-                        t.graphic = new.meta.clone().map(Box::new);
-                    }
-                }
-            }
-        }
-        p.source_graphics.insert(item, new);
+        write_master(p, item, new);
     }
 }
 
@@ -1251,6 +1321,14 @@ pub fn commands() -> Vec<CommandSpec> {
             upgrade_caption,
         ),
         spec("graphics.upgradeToSourceGraphic", "Upgrade to Source Graphic", G, r#"{"clip":id?}"#, has_graphic, upgrade_to_source),
+        spec(
+            "graphics.saveTitle",
+            "Save Title to Project",
+            &[],
+            r#"{"name":str,"layers":[object],"meta":object?,"item":id? (write back to this title),"width":px?,"height":px?,"rate":{"num","den"}? (default: the active sequence's)}"#,
+            always,
+            save_title,
+        ),
         spec(
             "file.replaceFonts",
             "Replace Fonts in Projects…",
