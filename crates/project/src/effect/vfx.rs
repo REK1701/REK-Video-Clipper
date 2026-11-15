@@ -630,6 +630,18 @@ pub(super) fn defs() -> Vec<EffectDef> {
         ),
         // ---- Time ----
         video("posterize_time", "Posterize Time", TIME, vec![fs("rate", "Frame Rate", 12.0, (0.1, 99.0), (1.0, 60.0), "", 2)]),
+        video(
+            "rolling_shutter",
+            "Rolling Shutter Repair",
+            DISTORT,
+            vec![
+                fs("rate", "Rolling Shutter Rate", 50.0, (0.0, 100.0), (0.0, 100.0), "%", 1),
+                ch("direction", "Scan Direction", &["Top to Bottom", "Bottom to Top", "Left to Right", "Right to Left"], 0),
+                ch("method", "Method", &["Warp", "Pixel Motion"], 0),
+                b("detailed", "Detailed Analysis", false),
+                fs("detail", "Pixel Motion Detail", 20.0, (5.0, 100.0), (5.0, 100.0), "", 0),
+            ],
+        ),
         // ---- Transform ----
         video(
             "rotate_3d",
@@ -1187,7 +1199,21 @@ mod tests {
             ],
         ),
         ("Color Correction", &["ASC CDL", "Brightness & Contrast", "Color Grading", "Tint", "Video Limiter", "Vignette"]),
-        ("Distort", &["Corner Pin", "Lens Distortion", "Magnify", "Mirror", "Spherize", "Turbulent Displace", "Twirl", "Warp Stabilizer", "Wave Warp"]),
+        (
+            "Distort",
+            &[
+                "Corner Pin",
+                "Lens Distortion",
+                "Magnify",
+                "Mirror",
+                "Rolling Shutter Repair",
+                "Spherize",
+                "Turbulent Displace",
+                "Twirl",
+                "Warp Stabilizer",
+                "Wave Warp",
+            ],
+        ),
         ("Generate", &["4-Color Gradient", "Gradient"]),
         ("Image Control", &["Black & White", "Channel Mix", "Color Pass", "Color Replace", "Gamma Correction", "Invert", "Rounded Crop"]),
         (
@@ -1264,7 +1290,7 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 93);
+        assert_eq!(n, 94);
         assert_eq!(CATALOGUE.len(), 16);
         // nothing else sits in the current folders
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {

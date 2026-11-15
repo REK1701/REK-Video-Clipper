@@ -470,6 +470,33 @@ pub fn interpolate(a: &Image, b: &Image, t: f32) -> Image {
     out
 }
 
+/// How the picture moves from one frame to the next, for effects that need the motion itself (Rolling Shutter Repair).
+pub struct Motion {
+    flow: Flow,
+    /// Full-size pixels per flow pixel.
+    scale: f32,
+}
+
+impl Motion {
+    /// The motion of the surface at pixel centre (`x`, `y`) of the first frame, in full-size pixels, from the first
+    /// frame to the second.
+    pub fn at(&self, x: f32, y: f32) -> [f32; 2] {
+        let u = self.flow.sample(x / self.scale - 0.5, y / self.scale - 0.5);
+        [u[0] * self.scale, u[1] * self.scale]
+    }
+}
+
+/// The dense motion from `a` to `b` (frames of one size), or `None` for frames that cannot be compared.
+pub fn motion(a: &Image, b: &Image) -> Option<Motion> {
+    let n = a.w.saturating_mul(a.h).saturating_mul(4);
+    if (a.w, a.h) != (b.w, b.h) || a.w == 0 || a.h == 0 || a.px.len() != n || b.px.len() != n {
+        return None;
+    }
+    let s = a.w.div_ceil(WORK_W).max(1);
+    let (pa, pb) = (pyramid(work_luma(a, s)), pyramid(work_luma(b, s)));
+    Some(Motion { flow: dense_flow(&pa, &pb)?, scale: s as f32 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

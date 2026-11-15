@@ -536,3 +536,77 @@ pub fn warp_stabilizer(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         _ => {}
     }
 }
+
+/// Rolling Shutter Repair: every scan line of a CMOS frame is exposed a little later than the one before it, so moving
+/// content shears. The motion around the frame is measured (dense optical flow to the next and from the previous frame)
+/// and each pixel is taken from where it was at the middle of the frame's exposure:
+/// `out(p) = in(p + v(p) · rate · (s(p) − ½))`, `s` the pixel's place (0 to 1) along the scan and `v` the motion per
+/// frame. Method Warp uses one motion for each scan line (smooth, steady), Pixel Motion the motion of each pixel.
+pub fn rolling_shutter(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let rate = fv(e, "rate", cx) / 100.0;
+    let Some(env) = cx.env else { return };
+    if rate.abs() < 1e-6 || img.w < 2 || img.h < 2 {
+        return;
+    }
+    let dt = 1.0 / cx.frame_rate.clamp(1.0, 1000.0);
+    let next = env.frame(dt, e).and_then(|n| crate::flow::motion(img, &n));
+    // the previous frame's motion is measured into this frame, at the positions of this one
+    let prev = env.frame(-dt, e).and_then(|p| crate::flow::motion(&p, img));
+    if next.is_none() && prev.is_none() {
+        return;
+    }
+    let velocity = |x: f32, y: f32| -> [f32; 2] {
+        match (&next, &prev) {
+            (Some(a), Some(b)) => {
+                let (a, b) = (a.at(x, y), b.at(x, y));
+                [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
+            }
+            (Some(a), None) => a.at(x, y),
+            (None, Some(b)) => b.at(x, y),
+            (None, None) => [0.0; 2],
+        }
+    };
+    let (w, h) = (img.w, img.h);
+    let dir = crate::effects::choice(e, "direction");
+    let per_line = crate::effects::choice(e, "method") == 0;
+    // Warp: one motion for each scan line (the mean along it), so a shear is removed smoothly
+    let vertical_scan = dir < 2;
+    let lines = if vertical_scan { h } else { w };
+    let along = if vertical_scan { w } else { h };
+    let line_v: Vec<[f32; 2]> = if per_line {
+        (0..lines)
+            .into_par_iter()
+            .map(|l| {
+                let (mut sx, mut sy) = (0.0f32, 0.0f32);
+                let step = (along / 48).max(1);
+                let mut n = 0.0f32;
+                for k in (0..along).step_by(step) {
+                    let (x, y) = if vertical_scan { (k, l) } else { (l, k) };
+                    let v = velocity(x as f32 + 0.5, y as f32 + 0.5);
+                    sx += v[0];
+                    sy += v[1];
+                    n += 1.0;
+                }
+                if n > 0.0 { [sx / n, sy / n] } else { [0.0; 2] }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let src = img.clone();
+    let (wf, hf) = (w as f32, h as f32);
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for (x, o) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let s = match dir {
+                1 => 1.0 - fy / hf,
+                2 => fx / wf,
+                3 => 1.0 - fx / wf,
+                _ => fy / hf,
+            };
+            let v = if per_line { line_v.get(if vertical_scan { y } else { x }).copied().unwrap_or([0.0; 2]) } else { velocity(fx, fy) };
+            let tau = rate * (s - 0.5);
+            *o = src.sample_bilinear_clamped(fx + v[0] * tau, fy + v[1] * tau);
+        }
+    });
+}

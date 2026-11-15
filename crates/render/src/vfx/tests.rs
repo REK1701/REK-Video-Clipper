@@ -1494,3 +1494,45 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
 }
+
+#[test]
+fn rolling_shutter_repair_unskews_a_pan() {
+    // A picture panning right at 3 px a frame, captured with a rolling shutter: each line is exposed a little later than
+    // the one above it, so a line is 3 · (y / h) px further along: the verticals lean.
+    const H: f64 = 64.0;
+    fn skewed(x: f64, y: f64, t: f64) -> [f32; 3] {
+        texture(x - 3.0 * (t * 24.0) - 3.0 * (y / H), y)
+    }
+    let mk = |now: f64| ClipEnv { w: 64, h: 64, fps: 24.0, secs: 2.0, now, key: 78, seq: (64, 64), pic: skewed };
+    let now = 0.5;
+    let env = mk(now);
+    let raw = env.render(now, 1.0);
+    let mut e = inst("rolling_shutter");
+    e.params.insert("rate".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(100.0)));
+    // the same moment with no skew at all, taken at the middle of the exposure
+    let ideal = |x: usize, y: usize| texture(x as f64 + 0.5 - 3.0 * (now * 24.0) - 1.5, y as f64 + 0.5)[0];
+    let error = |img: &Image| {
+        let mut sum = 0.0f64;
+        let mut n = 0.0f64;
+        for y in 8..56 {
+            for x in 12..52 {
+                let d = f64::from(img.px[(y * img.w + x) * 4] - ideal(x, y));
+                sum += d * d;
+                n += 1.0;
+            }
+        }
+        sum / n
+    };
+    for method in [0u32, 1] {
+        let mut fixed = raw.clone();
+        e.params.insert("method".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Choice(method)));
+        crate::effects::apply(&mut fixed, &e, &FxCtx { seconds: now, env: Some(&env), ..cx() });
+        let (before, after) = (error(&raw), error(&fixed));
+        assert!(after < before * 0.5, "method {method}: the lean is mostly gone ({before:.5} -> {after:.5})");
+    }
+    // a rate of 0 leaves the picture alone
+    e.params.insert("rate".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(0.0)));
+    let mut same = raw.clone();
+    crate::effects::apply(&mut same, &e, &FxCtx { seconds: now, env: Some(&env), ..cx() });
+    assert_eq!(same.px, raw.px);
+}
