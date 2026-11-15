@@ -55,6 +55,31 @@ pub fn inflate(src: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     }
 }
 
+/// Decompress a gzip file (RFC 1952): one member, as `gzip` and Premiere Pro write them. The size the
+/// trailer states sizes the output buffer; a stream that runs past `limit` bytes (or past the size
+/// it states) is an error.
+pub fn gunzip(src: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    let [0x1f, 0x8b, 8, flags, ..] = *src else { return Err("not a gzip stream") };
+    let mut pos = 10usize;
+    if flags & 4 != 0 {
+        let n = src.get(pos..pos + 2).ok_or("truncated gzip header")?;
+        pos += 2 + usize::from(u16::from_le_bytes([n[0], n[1]]));
+    }
+    for bit in [8u8, 16] {
+        if flags & bit != 0 {
+            // a zero-terminated name / comment
+            let rest = src.get(pos..).ok_or("truncated gzip header")?;
+            pos += rest.iter().position(|b| *b == 0).ok_or("truncated gzip header")? + 1;
+        }
+    }
+    if flags & 2 != 0 {
+        pos += 2;
+    }
+    let body = src.get(pos..src.len().saturating_sub(8)).ok_or("truncated gzip stream")?;
+    let stated = src.get(src.len() - 4..).map(|t| u32::from_le_bytes([t[0], t[1], t[2], t[3]]) as usize).unwrap_or(0);
+    inflate(body, stated.min(limit))
+}
+
 /// LSB-first bit reader.
 struct Bits<'a> {
     src: &'a [u8],
@@ -303,6 +328,40 @@ mod tests {
     #[test]
     fn fixed_block() {
         assert_eq!(zlib(FIXED, 23).unwrap(), b"hello hello hello hello");
+    }
+
+    /// A gzip file around the fixed block above: a header with a file name, the DEFLATE data, the
+    /// CRC-32 (not checked) and the length.
+    fn gzip_of_fixed(name: bool) -> Vec<u8> {
+        let mut g = vec![0x1f, 0x8b, 8, if name { 8 } else { 0 }, 0, 0, 0, 0, 0, 3];
+        if name {
+            g.extend_from_slice(b"a.xml\0");
+        }
+        g.extend_from_slice(&FIXED[2..FIXED.len() - 4]);
+        g.extend_from_slice(&[0, 0, 0, 0, 23, 0, 0, 0]);
+        g
+    }
+
+    #[test]
+    fn gzip_files_are_read() {
+        for name in [false, true] {
+            assert_eq!(gunzip(&gzip_of_fixed(name), 1 << 20).unwrap(), b"hello hello hello hello");
+        }
+    }
+
+    #[test]
+    fn damaged_gzip_files_are_errors() {
+        let g = gzip_of_fixed(true);
+        assert!(gunzip(&[], 100).is_err());
+        assert!(gunzip(b"<?xml version", 100).is_err());
+        assert!(gunzip(&g, 10).is_err()); // more output than the caller allows
+        for n in 0..g.len() {
+            let _ = gunzip(&g[..n], 100); // never a panic
+        }
+        let mut lie = g.clone();
+        let at = lie.len() - 4;
+        lie[at] = 5; // the stated size is smaller than the data
+        assert!(gunzip(&lie, 100).is_err());
     }
 
     #[test]

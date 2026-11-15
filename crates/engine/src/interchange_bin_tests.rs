@@ -191,3 +191,65 @@ fn media_a_document_describes_differently_still_links_to_its_file() {
     assert!(m.identity.is_some() && (m.info.duration.seconds() - 1.0).abs() < 0.05, "{:?}", m.info.duration);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_premiere_project_imports_and_asks_for_its_missing_media() {
+    // the project names its media on a drive that is not here (a project is plain text or gzip: both are read)
+    let text = include_str!("../../interchange/tests/fixtures/mini.prproj.xml");
+    let d = tmp_dir("ix-prproj");
+    std::fs::write(d.join("cut.prproj"), text).unwrap();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [d.join("cut.prproj").to_string_lossy()]})).unwrap();
+    assert_eq!(r["sequences"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(r["documents"][0]["format"], "Premiere Pro project", "{r}");
+    assert!(s.offline.prompt && s.offline.missing.len() == 1, "shot.mp4 is not there: the Link Media dialog opens");
+    let seq = s.project.sequence(s.state.active_sequence.unwrap()).unwrap();
+    assert_eq!(seq.video_tracks[0].items.len(), 2);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_premiere_project_opens_only_the_media_its_sequences_use() {
+    let d = tmp_dir("ix-prproj-used");
+    let real = d.join("shot.mov");
+    make_movie(&real, filmcraft_media::DemoScene::OceanSunset, 64, 36, 24);
+    let text = include_str!("../../interchange/tests/fixtures/mini.prproj.xml").replace(r"Q:\Nowhere\shot.mp4", &real.to_string_lossy());
+    // with a sequence that plays the file it is linked; without one it is only found to be there
+    for (name, body, linked) in [("used.prproj", text.clone(), 1), ("unused.prproj", text.replace("<Item Index=\"1\" ObjectURef=\"cpi-seq\"/>", ""), 0)] {
+        std::fs::write(d.join(name), body).unwrap();
+        let mut s = Session::default();
+        let r = s.execute("file.import", json!({"paths": [d.join(name).to_string_lossy()]})).unwrap();
+        assert_eq!(r["documents"][0]["linkedMedia"], linked, "{name}: {r}");
+        assert_eq!(r["documents"][0]["offlineMedia"].as_array().map(Vec::len), Some(0), "{name}: {r}");
+        assert!(!s.offline.prompt, "{name}: the file is there");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_export_check_lists_the_offline_media_a_sequence_plays() {
+    let d = tmp_dir("ix-offline-check");
+    // a project whose media is not there: the check names it and says why
+    std::fs::write(d.join("cut.prproj"), include_str!("../../interchange/tests/fixtures/mini.prproj.xml")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [d.join("cut.prproj").to_string_lossy()]})).unwrap();
+    let r = s.execute("export.offlineCheck", json!({})).unwrap();
+    let list = r["offline"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{r}");
+    assert_eq!((list[0]["status"].as_str(), list[0]["name"].as_str()), (Some("missing"), Some("shot.mp4")), "{r}");
+    // with the file in place and readable, nothing is listed
+    let real = d.join("shot.mov");
+    make_movie(&real, filmcraft_media::DemoScene::OceanSunset, 64, 36, 24);
+    let text = include_str!("../../interchange/tests/fixtures/mini.prproj.xml").replace(r"Q:\Nowhere\shot.mp4", &real.to_string_lossy());
+    std::fs::write(d.join("ok.prproj"), text).unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [d.join("ok.prproj").to_string_lossy()]})).unwrap();
+    assert_eq!(s.execute("export.offlineCheck", json!({})).unwrap()["offline"], json!([]));
+    // a file that is there but cannot be read is listed as unreadable
+    std::fs::write(&real, b"not a movie at all").unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [d.join("ok.prproj").to_string_lossy()]})).unwrap();
+    let r = s.execute("export.offlineCheck", json!({})).unwrap();
+    assert_eq!(r["offline"][0]["status"], "unreadable", "{r}");
+    let _ = std::fs::remove_dir_all(&d);
+}

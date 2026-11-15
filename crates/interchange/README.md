@@ -1,7 +1,7 @@
 # filmcraft-interchange
 
 Timeline interchange for FilmCraft: CMX 3600 EDL, Final Cut Pro 7 XML (xmeml), FCPXML,
-OpenTimelineIO, AAF and OMF import and export, plus Avid ALE. Layer L2: no file I/O; media
+OpenTimelineIO, AAF and OMF import and export, Premiere Pro project (`.prproj`) import, plus Avid ALE. Layer L2: no file I/O; media
 references are strings and audio essence is supplied by the caller (the engine).
 
 ## Specifications
@@ -58,6 +58,24 @@ passes `AudioEssence` (embedded PCM or a written file) back in `MediaOptions`.
 Not represented: speed changes and frame holds (exported at 100 % with a report entry),
 graphics and synthetic media (gaps), video effects other than transitions, clip
 markers (written to the master mob, so they come back as media markers), OMF video and markers.
+
+## Premiere Pro projects (`.prproj`)
+
+Import only (`prproj`). A project file is gzip-compressed XML, a flat list of objects that refer to each
+other by number or GUID (`ObjectRef` / `ObjectURef`); it has no public specification, so this was written from
+reading project files, not from any Adobe software or SDK. Times are Premiere's ticks, which are our ticks.
+The bins come over with the media in them, each sequence with its tracks (lock, mute), clips (start, source
+range, constant speed, label, master clip gain, the channel a mono clip takes from a stereo file), link groups,
+transitions (alignment and the clips each one joins), markers and effects: Motion, Opacity, Volume level,
+Lumetri Color (onto Color Grading, the same parameters as in an FCP7 XML), and any other effect we have by
+name with the parameters of the same name. Premiere's adjustment layers become ours.
+
+What is not read and why: Lumetri curves, colour wheels and HSL (Premiere keeps them in opaque blobs), variable
+speed (the clip plays at its average speed), keyframe interpolation (linear), legacy titles (empty transparent
+clips named after the title), After Effects Dynamic Link compositions (offline media), colour mattes
+(black), and effects we have no equivalent for. The report names each of these once. Covered by
+`tests/it/prproj.rs` and `tests/fixtures/mini.prproj.xml`; three `#[ignore]`d tests read a local project and its
+XML export and compare the two imports.
 
 ## FCPXML standalone video
 

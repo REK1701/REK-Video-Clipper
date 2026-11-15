@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<PremiereData Version="3">
+	<Project ObjectRef="1"/>
+	<Project ObjectID="1" ClassID="62ad66dd-0dcd-42da-a660-6d8fbde94876" Version="40"/>
+	<RootProjectItem ObjectUID="root" ClassID="1c307a89-9318-47d7-a583-bf2553736543" Version="1">
+		<ProjectItem Version="1"><Node Version="1"/><Name>Root Bin</Name></ProjectItem>
+		<ProjectItemContainer Version="1"><Items Version="1">
+			<Item Index="0" ObjectURef="bin1"/>
+			<Item Index="1" ObjectURef="cpi-seq"/>
+		</Items></ProjectItemContainer>
+	</RootProjectItem>
+	<BinProjectItem ObjectUID="bin1" ClassID="dbfd6653-24da-480e-a35e-ba45e9504e4b" Version="1">
+		<ProjectItem Version="1"><Node Version="1"/><Name>Footage</Name></ProjectItem>
+		<ProjectItemContainer Version="1"><Items Version="1">
+			<Item Index="0" ObjectURef="cpi-shot"/>
+		</Items></ProjectItemContainer>
+	</BinProjectItem>
+	<ClipProjectItem ObjectUID="cpi-shot" ClassID="cb4e0ed7-aca1-4171-8525-e3658dec06dd" Version="1">
+		<ProjectItem Version="1"><Node Version="1"/><Name>shot.mp4</Name></ProjectItem>
+		<MasterClip ObjectURef="mc-shot"/>
+	</ClipProjectItem>
+	<ClipProjectItem ObjectUID="cpi-seq" ClassID="cb4e0ed7-aca1-4171-8525-e3658dec06dd" Version="1">
+		<ProjectItem Version="1"><Node Version="1"/><Name>Edit</Name></ProjectItem>
+		<MasterClip ObjectURef="mc-seq"/>
+	</ClipProjectItem>
+	<MasterClip ObjectUID="mc-shot" ClassID="fb11c33a-b0a9-4465-aa94-b6d5db2628cf" Version="11">
+		<Clips Version="1"><Clip Index="0" ObjectRef="10"/><Clip Index="1" ObjectRef="11"/></Clips>
+		<Name>shot.mp4</Name>
+	</MasterClip>
+	<MasterClip ObjectUID="mc-seq" ClassID="fb11c33a-b0a9-4465-aa94-b6d5db2628cf" Version="11">
+		<Clips Version="1"><Clip Index="0" ObjectRef="12"/></Clips>
+		<Name>Edit</Name>
+	</MasterClip>
+	<VideoClip ObjectID="10" ClassID="9308dbef-2440-4acb-9ab2-953b9a4e82ec" Version="11"><Clip Version="18"><Source ObjectRef="20"/><InPoint>0</InPoint><OutPoint>15240960000000</OutPoint></Clip></VideoClip>
+	<AudioClip ObjectID="11" ClassID="b8830d03-de02-41ee-84ec-fe566dc70cd9" Version="8"><Clip Version="18"><Source ObjectRef="21"/></Clip></AudioClip>
+	<VideoClip ObjectID="12" ClassID="9308dbef-2440-4acb-9ab2-953b9a4e82ec" Version="11"><Clip Version="18"><Source ObjectRef="22"/></Clip></VideoClip>
+	<VideoMediaSource ObjectID="20" ClassID="e64ddf74-8fac-4682-8aa8-0e0ca2248949" Version="2"><MediaSource Version="4"><Media ObjectURef="m1"/></MediaSource></VideoMediaSource>
+	<AudioMediaSource ObjectID="21" ClassID="f588da05-fc2a-4fbc-9383-74d653b379e3" Version="2"><MediaSource Version="4"><Media ObjectURef="m1"/></MediaSource></AudioMediaSource>
+	<VideoSequenceSource ObjectID="22" ClassID="4752dfa9-7a7e-4a3b-a25b-cafde1a8d036" Version="3"><SequenceSource Version="4"><Sequence ObjectURef="seq1"/></SequenceSource></VideoSequenceSource>
+	<VideoMediaSource ObjectID="23" ClassID="e64ddf74-8fac-4682-8aa8-0e0ca2248949" Version="2"><MediaSource Version="4"><Media ObjectURef="mblack"/></MediaSource></VideoMediaSource>
+	<Media ObjectUID="m1" ClassID="7a5c103e-f3ac-4391-b6b4-7cc3d2f9a7ff" Version="27">
+		<VideoStream ObjectRef="30"/>
+		<AudioStream ObjectRef="31"/>
+		<RelativePath>..\..\Q:\Nowhere\shot.mp4</RelativePath>
+		<FilePath>Q:\Nowhere\shot.mp4</FilePath>
+		<ImplementationID>1fa18bfa-255c-44b1-ad73-56bcd99fceaf</ImplementationID>
+		<Title>shot.mp4</Title>
+		<ActualMediaFilePath>Q:\Nowhere\shot.mp4</ActualMediaFilePath>
+	</Media>
+	<Media ObjectUID="mblack" ClassID="7a5c103e-f3ac-4391-b6b4-7cc3d2f9a7ff" Version="27">
+		<FilePath>1112293707</FilePath>
+		<ImplementationID>42008e7a-de6f-4270-96de-7e287abb9b4b</ImplementationID>
+		<Title>Black Video</Title>
+		<ActualMediaFilePath>1112293707</ActualMediaFilePath>
+	</Media>
+	<VideoStream ObjectID="30" ClassID="a36e4719-3ec6-4a0c-ab11-8b4aab377aa5" Version="19"><FrameRate>8475667200</FrameRate><FrameRect>0,0,1920,1080</FrameRect><Duration>15240960000000</Duration></VideoStream>
+	<AudioStream ObjectID="31" ClassID="0b5cf52f-2b85-4863-890b-8844b64ecfe9" Version="7"><FrameRate>5292000</FrameRate><Duration>15240960000000</Duration><AudioChannelLayout>[{"channellabel":100},{"channellabel":101}]</AudioChannelLayout></AudioStream>
+	<Sequence ObjectUID="seq1" ClassID="6a15d903-8739-11d5-af2d-9b7855ad8974" Version="11">
+		<MarkerOwner Version="1"><Markers ObjectRef="95"/></MarkerOwner>
+		<PersistentGroupContainer Version="1"><LinkContainer Version="1"><Links Version="1"><Link Index="0" ObjectRef="80"/></Links></LinkContainer></PersistentGroupContainer>
+		<TrackGroups Version="1">
+			<TrackGroup Version="1" Index="0"><First>228cda18-3625-4d2d-951e-348879e4ed93</First><Second ObjectRef="40"/></TrackGroup>
+			<TrackGroup Version="1" Index="1"><First>80b8e3d5-6dca-4195-aefb-cb5f407ab009</First><Second ObjectRef="41"/></TrackGroup>
+		</TrackGroups>
+		<Name>Edit</Name>
+	</Sequence>
+	<Markers ObjectID="95" ClassID="bee50706-b524-416c-9f03-b596ce5f6866" Version="4"><Markers Version="1"><Marker Version="1" Index="0"><First>m</First><Second ObjectRef="96"/></Marker></Markers></Markers>
+	<Marker ObjectID="96" ClassID="a45508e0-3ff7-4d04-90a7-2e0dfff4c910" Version="3"><DVAMarker>{"DVAMarker":{"mMarkerID":"x","mStartTime":{"ticks":1270080000000},"mType":"Comment"}}</DVAMarker></Marker>
+	<VideoTrackGroup ObjectID="40" ClassID="9e9abf7a-0918-49c2-91ae-991b5dde77bb" Version="13">
+		<TrackGroup Version="1"><Tracks Version="1"><Track Index="0" ObjectURef="vt1"/><Track Index="1" ObjectURef="vt2"/></Tracks><FrameRate>8475667200</FrameRate></TrackGroup>
+		<FrameRect>0,0,1920,1080</FrameRect>
+	</VideoTrackGroup>
+	<AudioTrackGroup ObjectID="41" ClassID="9b9238b9-53a8-4cc3-b03f-b36246d052e6" Version="6">
+		<TrackGroup Version="1"><Tracks Version="1"><Track Index="0" ObjectURef="at1"/></Tracks><FrameRate>5292000</FrameRate></TrackGroup>
+	</AudioTrackGroup>
+	<VideoClipTrack ObjectUID="vt1" ClassID="f68dcd81-8805-11d5-af2d-9bfa89d4ddd4" Version="1">
+		<ClipTrack Version="2">
+			<Track Version="3"><IsLocked>false</IsLocked><IsMuted>false</IsMuted></Track>
+			<ClipItems Version="3"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="50"/><TrackItem Index="1" ObjectRef="52"/></TrackItems></ClipItems>
+			<TransitionItems Version="3"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="60"/></TrackItems></TransitionItems>
+		</ClipTrack>
+	</VideoClipTrack>
+	<VideoClipTrack ObjectUID="vt2" ClassID="f68dcd81-8805-11d5-af2d-9bfa89d4ddd4" Version="1">
+		<ClipTrack Version="2">
+			<Track Version="3"><IsLocked>true</IsLocked><IsMuted>false</IsMuted></Track>
+			<ClipItems Version="3"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="54"/></TrackItems></ClipItems>
+		</ClipTrack>
+	</VideoClipTrack>
+	<AudioClipTrack ObjectUID="at1" ClassID="097f6203-99ae-11d5-84f2-8cf14bde7040" Version="6">
+		<ClipTrack Version="2">
+			<Track Version="3"><IsLocked>false</IsLocked><IsMuted>true</IsMuted></Track>
+			<ClipItems Version="3"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="56"/></TrackItems></ClipItems>
+		</ClipTrack>
+	</AudioClipTrack>
+	<VideoClipTrackItem ObjectID="50" ClassID="368b0406-29e3-4923-9fcd-094fbf9a1089" Version="6">
+		<ClipTrackItem Version="8"><ComponentOwner Version="1"><Components ObjectRef="70"/></ComponentOwner><TrackItem Version="3"><Start>0</Start><End>2540160000000</End></TrackItem><SubClip ObjectRef="51"/></ClipTrackItem>
+	</VideoClipTrackItem>
+	<SubClip ObjectID="51" ClassID="e0c58dc9-dbdd-4166-aef7-5db7e3f22e84" Version="5"><Clip ObjectRef="14"/><MasterClip ObjectURef="mc-shot"/><Name>shot.mp4</Name></SubClip>
+	<VideoClip ObjectID="14" ClassID="9308dbef-2440-4acb-9ab2-953b9a4e82ec" Version="11"><Clip Version="18"><Node Version="1"><Properties Version="1"><asl.clip.label.name>BE.Prefs.LabelColors.4</asl.clip.label.name></Properties></Node><Source ObjectRef="20"/><PlaybackSpeed>2</PlaybackSpeed><InPoint>508032000000</InPoint><OutPoint>5588352000000</OutPoint></Clip></VideoClip>
+	<VideoClipTrackItem ObjectID="52" ClassID="368b0406-29e3-4923-9fcd-094fbf9a1089" Version="6">
+		<ClipTrackItem Version="8"><ComponentOwner Version="1"><Components ObjectRef="73"/></ComponentOwner><TrackItem Version="3"><Start>2540160000000</Start><End>5080320000000</End></TrackItem><SubClip ObjectRef="53"/></ClipTrackItem>
+	</VideoClipTrackItem>
+	<SubClip ObjectID="53" ClassID="e0c58dc9-dbdd-4166-aef7-5db7e3f22e84" Version="5"><Clip ObjectRef="15"/><MasterClip ObjectURef="mc-shot"/><Name>shot.mp4</Name></SubClip>
+	<VideoClip ObjectID="15" ClassID="9308dbef-2440-4acb-9ab2-953b9a4e82ec" Version="11"><Clip Version="18"><Source ObjectRef="20"/><InPoint>0</InPoint><OutPoint>2540160000000</OutPoint></Clip></VideoClip>
+	<VideoClipTrackItem ObjectID="54" ClassID="368b0406-29e3-4923-9fcd-094fbf9a1089" Version="6">
+		<ClipTrackItem Version="8"><ComponentOwner Version="1"><Components ObjectRef="74"/></ComponentOwner><TrackItem Version="3"><Start>1270080000000</Start><End>3810240000000</End></TrackItem><SubClip ObjectRef="55"/></ClipTrackItem>
+	</VideoClipTrackItem>
+	<SubClip ObjectID="55" ClassID="e0c58dc9-dbdd-4166-aef7-5db7e3f22e84" Version="5"><Clip ObjectRef="16"/><MasterClip ObjectURef="mc-shot"/><Name>Adjustment Layer</Name></SubClip>
+	<VideoClip ObjectID="16" ClassID="9308dbef-2440-4acb-9ab2-953b9a4e82ec" Version="11"><Clip Version="18"><Source ObjectRef="23"/><InPoint>0</InPoint><OutPoint>2540160000000</OutPoint></Clip></VideoClip>
+	<AudioClipTrackItem ObjectID="56" ClassID="064ec682-9ba6-11d5-af2d-9ca32c7d6164" Version="6">
+		<ClipTrackItem Version="8"><ComponentOwner Version="1"><Components ObjectRef="76"/></ComponentOwner><TrackItem Version="3"><Start>0</Start><End>2540160000000</End></TrackItem><SubClip ObjectRef="57"/></ClipTrackItem>
+	</AudioClipTrackItem>
+	<SubClip ObjectID="57" ClassID="e0c58dc9-dbdd-4166-aef7-5db7e3f22e84" Version="5"><Clip ObjectRef="17"/><MasterClip ObjectURef="mc-shot"/><Name>shot.mp4</Name></SubClip>
+	<AudioClip ObjectID="17" ClassID="b8830d03-de02-41ee-84ec-fe566dc70cd9" Version="8"><Clip Version="18"><Source ObjectRef="21"/><PlaybackSpeed>2</PlaybackSpeed><InPoint>508032000000</InPoint><OutPoint>5588352000000</OutPoint></Clip><Gain>0.5</Gain></AudioClip>
+	<VideoComponentChain ObjectID="70" ClassID="0970e08a-f58f-4108-b29a-1a717b8e12e2" Version="3"><ComponentChain Version="3"><Components Version="1"><Component Index="0" ObjectRef="71"/><Component Index="1" ObjectRef="72"/></Components></ComponentChain></VideoComponentChain>
+	<VideoFilterComponent ObjectID="71" ClassID="d10da199-beea-4dd1-b941-ed3a78766d50" Version="8">
+		<Component Version="6"><Params Version="1"><Param Index="0" ObjectRef="90"/><Param Index="1" ObjectRef="91"/></Params><ID>1</ID><DisplayName>Motion</DisplayName><Bypass>false</Bypass><Intrinsic>true</Intrinsic></Component>
+		<MatchName>AE.ADBE Motion</MatchName>
+	</VideoFilterComponent>
+	<PointComponentParam ObjectID="90" ClassID="ca81d347-309b-44d2-acc7-1c572efb973c" Version="3"><Name>Position</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,0.25:0.5,0,0,0,0,0,0,5,4,0,0,0,0</StartKeyframe><ParameterID>1</ParameterID></PointComponentParam>
+	<VideoComponentParam ObjectID="91" ClassID="fe47129e-6c94-4fc0-95d5-c056a517aaf3" Version="9"><Name>Scale</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,150.,0,0,0,0,0,0</StartKeyframe><ParameterID>2</ParameterID></VideoComponentParam>
+	<VideoFilterComponent ObjectID="72" ClassID="d10da199-beea-4dd1-b941-ed3a78766d50" Version="8">
+		<Component Version="6"><Params Version="1"><Param Index="0" ObjectRef="92"/></Params><ID>2</ID><DisplayName>Opacity</DisplayName><Bypass>false</Bypass><Intrinsic>true</Intrinsic></Component>
+		<MatchName>AE.ADBE Opacity</MatchName>
+	</VideoFilterComponent>
+	<VideoComponentParam ObjectID="92" ClassID="fe47129e-6c94-4fc0-95d5-c056a517aaf3" Version="9"><Name>Opacity</Name><IsTimeVarying>true</IsTimeVarying><StartKeyframe>-91445760000000000,100.,0,0,0,0,0,0</StartKeyframe><Keyframes>0,100.,0,0,0,0,0,0;2540160000000,0.,0,0,0,0,0,0;</Keyframes><ParameterID>1</ParameterID></VideoComponentParam>
+	<VideoComponentChain ObjectID="73" ClassID="0970e08a-f58f-4108-b29a-1a717b8e12e2" Version="3"><ComponentChain Version="3"/></VideoComponentChain>
+	<VideoComponentChain ObjectID="74" ClassID="0970e08a-f58f-4108-b29a-1a717b8e12e2" Version="3"><ComponentChain Version="3"><Components Version="1"><Component Index="0" ObjectRef="75"/></Components></ComponentChain></VideoComponentChain>
+	<VideoFilterComponent ObjectID="75" ClassID="d10da199-beea-4dd1-b941-ed3a78766d50" Version="8">
+		<Component Version="6"><Params Version="1"><Param Index="0" ObjectRef="93"/><Param Index="1" ObjectRef="94"/><Param Index="2" ObjectRef="97"/></Params><ID>3</ID><DisplayName>Lumetri Color</DisplayName><Bypass>false</Bypass><Intrinsic>false</Intrinsic></Component>
+		<MatchName>AE.ADBE Lumetri</MatchName>
+	</VideoFilterComponent>
+	<VideoComponentParam ObjectID="93" ClassID="fe47129e-6c94-4fc0-95d5-c056a517aaf3" Version="9"><Name>Temperature</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,30.,0,0,0,0,0,0</StartKeyframe><ParameterID>7</ParameterID></VideoComponentParam>
+	<VideoComponentParam ObjectID="94" ClassID="fe47129e-6c94-4fc0-95d5-c056a517aaf3" Version="9"><Name>Exposure</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,0.5,0,0,0,0,0,0</StartKeyframe><ParameterID>11</ParameterID></VideoComponentParam>
+	<VideoComponentParam ObjectID="97" ClassID="cc12343e-f113-4d3b-ae05-b287db77d461" Version="9"><Name> </Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,true,0,0,0,0,0,0</StartKeyframe><ParameterID>3</ParameterID></VideoComponentParam>
+	<AudioComponentChain ObjectID="76" ClassID="3cb131d1-d3c0-47ae-a19a-bdf75ea11674" Version="3"><ComponentChain Version="3"><Components Version="1"><Component Index="0" ObjectRef="77"/></Components></ComponentChain></AudioComponentChain>
+	<AudioFilterComponent ObjectID="77" ClassID="d10da199-beea-4dd1-b941-ed3a78766d51" Version="8">
+		<Component Version="6"><Params Version="1"><Param Index="0" ObjectRef="98"/></Params><ID>1</ID><DisplayName>Volume</DisplayName><Bypass>false</Bypass><Intrinsic>true</Intrinsic></Component>
+	</AudioFilterComponent>
+	<AudioComponentParam ObjectID="98" ClassID="a714635e-a628-4b27-9d59-77eba47dbc1a" Version="9"><Name>Level</Name><StartKeyframe>-91445760000000000,0.5,0,0,0,0,0,0</StartKeyframe></AudioComponentParam>
+	<VideoTransitionTrackItem ObjectID="60" ClassID="3eeaed31-f78e-4144-b8e8-077656517181" Version="5">
+		<TransitionTrackItem Version="3"><TrackItem Version="3"><Start>2413152000000</Start><End>2667168000000</End></TrackItem><Alignment>127008000000</Alignment><DisplayName>Cross Dissolve</DisplayName><MatchName>AE.ADBE Cross Dissolve New</MatchName><HasOutgoingClip>true</HasOutgoingClip><HasIncomingClip>true</HasIncomingClip></TransitionTrackItem>
+	</VideoTransitionTrackItem>
+	<Link ObjectID="80" ClassID="149d4ea5-a7d4-4b34-9bb7-16d783904bf2" Version="1"><TrackItemGroup Version="1"><TrackItems Version="1"><TrackItem Index="0" ObjectRef="50"/><TrackItem Index="1" ObjectRef="56"/></TrackItems></TrackItemGroup></Link>
+</PremiereData>

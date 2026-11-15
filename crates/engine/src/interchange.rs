@@ -9,7 +9,7 @@ use crate::{EngineError, Result, Session};
 
 /// File extensions of the interchange documents `file.import` reads (lower case). The Media
 /// Browser lists the same set.
-pub const EXTENSIONS: [&str; 7] = ["edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
+pub const EXTENSIONS: [&str; 8] = ["edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi", "prproj"];
 
 /// The interchange format of a file, if it is one (by content, with the extension as a hint).
 pub fn detect(path: &str, bytes: &[u8]) -> Option<Format> {
@@ -22,6 +22,17 @@ pub fn detect(path: &str, bytes: &[u8]) -> Option<Format> {
 
 fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
     r.entries.iter().map(|e| if e.count > 1 { format!("{} (×{})", e.message, e.count) } else { e.message.clone() }).collect()
+}
+
+/// The items the sequences added by an import play (the ones not in `before`).
+fn used_items(p: &filmcraft_project::Project, before: &std::collections::HashSet<ItemId>) -> std::collections::HashSet<ItemId> {
+    p.items
+        .values()
+        .filter(|i| !before.contains(&i.id))
+        .filter_map(|i| i.as_sequence())
+        .flat_map(|seq| seq.all_tracks())
+        .flat_map(|t| t.items.iter().map(|c| c.item))
+        .collect()
 }
 
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
@@ -118,6 +129,10 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         .collect();
     // The document's media paths are opened as stored paths of the document.
     s.media.add_stored_paths(new_media.iter().map(|(_, p)| p.clone()), Some(path));
+    // A Premiere project lists every file in its bins (thousands on a long project, most of them unused): the files the
+    // sequences use are opened now; the rest are only checked to be there, and open when something uses them (opening
+    // them all would read the whole media drive).
+    let used = (format == Format::Prproj).then(|| used_items(&s.project, &before));
     let mut linked = 0;
     let mut offline = Vec::new();
     for (id, mpath) in new_media {
@@ -129,6 +144,12 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                 continue;
             }
         };
+        if used.as_ref().is_some_and(|u| !u.contains(&id)) {
+            if s.services.file_size(&file).is_err() {
+                offline.push(mpath);
+            }
+            continue;
+        }
         match s.media.open_file(&file, &*s.services).ok() {
             Some(src) => {
                 let info = src.info().clone();
@@ -184,10 +205,13 @@ pub fn export(s: &mut Session, p: &Value) -> Result<Value> {
     // else, so the error can list exactly what is accepted.
     let format = match p.get("format") {
         None | Some(Value::Null) => Format::Fcp7Xml,
-        Some(v) => v.as_str().and_then(|name| Format::ALL.into_iter().find(|f| f.extension().eq_ignore_ascii_case(name))).ok_or_else(|| {
-            let names: Vec<&str> = Format::ALL.iter().map(|f| f.extension()).collect();
-            crate::commands::bad("file.exportInterchange", format!("unknown format {v}: use one of {}", names.join(", ")))
-        })?,
+        Some(v) => v
+            .as_str()
+            .and_then(|name| Format::ALL.into_iter().filter(|f| f.can_export()).find(|f| f.extension().eq_ignore_ascii_case(name)))
+            .ok_or_else(|| {
+                let names: Vec<&str> = Format::ALL.iter().filter(|f| f.can_export()).map(|f| f.extension()).collect();
+                crate::commands::bad("file.exportInterchange", format!("unknown format {v}: use one of {}", names.join(", ")))
+            })?,
     };
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::Other("need `path`".into()))?.to_string();
     let seq = p.get("sequence").and_then(Value::as_u64).map(ItemId).or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;

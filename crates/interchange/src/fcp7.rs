@@ -771,48 +771,8 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 continue;
             }
             let Some(token) = lumetri_value(*p) else { continue };
-            let number = token.parse::<f64>().ok();
-            let (key, section) = match id {
-                3 => ("basic_on", true),
-                23 => ("creative_on", true),
-                37 => ("curves_on", true),
-                46 => ("wheels_on", true),
-                50 => ("vignette_on", true),
-                7 => ("temperature", false),
-                8 => ("tint", false),
-                11 => ("exposure", false),
-                12 => ("contrast", false),
-                13 => ("highlights", false),
-                14 => ("shadows", false),
-                15 => ("whites", false),
-                16 => ("blacks", false),
-                20 => ("saturation", false),
-                26 => ("look_intensity", false),
-                28 => ("faded_film", false),
-                29 => ("sharpen", false),
-                30 => ("vibrance", false),
-                31 => ("creative_sat", false),
-                33 => ("tint_balance", false),
-                51 => ("vignette_amount", false),
-                52 => ("vignette_midpoint", false),
-                53 => ("vignette_roundness", false),
-                54 => ("vignette_feather", false),
-                5 | 25 => {
-                    if number.is_some_and(|n| n != 0.0) {
-                        let what = if id == 5 { "Input LUT" } else { "Look" };
-                        self.report.warn(format!("Lumetri {what} from Premiere's own list has no equivalent and was left off"));
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            let value = if section {
-                ParamValue::Bool(token.eq_ignore_ascii_case("true") || number.is_some_and(|n| n != 0.0))
-            } else {
-                ParamValue::Float(number.unwrap_or(0.0))
-            };
-            if let Some(param) = inst.params.get_mut(key) {
-                *param = Param::new(value);
+            if let Some(what) = lumetri_param(&mut inst, id, token) {
+                self.report.warn(format!("Lumetri {what} from Premiere's own list has no equivalent and was left off"));
             }
         }
         if blob && !self.lumetri_blob_warned {
@@ -1651,6 +1611,50 @@ fn transition_cut(t: Node) -> Option<i64> {
 }
 
 /// The value of a Premiere filter parameter written as `time,value,…`: the second field (a number, or `true` / `false`).
+/// Set one Lumetri parameter of Premiere's numbering (the same in an FCP7 XML and in a project file) on
+/// our Color Grading effect. `token` is the value as text. Returns the name of a Look or Input LUT picked
+/// from Premiere's own list, which has no equivalent here.
+pub(crate) fn lumetri_param(inst: &mut EffectInstance, id: i64, token: &str) -> Option<&'static str> {
+    let number = token.parse::<f64>().ok();
+    let (key, section) = match id {
+        3 => ("basic_on", true),
+        23 => ("creative_on", true),
+        37 => ("curves_on", true),
+        46 => ("wheels_on", true),
+        50 => ("vignette_on", true),
+        7 => ("temperature", false),
+        8 => ("tint", false),
+        11 => ("exposure", false),
+        12 => ("contrast", false),
+        13 => ("highlights", false),
+        14 => ("shadows", false),
+        15 => ("whites", false),
+        16 => ("blacks", false),
+        20 => ("saturation", false),
+        26 => ("look_intensity", false),
+        28 => ("faded_film", false),
+        29 => ("sharpen", false),
+        30 => ("vibrance", false),
+        31 => ("creative_sat", false),
+        33 => ("tint_balance", false),
+        51 => ("vignette_amount", false),
+        52 => ("vignette_midpoint", false),
+        53 => ("vignette_roundness", false),
+        54 => ("vignette_feather", false),
+        5 | 25 => return number.is_some_and(|n| n != 0.0).then_some(if id == 5 { "Input LUT" } else { "Look" }),
+        _ => return None,
+    };
+    let value = if section {
+        ParamValue::Bool(token.eq_ignore_ascii_case("true") || number.is_some_and(|n| n != 0.0))
+    } else {
+        ParamValue::Float(number.unwrap_or(0.0))
+    };
+    if let Some(param) = inst.params.get_mut(key) {
+        *param = Param::new(value);
+    }
+    None
+}
+
 fn lumetri_value<'a>(p: Node<'a, '_>) -> Option<&'a str> {
     child_text(p, "value")?.split(',').nth(1).map(str::trim).filter(|v| !v.is_empty())
 }

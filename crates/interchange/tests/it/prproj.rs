@@ -1,0 +1,327 @@
+//! Premiere Pro project (`.prproj`) import.
+
+use filmcraft_interchange::{Format, detect, import};
+use filmcraft_project::{ItemKind, TrackKind};
+
+/// A Premiere project file of the shape Premiere writes (gzip around the XML), cut down to a bin with
+/// one media file, a sequence with a video clip (sped up, with Motion and Lumetri), its audio, an
+/// adjustment layer and a dissolve.
+fn gzip_stored(text: &str) -> Vec<u8> {
+    // a gzip member holding stored (uncompressed) DEFLATE blocks
+    let data = text.as_bytes();
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+    let mut chunks = data.chunks(60_000).peekable();
+    if chunks.peek().is_none() {
+        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(c) = chunks.next() {
+        out.push(u8::from(chunks.peek().is_none()));
+        out.extend_from_slice(&(c.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(!(c.len() as u16)).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out
+}
+
+#[test]
+fn a_project_file_is_recognised_by_extension_and_text() {
+    let packed = gzip_stored("<PremiereData Version=\"3\"/>");
+    assert_eq!(detect(&packed, Some("prproj")), Some(Format::Prproj));
+    assert_eq!(detect(&packed, Some("xml")), None);
+    assert_eq!(detect(b"<?xml version=\"1.0\"?>\n<PremiereData Version=\"3\">", Some("prproj")), Some(Format::Prproj));
+    assert_eq!(Format::from_extension("PRPROJ"), Some(Format::Prproj));
+    assert!(!Format::Prproj.can_export());
+}
+
+#[test]
+fn a_damaged_project_file_is_an_error() {
+    assert!(import(b"\x1f\x8b\x08\x00garbage", Format::Prproj, None).is_err());
+    assert!(import(b"<xmeml/>", Format::Prproj, None).is_err());
+    assert!(import(&gzip_stored("<PremiereData Version=\"3\"/>"), Format::Prproj, None).is_err());
+}
+
+/// The user's real project, read-only (it names media on a master drive that this never opens).
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_overview() {
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let t = std::time::Instant::now();
+    let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
+    println!("imported in {:?}", t.elapsed());
+    for (i, s) in imp.sequences.iter().enumerate() {
+        let item = imp.project.item(*s).unwrap();
+        let seq = imp.project.sequence(*s).unwrap();
+        let (v, a): (usize, usize) = (seq.video_tracks.iter().map(|t| t.items.len()).sum(), seq.audio_tracks.iter().map(|t| t.items.len()).sum());
+        let tr: usize = seq.video_tracks.iter().chain(&seq.audio_tracks).map(|t| t.transitions.len()).sum();
+        println!(
+            "seq {i}: {} {}x{} {} fps; V tracks {} ({v} clips) A tracks {} ({a} clips) transitions {tr} markers {}",
+            item.name,
+            seq.settings.width,
+            seq.settings.height,
+            seq.settings.frame_rate.as_f64(),
+            seq.video_tracks.len(),
+            seq.audio_tracks.len(),
+            seq.markers.len()
+        );
+    }
+    let (mut files, mut generators, mut adjustments, mut seqs) = (0, 0, 0, 0);
+    for it in imp.project.items.values() {
+        match &it.kind {
+            ItemKind::Media(m) if matches!(m.media, filmcraft_project::MediaRef::File { .. }) => files += 1,
+            ItemKind::Media(_) => generators += 1,
+            ItemKind::AdjustmentLayer { .. } => adjustments += 1,
+            ItemKind::Sequence(_) => seqs += 1,
+            _ => {}
+        }
+    }
+    println!("items: {files} files, {generators} generators, {adjustments} adjustment layers, {seqs} sequences");
+    let main = imp.sequences.first().and_then(|s| imp.project.sequence(*s)).unwrap();
+    let mut speeds = 0;
+    let mut effects: std::collections::BTreeMap<String, usize> = Default::default();
+    for t in main.video_tracks.iter().chain(&main.audio_tracks) {
+        for c in &t.items {
+            speeds += usize::from((c.speed - 1.0).abs() > 1e-9);
+            for e in &c.effects {
+                *effects.entry(e.effect.clone()).or_default() += 1;
+            }
+        }
+    }
+    println!("main sequence: {speeds} clips with a changed speed; effects {effects:?}");
+    println!("report:");
+    for e in &report.entries {
+        println!("  {} (x{})", e.message, e.count);
+    }
+    let _ = TrackKind::Video;
+}
+
+/// The same edit exported by Premiere as XML (read-only): the two imports should agree clip by clip.
+#[test]
+#[ignore = "reads local files"]
+fn real_project_agrees_with_its_xml_export() {
+    use std::collections::HashMap;
+    let dir = r"G:\REK Video Clipper Test\Project Files";
+    let Ok(pr) = std::fs::read(format!(r"{dir}\Survivors test Edit.prproj")) else { return };
+    let Ok(xml) = std::fs::read(format!(r"{dir}\The Survivors 9th Edit (Sins of the Father) (2026 Anthology Version).xml")) else { return };
+    let (a, _) = import(&pr, Format::Prproj, None).unwrap();
+    let (b, _) = import(&xml, Format::Fcp7Xml, None).unwrap();
+    let sa = a.project.sequence(a.sequences[1]).unwrap();
+    let sb = b.project.sequence(b.sequences[0]).unwrap();
+    for kind in [TrackKind::Video, TrackKind::Audio] {
+        let key = |p: &filmcraft_project::Project, c: &filmcraft_project::TrackItem| {
+            (c.name.clone(), c.start.0 / 1_000_000, p.item(c.item).map(|i| i.name.clone()).unwrap_or_default())
+        };
+        let mut theirs: HashMap<(String, i64, String), Vec<&filmcraft_project::TrackItem>> = HashMap::new();
+        for t in sb.tracks(kind) {
+            for c in &t.items {
+                theirs.entry(key(&b.project, c)).or_default().push(c);
+            }
+        }
+        let (mut total, mut found, mut same_len, mut same_in, mut same_speed) = (0, 0, 0, 0, 0);
+        let mut shown = 0;
+        for t in sa.tracks(kind) {
+            for c in &t.items {
+                total += 1;
+                let Some(o) = theirs.get(&key(&a.project, c)).and_then(|v| v.first()) else {
+                    if shown < 6 {
+                        println!("{kind:?} only in prproj: {} @ {}", c.name, c.start.0 as f64 / 254_016_000_000.0);
+                        shown += 1;
+                    }
+                    continue;
+                };
+                found += 1;
+                if ((c.duration.0 - o.duration.0).abs() >= 100_000_000
+                    || (c.source_in.0 - o.source_in.0).abs() >= 100_000_000
+                    || (c.speed - o.speed).abs() >= 1e-3)
+                    && shown < 14
+                {
+                    shown += 1;
+                    let f = |x: i64| x as f64 / 254_016_000_000.0;
+                    println!(
+                        "{kind:?} DIFF {} @ {:.3}: len {:.3}/{:.3} in {:.3}/{:.3} speed {}/{}",
+                        c.name,
+                        f(c.start.0),
+                        f(c.duration.0),
+                        f(o.duration.0),
+                        f(c.source_in.0),
+                        f(o.source_in.0),
+                        c.speed,
+                        o.speed
+                    );
+                }
+                same_len += usize::from((c.duration.0 - o.duration.0).abs() < 100_000_000);
+                same_in += usize::from((c.source_in.0 - o.source_in.0).abs() < 100_000_000);
+                same_speed += usize::from((c.speed - o.speed).abs() < 1e-3);
+            }
+        }
+        let theirs_total: usize = sb.tracks(kind).iter().map(|t| t.items.len()).sum();
+        println!("{kind:?}: prproj {total}, xml {theirs_total}, matched {found}; same length {same_len}, same source in {same_in}, same speed {same_speed}");
+    }
+}
+
+#[test]
+#[ignore = "reads local files"]
+fn real_project_first_clips() {
+    let dir = r"G:\REK Video Clipper Test\Project Files";
+    let Ok(pr) = std::fs::read(format!(r"{dir}\Survivors test Edit.prproj")) else { return };
+    let Ok(xml) = std::fs::read(format!(r"{dir}\The Survivors 9th Edit (Sins of the Father) (2026 Anthology Version).xml")) else { return };
+    for (label, bytes, fmt) in [("prproj", pr, Format::Prproj), ("xml", xml, Format::Fcp7Xml)] {
+        let (imp, _) = import(&bytes, fmt, None).unwrap();
+        for (si, s) in imp.sequences.iter().enumerate().take(2) {
+            let seq = imp.project.sequence(*s).unwrap();
+            println!(
+                "{label} seq {si} {}: V {} A {}",
+                imp.project.item(*s).unwrap().name,
+                seq.video_tracks.iter().map(|t| t.items.len()).sum::<usize>(),
+                seq.audio_tracks.iter().map(|t| t.items.len()).sum::<usize>()
+            );
+            for (ti, t) in seq.video_tracks.iter().enumerate().take(3) {
+                println!("  V{} {} clips", ti + 1, t.items.len());
+                for c in t.items.iter().take(4) {
+                    println!(
+                        "    {} @ {:.3}s len {:.3}s in {:.3}s speed {}",
+                        c.name,
+                        c.start.0 as f64 / 254_016_000_000.0,
+                        c.duration.0 as f64 / 254_016_000_000.0,
+                        c.source_in.0 as f64 / 254_016_000_000.0,
+                        c.speed
+                    );
+                }
+            }
+        }
+    }
+}
+
+const MINI: &str = include_str!("../fixtures/mini.prproj.xml");
+const SEC: i64 = 254_016_000_000;
+
+fn float(ti: &filmcraft_project::TrackItem, effect: &str, param: &str) -> f64 {
+    match ti.effect(effect).and_then(|e| e.params.get(param)).map(|p| &p.value) {
+        Some(filmcraft_project::ParamValue::Float(f)) => *f,
+        other => panic!("{effect}.{param} is {other:?}"),
+    }
+}
+
+#[test]
+fn a_project_comes_in_with_its_bins_media_and_sequence() {
+    for bytes in [MINI.as_bytes().to_vec(), gzip_stored(MINI)] {
+        let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
+        // the bin and the media file in it, with what the stream objects say about it
+        let media = imp.project.items.values().find(|i| i.name == "shot.mp4").expect("the media file");
+        let ItemKind::Media(m) = &media.kind else { panic!("not media") };
+        assert!(matches!(&m.media, filmcraft_project::MediaRef::File { path } if path == r"Q:\Nowhere\shot.mp4"));
+        let v = m.info.video.as_ref().unwrap();
+        assert_eq!((v.width, v.height), (1920, 1080));
+        assert_eq!((v.frame_rate.num, v.frame_rate.den), (30_000, 1_001));
+        let a = m.info.audio().unwrap();
+        assert_eq!((a.sample_rate, a.channels), (48_000, 2));
+        assert_eq!(imp.project.root.parent_of(media.id).and_then(|b| imp.project.root.find_bin(b)).map(|b| b.name.as_str()), Some("Footage"));
+        // the sequence
+        assert_eq!(imp.sequences.len(), 1);
+        let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+        assert_eq!((seq.settings.width, seq.settings.height, seq.settings.sample_rate), (1920, 1080, 48_000));
+        assert_eq!(seq.settings.frame_rate, v.frame_rate);
+        assert_eq!((seq.video_tracks.len(), seq.audio_tracks.len()), (2, 1));
+        assert!(seq.video_tracks[1].locked && !seq.video_tracks[0].locked, "track locks");
+        assert!(!seq.audio_tracks[0].enabled, "a muted track");
+        assert_eq!(seq.markers.len(), 1);
+        assert_eq!(seq.markers[0].start.0, 5 * SEC);
+        assert!(!report.has_warnings() || !report.mentions("Black Video"), "{report}");
+    }
+}
+
+#[test]
+fn a_clip_keeps_its_source_range_speed_and_effects() {
+    let (imp, _) = import(MINI.as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let v1 = &seq.video_tracks[0].items;
+    assert_eq!(v1.len(), 2);
+    let a = &v1[0];
+    // 20 s of the file from 2 s, played at twice the speed in the 10 s it occupies
+    assert_eq!((a.start.0, a.duration.0, a.source_in.0), (0, 10 * SEC, 2 * SEC));
+    assert_eq!(a.speed, 2.0);
+    assert_eq!(a.label, filmcraft_project::Label::Cerulean);
+    // Motion: Scale 150 %, Position a quarter of the way across the frame
+    assert_eq!(float(a, "motion", "scale"), 150.0);
+    let pos = a.effect("motion").and_then(|e| e.params.get("position")).and_then(|p| p.value.as_vec2()).unwrap();
+    assert_eq!((pos.x, pos.y), (480.0, 540.0));
+    // Opacity fades out over 10 s
+    let o = a.effect("opacity").and_then(|e| e.params.get("opacity")).unwrap();
+    assert_eq!(o.keyframes.len(), 2);
+    assert_eq!(o.keyframes[1].time.0, 10 * SEC);
+    // the second clip is untouched
+    assert_eq!((v1[1].start.0, v1[1].duration.0, v1[1].source_in.0, v1[1].speed), (10 * SEC, 10 * SEC, 0, 1.0));
+    assert!(
+        v1[1].effect("motion").is_some_and(|e| e.params.get("scale").is_some_and(|p| matches!(p.value, filmcraft_project::ParamValue::Float(f) if f == 100.0)))
+    );
+}
+
+#[test]
+fn an_adjustment_layer_is_one_of_ours_and_keeps_its_grade() {
+    let (imp, report) = import(MINI.as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let layer = &seq.video_tracks[1].items[0];
+    assert!(matches!(imp.project.item(layer.item).map(|i| &i.kind), Some(ItemKind::AdjustmentLayer { width: 1920, height: 1080, .. })));
+    assert_eq!((layer.start.0, layer.duration.0, layer.source_in.0), (5 * SEC, 10 * SEC, 0));
+    let lum = layer.effect("lumetri").expect("Lumetri Color became Color Grading");
+    assert_eq!(lum.params.get("temperature").map(|p| &p.value), Some(&filmcraft_project::ParamValue::Float(30.0)));
+    assert_eq!(lum.params.get("exposure").map(|p| &p.value), Some(&filmcraft_project::ParamValue::Float(0.5)));
+    assert_eq!(lum.params.get("basic_on").map(|p| &p.value), Some(&filmcraft_project::ParamValue::Bool(true)));
+    assert!(imp.project.items.values().all(|i| !matches!(&i.kind, ItemKind::Media(m) if m.offline)), "no placeholder media for it");
+    assert!(report.mentions("Lumetri curves"), "{report}");
+}
+
+#[test]
+fn transitions_links_and_audio_levels_come_across() {
+    let (imp, _) = import(MINI.as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let v1 = &seq.video_tracks[0];
+    assert_eq!(v1.transitions.len(), 1);
+    let t = &v1.transitions[0];
+    assert_eq!((t.start.0, t.duration.0), (2_413_152_000_000, 254_016_000_000));
+    assert_eq!(t.align, filmcraft_project::TransitionAlign::CenterAtCut);
+    assert_eq!((t.from, t.to), (Some(v1.items[0].id), Some(v1.items[1].id)));
+    // the picture and its sound are linked
+    let sound = &seq.audio_tracks[0].items[0];
+    assert!(v1.items[0].link.is_some() && v1.items[0].link == sound.link);
+    assert!(v1.items[1].link.is_none());
+    // the master clip gain and the Volume level (both half amplitude: -6 dB)
+    assert!((sound.gain_db + 6.0206).abs() < 1e-3, "{}", sound.gain_db);
+    assert!((float(sound, "volume", "level") + 6.0206).abs() < 1e-3);
+    assert_eq!((sound.speed, sound.source_in.0), (2.0, 2 * SEC));
+}
+
+#[test]
+fn a_project_with_no_sequences_still_imports_its_media() {
+    let only_media = MINI.replace("<Item Index=\"1\" ObjectURef=\"cpi-seq\"/>", "");
+    let (imp, _) = import(only_media.as_bytes(), Format::Prproj, None).unwrap();
+    assert!(imp.sequences.is_empty());
+    assert!(imp.project.items.values().any(|i| i.name == "shot.mp4"));
+}
+
+#[test]
+fn hostile_project_files_never_panic() {
+    // references that point nowhere, loops, and numbers that are not numbers
+    let cases = [
+        MINI.replace("ObjectURef=\"mc-shot\"", "ObjectURef=\"missing\""),
+        MINI.replace("<Second ObjectRef=\"40\"/>", "<Second ObjectRef=\"999\"/>"),
+        MINI.replace("<Start>0</Start>", "<Start>x</Start>"),
+        MINI.replace("<End>2540160000000</End>", "<End>-5</End>"),
+        MINI.replace("<PlaybackSpeed>2</PlaybackSpeed>", "<PlaybackSpeed>NaN</PlaybackSpeed>"),
+        MINI.replace("<FrameRate>8475667200</FrameRate>", "<FrameRate>0</FrameRate>"),
+        MINI.replace("<FrameRect>0,0,1920,1080</FrameRect>", "<FrameRect>0,0,-1,99999999999</FrameRect>"),
+        MINI.replace("<Item Index=\"0\" ObjectURef=\"cpi-shot\"/>", "<Item Index=\"0\" ObjectURef=\"bin1\"/>"),
+        MINI.replace("<Sequence ObjectURef=\"seq1\"/>", "<Sequence ObjectURef=\"mc-seq\"/>"),
+        MINI.replace("0.25:0.5", "a:b"),
+        MINI.replace("2540160000000,0.,0", "9223372036854775807,0.,0"),
+    ];
+    for c in cases {
+        let _ = import(c.as_bytes(), Format::Prproj, None);
+    }
+    // every truncation of the document
+    for n in (0..MINI.len()).step_by(97) {
+        let _ = import(&MINI.as_bytes()[..n], Format::Prproj, None);
+    }
+}

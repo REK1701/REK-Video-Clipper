@@ -1,0 +1,854 @@
+//! Adobe Premiere Pro project (`.prproj`) import.
+//!
+//! A project file is a gzip-compressed XML document that is a flat list of objects. Each object
+//! has an `ObjectID` (a number) or an `ObjectUID` (a GUID), and refers to others with `ObjectRef` /
+//! `ObjectURef` elements. Times are in Premiere's ticks, which are our [`Tick`]s (254 016 000 000
+//! per second): a frame rate is "ticks per frame", an audio sample rate "ticks per sample".
+//!
+//! The chain this reads:
+//!
+//! * the root bin → bins and project items; a `ClipProjectItem` names a master clip, whose clips
+//!   have a source: a media file (`Media`, with its path and stream descriptions) or a sequence;
+//! * a `Sequence` → its track groups (video, audio) → tracks → track items. A track item has its
+//!   start and end on the timeline and a sub clip, whose clip carries the source range (`InPoint`,
+//!   `OutPoint`), the constant speed (`PlaybackSpeed`) and its source;
+//! * a track item's component chain holds the effects: Motion, Opacity, Volume (Level), Lumetri
+//!   Color (read onto our Color Grading) and others by name. Parameters are text
+//!   (`time,value,…`, a point is `x:y` as a fraction of the frame), keyframes are `time,value,…;`.
+//!
+//! Not read: Lumetri curves, colour wheels and HSL (opaque blobs), variable speed (time remapping),
+//! legacy titles and Dynamic Link compositions (they come in as placeholders and the report says
+//! so), and anything else Premiere keeps in blobs.
+
+use std::collections::{HashMap, HashSet};
+
+use filmcraft_geom::Vec2;
+use filmcraft_media::{Generator, MediaKind};
+use filmcraft_project::{
+    BinId, ClipId, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, Param, ParamValue, Sequence, TrackItem, TrackKind, Transition,
+    TransitionAlign, TransitionId, effect::find_effect_by_name, find_effect,
+};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
+use roxmltree::Node;
+
+use crate::common::{
+    Builder, MAX_IMPORTED_TRACKS, MediaSpec, empty_sequence, gain_to_db, kind_from_ext, plausible_rate, resolve_path, set_param, settings_for,
+    transition_effect,
+};
+use crate::fcp7::lumetri_param;
+use crate::xml::{child, child_bool, child_f64, child_i64, child_text, children, elements, path_text};
+use crate::{Error, Format, ImportOptions, Imported, Report, Result};
+
+/// The most keyframes read for one parameter.
+const MAX_KEYFRAMES: usize = 20_000;
+/// Deepest bin nesting followed.
+const MAX_DEPTH: usize = 64;
+/// Premiere's identifiers of the video and audio track groups of a sequence.
+const GROUP_VIDEO: &str = "228cda18-3625-4d2d-951e-348879e4ed93";
+const GROUP_AUDIO: &str = "80b8e3d5-6dca-4195-aefb-cb5f407ab009";
+/// `ImplementationID` of a synthetic media item (black video, mattes, captions) and of a legacy title.
+const IMPL_SYNTHETIC: &str = "42008e7a-de6f-4270-96de-7e287abb9b4b";
+const IMPL_TITLE: &str = "ad0be7ce-e015-4877-9777-93c98f30dcac";
+
+type N<'a> = Node<'a, 'a>;
+
+/// Most bytes a project file may unpack to.
+pub(crate) const MAX_UNPACKED: usize = 1 << 31;
+
+/// The XML text of a project file: gzip-compressed (what Premiere writes) or plain.
+pub(crate) fn unpack(bytes: &[u8]) -> Result<String> {
+    let raw = if bytes.starts_with(&[0x1f, 0x8b]) {
+        filmcraft_media::still::exr::inflate::gunzip(bytes, MAX_UNPACKED)
+            .map_err(|e| Error::parse(Format::Prproj, format!("the project file is damaged: {e}")))?
+    } else {
+        bytes.to_vec()
+    };
+    String::from_utf8(raw).map_err(|_| Error::parse(Format::Prproj, "the project file is not text"))
+}
+
+/// Whether the bytes are a Premiere project (plain XML; a gzip file is told by its extension).
+pub(crate) fn sniff_text(head: &str) -> bool {
+    head.contains("<PremiereData")
+}
+
+/// The descendant at `path` below `n`.
+fn at<'a>(n: N<'a>, path: &[&str]) -> Option<N<'a>> {
+    let mut cur = n;
+    for p in path {
+        cur = child(cur, p)?;
+    }
+    Some(cur)
+}
+
+/// The objects of the document, by number and by GUID.
+struct Doc<'a> {
+    ids: HashMap<u64, N<'a>>,
+    uids: HashMap<&'a str, N<'a>>,
+}
+
+impl<'a> Doc<'a> {
+    fn new(root: N<'a>) -> Doc<'a> {
+        let mut ids = HashMap::new();
+        let mut uids = HashMap::new();
+        for n in elements(root) {
+            if let Some(id) = n.attribute("ObjectID").and_then(|v| v.parse().ok()) {
+                ids.insert(id, n);
+            } else if let Some(uid) = n.attribute("ObjectUID") {
+                uids.insert(uid, n);
+            }
+        }
+        Doc { ids, uids }
+    }
+
+    /// The object a reference element points at.
+    fn target(&self, r: N<'a>) -> Option<N<'a>> {
+        match r.attribute("ObjectRef").and_then(|v| v.parse::<u64>().ok()) {
+            Some(id) => self.ids.get(&id).copied(),
+            None => r.attribute("ObjectURef").and_then(|u| self.uids.get(u).copied()),
+        }
+    }
+
+    /// The object `n`'s child `tag` refers to.
+    fn via(&self, n: N<'a>, tag: &str) -> Option<N<'a>> {
+        self.target(child(n, tag)?)
+    }
+
+    /// The objects a list element refers to, in order.
+    fn list(&self, n: N<'a>) -> Vec<N<'a>> {
+        elements(n).filter_map(|e| self.target(e)).collect()
+    }
+}
+
+/// What a clip's source is.
+enum Source<'a> {
+    Media(N<'a>),
+    Sequence(N<'a>),
+}
+
+/// The size and rate of the sequence being read.
+#[derive(Clone, Copy)]
+struct Frame {
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+}
+
+/// One parameter of an effect.
+struct Par<'a> {
+    name: &'a str,
+    id: i64,
+    /// `StartKeyframe`: `time,value,…`.
+    first: &'a str,
+    /// `Keyframes` (only when the parameter varies): `time,value,…;…`.
+    keys: &'a str,
+}
+
+struct Imp<'a, 'r> {
+    b: Builder,
+    opts: &'r ImportOptions,
+    report: &'r mut Report,
+    doc: Doc<'a>,
+    /// The item of each media object (`None`: it has none).
+    media: HashMap<&'a str, Option<ItemId>>,
+    seqs: HashMap<&'a str, ItemId>,
+    in_progress: HashSet<&'a str>,
+    /// Sequences met in the bins, to read once every media item is in its bin.
+    pending: Vec<(N<'a>, Option<BinId>)>,
+    adjustment: HashMap<(u32, u32), ItemId>,
+    titles: usize,
+    comps: usize,
+    mattes: usize,
+    lumetri_warned: bool,
+    variable_speed: usize,
+}
+
+pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> Result<Imported> {
+    let doc = crate::xml::parse(text).map_err(|e| Error::parse(Format::Prproj, e))?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "PremiereData" {
+        return Err(Error::parse(Format::Prproj, "root element is not <PremiereData>"));
+    }
+    let name = opts.name.clone().unwrap_or_else(|| "Premiere project".to_string());
+    let mut imp = Imp {
+        b: Builder::new(&name),
+        opts,
+        report,
+        doc: Doc::new(root),
+        media: HashMap::new(),
+        seqs: HashMap::new(),
+        in_progress: HashSet::new(),
+        pending: Vec::new(),
+        adjustment: HashMap::new(),
+        titles: 0,
+        comps: 0,
+        mattes: 0,
+        lumetri_warned: false,
+        variable_speed: 0,
+    };
+    let Some(top) = elements(root).find(|n| n.has_tag_name("RootProjectItem")) else {
+        return Err(Error::parse(Format::Prproj, "the project has no root bin"));
+    };
+    imp.walk_bin(top, None, 0);
+    for (s, bin) in std::mem::take(&mut imp.pending) {
+        if let Some(id) = imp.sequence(s, bin) {
+            // a sequence another one nested was made first, at the top: its bin is its home
+            if let Some(b) = bin
+                && imp.b.p.root.parent_of(id) == Some(imp.b.p.root.id)
+            {
+                imp.b.p.move_to_bin(&[id], Some(b));
+            }
+            if !imp.b.top.contains(&id) {
+                imp.b.top.push(id);
+            }
+        }
+    }
+    imp.summary();
+    if imp.b.p.items.is_empty() {
+        return Err(Error::Empty);
+    }
+    Ok(imp.b.finish())
+}
+
+/// A frame rate from "ticks per frame".
+fn rate_of(ticks: i64) -> Option<FrameRate> {
+    (ticks > 0).then(|| FrameRate::new(TICKS_PER_SECOND, ticks)).filter(|r| plausible_rate(*r) && r.as_f64() >= 1.0)
+}
+
+/// A sample rate from "ticks per sample".
+fn sample_rate_of(ticks: i64) -> Option<u32> {
+    let sr = TICKS_PER_SECOND.checked_div(ticks)?;
+    (8_000..=768_000).contains(&sr).then_some(sr as u32)
+}
+
+/// The picture size of a `0,0,w,h` rectangle.
+fn rect_size(s: &str) -> Option<(u32, u32)> {
+    let v: Vec<i64> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    match v[..] {
+        [x0, y0, x1, y1] if x1 > x0 && y1 > y0 && x1 - x0 <= 65_536 && y1 - y0 <= 65_536 => Some(((x1 - x0) as u32, (y1 - y0) as u32)),
+        _ => None,
+    }
+}
+
+/// The value of a parameter's `time,value,…` text.
+fn value_token(first: &str) -> Option<&str> {
+    first.split(',').nth(1).map(str::trim)
+}
+
+/// A point `x:y`.
+fn point_of(tok: &str) -> Option<(f64, f64)> {
+    let (x, y) = tok.split_once(':')?;
+    let (x, y) = (x.trim().parse::<f64>().ok()?, y.trim().parse::<f64>().ok()?);
+    (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+/// The keyframes of a parameter as `(time, value text)`.
+fn keyframes_of(keys: &str) -> impl Iterator<Item = (i64, &str)> {
+    keys.split(';')
+        .filter_map(|e| {
+            let mut it = e.split(',');
+            let t = it.next()?.trim().parse::<i64>().ok()?;
+            Some((t, it.next()?.trim()))
+        })
+        .take(MAX_KEYFRAMES)
+}
+
+fn float_param(p: &Par, map: impl Fn(f64) -> f64) -> Option<Param> {
+    let v = value_token(p.first)?.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let mut pr = Param::new(ParamValue::Float(map(v)));
+    for (t, tok) in keyframes_of(p.keys) {
+        if let Some(kv) = tok.parse::<f64>().ok().filter(|v| v.is_finite()) {
+            pr.keyframes.push(Keyframe::new(Tick(t.max(0)), ParamValue::Float(map(kv))));
+        }
+    }
+    pr.keyframes.sort_by_key(|k| k.time);
+    if let Some(k) = pr.keyframes.first() {
+        pr.value = k.value.clone();
+    }
+    Some(pr)
+}
+
+fn point_param(p: &Par, map: impl Fn(f64, f64) -> Vec2) -> Option<Param> {
+    let (x, y) = point_of(value_token(p.first)?)?;
+    let mut pr = Param::new(ParamValue::Vec2(map(x, y)));
+    for (t, tok) in keyframes_of(p.keys) {
+        if let Some((kx, ky)) = point_of(tok) {
+            pr.keyframes.push(Keyframe::new(Tick(t.max(0)), ParamValue::Vec2(map(kx, ky))));
+        }
+    }
+    pr.keyframes.sort_by_key(|k| k.time);
+    if let Some(k) = pr.keyframes.first() {
+        pr.value = k.value.clone();
+    }
+    Some(pr)
+}
+
+impl<'a> Imp<'a, '_> {
+    // -----------------------------------------------------------------------------------------
+    // The project panel
+    // -----------------------------------------------------------------------------------------
+
+    fn walk_bin(&mut self, container: N<'a>, bin: Option<BinId>, depth: usize) {
+        if depth > MAX_DEPTH {
+            self.report.warn("bins nested too deeply were skipped");
+            return;
+        }
+        let Some(items) = at(container, &["ProjectItemContainer", "Items"]) else { return };
+        for item in self.doc.list(items) {
+            match item.tag_name().name() {
+                "BinProjectItem" => {
+                    let name = path_text(item, &["ProjectItem", "Name"]).filter(|n| !n.is_empty()).unwrap_or("Bin");
+                    let b = self.b.bin(name, bin);
+                    self.walk_bin(item, Some(b), depth + 1);
+                }
+                "ClipProjectItem" => self.master_clip(item, bin),
+                _ => {}
+            }
+        }
+    }
+
+    /// A master clip in a bin: its media file becomes a media item, its sequence a sequence.
+    fn master_clip(&mut self, item: N<'a>, bin: Option<BinId>) {
+        let Some(master) = self.doc.via(item, "MasterClip") else { return };
+        let name = path_text(item, &["ProjectItem", "Name"]).filter(|n| !n.is_empty()).or_else(|| child_text(master, "Name")).unwrap_or("Clip").to_string();
+        let Some(clips) = child(master, "Clips") else { return };
+        for clip in self.doc.list(clips) {
+            match self.source(clip) {
+                Some(Source::Sequence(s)) => {
+                    self.pending.push((s, bin));
+                    return;
+                }
+                Some(Source::Media(m)) => {
+                    self.media_item(m, &name, bin, None);
+                    return;
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// What a clip plays.
+    fn source(&self, clip: N<'a>) -> Option<Source<'a>> {
+        let src = self.doc.via(at(clip, &["Clip"])?, "Source")?;
+        if let Some(m) = at(src, &["MediaSource"]).and_then(|s| self.doc.via(s, "Media")) {
+            return Some(Source::Media(m));
+        }
+        at(src, &["SequenceSource"]).and_then(|s| self.doc.via(s, "Sequence")).map(Source::Sequence)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Media
+    // -----------------------------------------------------------------------------------------
+
+    /// The media item of a `Media` object. `frame` is the size and rate of the sequence that uses it: media
+    /// made by Premiere itself (black video, mattes, titles) exists only where a sequence uses it.
+    fn media_item(&mut self, m: N<'a>, fallback: &str, bin: Option<BinId>, frame: Option<Frame>) -> Option<ItemId> {
+        let uid = m.attribute("ObjectUID")?;
+        if let Some(done) = self.media.get(uid) {
+            return *done;
+        }
+        let made = self.make_media(m, uid, fallback, bin, frame);
+        // synthetic media waits for a sequence that says how big it is
+        if made.is_some() || frame.is_some() || self.is_file(m) {
+            self.media.insert(uid, made);
+        }
+        made
+    }
+
+    fn is_file(&self, m: N<'a>) -> bool {
+        let path = child_text(m, "FilePath").unwrap_or("");
+        path.is_empty() || !path.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    fn make_media(&mut self, m: N<'a>, uid: &str, fallback: &str, bin: Option<BinId>, frame: Option<Frame>) -> Option<ItemId> {
+        let title = child_text(m, "Title").filter(|t| !t.is_empty()).unwrap_or(fallback).to_string();
+        let path = child_text(m, "ActualMediaFilePath").filter(|p| !p.is_empty()).or_else(|| child_text(m, "FilePath")).unwrap_or("");
+        let implementation = child_text(m, "ImplementationID").unwrap_or("");
+        let video = self.doc.via(m, "VideoStream");
+        let audio = self.doc.via(m, "AudioStream");
+
+        // Premiere's own media has a four-character code where the path would be
+        if !self.is_file(m) || implementation == IMPL_SYNTHETIC || implementation == IMPL_TITLE {
+            let frame = frame?;
+            let spec = MediaSpec { video: Some((frame.w, frame.h, frame.rate)), ..Default::default() };
+            let code = path.parse::<u32>().map(u32::to_be_bytes).unwrap_or_default();
+            let (key, generator) = match (&code, implementation) {
+                (_, IMPL_TITLE) => {
+                    self.titles += 1;
+                    (format!("title:{uid}"), Generator::TransparentVideo)
+                }
+                (b"BLAK", _) => ("black".to_string(), Generator::BlackVideo),
+                (b"COLR", _) => {
+                    self.mattes += 1;
+                    (format!("matte:{uid}"), Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] })
+                }
+                (b"capt", _) => return None,
+                _ => {
+                    self.report.warn(format!("\"{title}\" is media Premiere makes itself that has no equivalent; imported as Black Video"));
+                    (format!("synthetic:{uid}"), Generator::BlackVideo)
+                }
+            };
+            let label = if matches!(generator, Generator::BlackVideo) { generator.label() } else { title };
+            return Some(self.b.generator_media(&format!("gen:{key}:{}x{}", frame.w, frame.h), &label, generator, &spec, bin));
+        }
+
+        let rate = video.and_then(|v| child_i64(v, "FrameRate")).and_then(rate_of);
+        let size = video.and_then(|v| child_text(v, "FrameRect")).and_then(rect_size);
+        let channels = audio.and_then(|a| child_text(a, "AudioChannelLayout")).map(|l| l.matches("channellabel").count().clamp(1, 64) as u32);
+        let sample_rate = audio.and_then(|a| child_i64(a, "FrameRate")).and_then(sample_rate_of);
+        let duration = [video, audio].into_iter().flatten().filter_map(|s| child_i64(s, "Duration")).filter(|d| *d > 0).max().map(Tick);
+        let start_tc = child_i64(m, "Start").zip(rate).map(|(s, r)| r.frame_at(Tick(s)));
+        let mut spec = MediaSpec {
+            duration,
+            video: video.map(|_| {
+                let (w, h) = size.unwrap_or((1920, 1080));
+                (w, h, rate.unwrap_or_default())
+            }),
+            audio: audio.map(|_| (sample_rate.unwrap_or(48_000), channels.unwrap_or(2))),
+            start_tc: start_tc.filter(|_| video.is_some()),
+            kind: None,
+        };
+        if spec.video.is_none() && spec.audio.is_none() {
+            match kind_from_ext(path) {
+                MediaKind::AudioOnly => spec.audio = Some((48_000, 2)),
+                k => {
+                    spec.video = Some((1920, 1080, FrameRate::default()));
+                    spec.kind = Some(k);
+                }
+            }
+        }
+        let resolved = resolve_path(path, self.opts.base_dir.as_deref());
+        let name = match resolved.rsplit(['/', '\\']).next() {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => title,
+        };
+        if path.to_ascii_lowercase().ends_with(".aep") {
+            self.comps += 1;
+        }
+        Some(self.b.file_media(&format!("file:{resolved}"), &name, &resolved, &spec, bin))
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Sequences
+    // -----------------------------------------------------------------------------------------
+
+    fn sequence(&mut self, s: N<'a>, bin: Option<BinId>) -> Option<ItemId> {
+        let uid = s.attribute("ObjectUID")?;
+        if let Some(id) = self.seqs.get(uid) {
+            return Some(*id);
+        }
+        if !self.in_progress.insert(uid) {
+            self.report.warn("recursive nested sequence ignored");
+            return None;
+        }
+        let name = child_text(s, "Name").filter(|n| !n.is_empty()).unwrap_or("Sequence").to_string();
+        let mut groups: HashMap<&str, N<'a>> = HashMap::new();
+        if let Some(tg) = child(s, "TrackGroups") {
+            for g in children(tg, "TrackGroup") {
+                if let (Some(kind), Some(group)) = (child_text(g, "First"), self.doc.via(g, "Second")) {
+                    groups.insert(kind, group);
+                }
+            }
+        }
+        let video_group = groups.get(GROUP_VIDEO).copied();
+        let audio_group = groups.get(GROUP_AUDIO).copied();
+        let rate = video_group.and_then(|g| at(g, &["TrackGroup"])).and_then(|g| child_i64(g, "FrameRate")).and_then(rate_of).unwrap_or_default();
+        let (w, h) = video_group.and_then(|g| child_text(g, "FrameRect")).and_then(rect_size).unwrap_or((1920, 1080));
+        let mut settings = settings_for(rate, w, h, false);
+        if let Some(sr) = audio_group.and_then(|g| at(g, &["TrackGroup"])).and_then(|g| child_i64(g, "FrameRate")).and_then(sample_rate_of) {
+            settings.sample_rate = sr;
+        }
+        let frame = Frame { w, h, rate };
+        let id = self.b.reserve_sequence(&name, settings.clone(), bin);
+        self.seqs.insert(uid, id);
+        let mut seq = empty_sequence(settings);
+        let mut clip_of: HashMap<u64, ClipId> = HashMap::new();
+        for (kind, group) in [(TrackKind::Video, video_group), (TrackKind::Audio, audio_group)] {
+            let Some(tracks) = group.and_then(|g| at(g, &["TrackGroup", "Tracks"])) else { continue };
+            for (ti, tn) in self.doc.list(tracks).into_iter().enumerate() {
+                if !self.b.ensure_tracks(&mut seq, kind, ti + 1) {
+                    self.report.warn(format!("Premiere {kind:?} tracks beyond {MAX_IMPORTED_TRACKS} were skipped"));
+                    break;
+                }
+                self.track(&mut seq, kind, ti, tn, frame, &mut clip_of);
+            }
+        }
+        self.links(&mut seq, s, &clip_of);
+        seq.markers = self.markers(s);
+        if seq.video_tracks.is_empty() {
+            self.b.ensure_tracks(&mut seq, TrackKind::Video, 1);
+        }
+        if seq.audio_tracks.is_empty() {
+            self.b.ensure_tracks(&mut seq, TrackKind::Audio, 1);
+        }
+        self.b.put_sequence(id, seq);
+        self.in_progress.remove(uid);
+        Some(id)
+    }
+
+    fn track(&mut self, seq: &mut Sequence, kind: TrackKind, ti: usize, tn: N<'a>, frame: Frame, clip_of: &mut HashMap<u64, ClipId>) {
+        let Some(ct) = child(tn, "ClipTrack") else { return };
+        if let Some(t) = child(ct, "Track")
+            && let Some(track) = seq.tracks_mut(kind).get_mut(ti)
+        {
+            track.enabled = !child_bool(t, "IsMuted").unwrap_or(false);
+            track.locked = child_bool(t, "IsLocked").unwrap_or(false);
+        }
+        if let Some(items) = at(ct, &["ClipItems", "TrackItems"]) {
+            for n in self.doc.list(items) {
+                let Some(item) = self.clip_item(n, kind, frame) else { continue };
+                if let Some(oid) = n.attribute("ObjectID").and_then(|v| v.parse::<u64>().ok()) {
+                    clip_of.insert(oid, item.id);
+                }
+                let overlaps = seq.tracks_mut(kind).get(ti).is_some_and(|t| t.items.iter().any(|o| o.start < item.end() && item.start < o.end()));
+                if overlaps {
+                    self.report.warn("overlapping clips on one track; the later one was moved to a new track");
+                    if self.b.place(seq, kind, ti + 1, item).is_none() {
+                        self.report.warn(format!("Premiere {kind:?} track exceeds the {MAX_IMPORTED_TRACKS}-track import limit; clip was skipped"));
+                    }
+                } else if let Some(t) = seq.tracks_mut(kind).get_mut(ti) {
+                    t.items.push(item);
+                }
+            }
+        }
+        if let Some(t) = seq.tracks_mut(kind).get_mut(ti) {
+            t.sort();
+        }
+        if let Some(items) = at(ct, &["TransitionItems", "TrackItems"]) {
+            for n in self.doc.list(items) {
+                self.transition(seq, kind, ti, n);
+            }
+        }
+    }
+
+    /// A track item as a clip.
+    fn clip_item(&mut self, n: N<'a>, kind: TrackKind, frame: Frame) -> Option<TrackItem> {
+        let cti = child(n, "ClipTrackItem")?;
+        let span = child(cti, "TrackItem")?;
+        let (start, end) = (child_i64(span, "Start")?, child_i64(span, "End")?);
+        if end <= start {
+            return None;
+        }
+        let sub = self.doc.via(cti, "SubClip")?;
+        let clip = self.doc.via(sub, "Clip")?;
+        let c = child(clip, "Clip")?;
+        let mut name = child_text(sub, "Name").unwrap_or("").to_string();
+        let in_point = child_i64(c, "InPoint").unwrap_or(0).max(0);
+        let mut speed_raw = child_f64(c, "PlaybackSpeed").filter(|s| s.is_finite() && *s != 0.0).unwrap_or(1.0);
+        // Time remapping (variable speed) keeps keyframes we have no equivalent for: the clip plays its source range at the
+        // average speed, so it starts and ends on the same frames.
+        if child(c, "TimeRemapping").is_some() {
+            self.variable_speed += 1;
+            if let Some(out) = child_i64(c, "OutPoint").filter(|o| *o > in_point) {
+                speed_raw = ((out - in_point) as f64 / (end - start) as f64 * 10_000.0).round() / 10_000.0;
+            }
+        }
+
+        let adjustment = kind == TrackKind::Video && self.is_adjustment(clip, &name);
+        let item = if adjustment {
+            self.adjustment_layer(frame)
+        } else {
+            match self.source(clip)? {
+                Source::Sequence(s) => self.sequence(s, None)?,
+                Source::Media(m) => self.media_item(m, &name, None, Some(frame))?,
+            }
+        };
+        if name.is_empty() {
+            name = self.b.p.item(item).map(|i| i.name.clone()).unwrap_or_default();
+        }
+        let mut ti = self.b.clip(item, kind, if name.is_empty() { "Clip" } else { &name }, Tick(start), Tick(end - start), Tick(in_point));
+        if adjustment {
+            ti.source_in = Tick::ZERO;
+        } else {
+            ti.speed = speed_raw.abs();
+            ti.reverse = speed_raw < 0.0;
+        }
+        if let Some(l) = path_text(c, &["Node", "Properties", "asl.clip.label.name"]).and_then(label_of) {
+            ti.label = l;
+        }
+        if kind == TrackKind::Audio {
+            self.audio_details(&mut ti, clip, item);
+        }
+        let src = self.source_size(item).unwrap_or((frame.w, frame.h));
+        self.components(&mut ti, cti, kind, frame, src);
+        Some(ti)
+    }
+
+    /// The master clip gain and the channel of a mono clip taken from a stereo file.
+    fn audio_details(&mut self, ti: &mut TrackItem, clip: N<'a>, item: ItemId) {
+        if let Some(g) = child_f64(clip, "Gain").filter(|g| g.is_finite() && *g > 0.0 && (*g - 1.0).abs() > 1e-6) {
+            ti.gain_db = gain_to_db(g);
+        }
+        let Some(list) = child(clip, "SecondaryContents") else { return };
+        let contents = self.doc.list(list);
+        if let [only] = contents[..]
+            && let Some(ch) = child_i64(only, "ChannelIndex").and_then(|c| u16::try_from(c).ok())
+            && matches!(self.b.p.item(item).map(|i| &i.kind), Some(ItemKind::Media(m)) if m.info.audio().is_some_and(|a| a.channels > 1))
+        {
+            ti.source_channels = vec![ch];
+        }
+    }
+
+    fn source_size(&self, item: ItemId) -> Option<(u32, u32)> {
+        match &self.b.p.item(item)?.kind {
+            ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)),
+            ItemKind::Sequence(s) => Some((s.settings.width, s.settings.height)),
+            _ => None,
+        }
+    }
+
+    /// Premiere makes an adjustment layer from black video; the project item is named "Adjustment Layer".
+    fn is_adjustment(&self, clip: N<'a>, name: &str) -> bool {
+        let Some(Source::Media(m)) = self.source(clip) else { return false };
+        let black = child_text(m, "FilePath").and_then(|p| p.parse::<u32>().ok()).is_some_and(|c| &c.to_be_bytes() == b"BLAK");
+        black && name.trim().to_ascii_lowercase().starts_with("adjustment layer")
+    }
+
+    fn adjustment_layer(&mut self, frame: Frame) -> ItemId {
+        if let Some(id) = self.adjustment.get(&(frame.w, frame.h)) {
+            return *id;
+        }
+        let kind = ItemKind::AdjustmentLayer { width: frame.w, height: frame.h, rate: frame.rate, duration: frame.rate.tick_of(108_000) };
+        let id = self.b.p.add_item("Adjustment Layer", Label::Lavender, kind, None);
+        self.adjustment.insert((frame.w, frame.h), id);
+        id
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Effects
+    // -----------------------------------------------------------------------------------------
+
+    fn params_of(&self, c: N<'a>) -> Vec<Par<'a>> {
+        let Some(list) = at(c, &["Component", "Params"]) else { return Vec::new() };
+        self.doc
+            .list(list)
+            .into_iter()
+            .map(|p| Par {
+                name: child_text(p, "Name").unwrap_or(""),
+                id: child_i64(p, "ParameterID").unwrap_or(-1),
+                first: child_text(p, "StartKeyframe").unwrap_or(""),
+                keys: if child_bool(p, "IsTimeVarying").unwrap_or(false) { child_text(p, "Keyframes").unwrap_or("") } else { "" },
+            })
+            .collect()
+    }
+
+    fn components(&mut self, ti: &mut TrackItem, cti: N<'a>, kind: TrackKind, frame: Frame, src: (u32, u32)) {
+        let Some(chain) = child(cti, "ComponentOwner").and_then(|o| self.doc.via(o, "Components")) else { return };
+        let Some(list) = at(chain, &["ComponentChain", "Components"]) else { return };
+        for c in self.doc.list(list) {
+            self.component(ti, c, kind, frame, src);
+        }
+    }
+
+    fn component(&mut self, ti: &mut TrackItem, c: N<'a>, kind: TrackKind, frame: Frame, src: (u32, u32)) {
+        let Some(comp) = child(c, "Component") else { return };
+        let display = child_text(comp, "DisplayName").unwrap_or("");
+        let bypass = child_bool(comp, "Bypass").unwrap_or(false);
+        let match_name = child_text(c, "MatchName").unwrap_or(display);
+        let params = self.params_of(c);
+        let find = |name: &str| params.iter().find(|p| p.name.eq_ignore_ascii_case(name));
+        let (fw, fh) = (f64::from(frame.w), f64::from(frame.h));
+        let (sw, sh) = (f64::from(src.0), f64::from(src.1));
+        if kind == TrackKind::Audio {
+            // (Channel Volume, the other audio component a clip has, has no equivalent)
+            if display == "Volume" {
+                if let Some(pr) = find("Level").and_then(|p| float_param(p, gain_to_db)) {
+                    set_param(ti, "volume", "level", pr);
+                }
+                if let Some(e) = ti.effect_mut("volume") {
+                    e.enabled = !bypass;
+                }
+            }
+            return;
+        }
+        match match_name {
+            "AE.ADBE Motion" => {
+                if let Some(p) = find("Position").and_then(|p| point_param(p, |x, y| Vec2::new(x * fw, y * fh))) {
+                    let centred = p.value.as_vec2().is_some_and(|v| (v.x - fw / 2.0).abs() < 1e-6 && (v.y - fh / 2.0).abs() < 1e-6);
+                    if p.is_animated() || !centred {
+                        set_param(ti, "motion", "position", p);
+                    }
+                }
+                for (name, key) in [("Scale", "scale"), ("Scale Width", "scale_width"), ("Rotation", "rotation"), ("Anti-flicker Filter", "anti_flicker")] {
+                    if let Some(p) = find(name).and_then(|p| float_param(p, |v| v)) {
+                        set_param(ti, "motion", key, p);
+                    }
+                }
+                if let Some(p) = params.iter().find(|p| p.id == 4)
+                    && let Some(tok) = value_token(p.first)
+                {
+                    set_param(ti, "motion", "uniform_scale", Param::new(ParamValue::Bool(!tok.eq_ignore_ascii_case("false"))));
+                }
+                if let Some(p) = find("Anchor Point").and_then(|p| point_param(p, |x, y| Vec2::new(x * sw, y * sh))) {
+                    let centred = p.value.as_vec2().is_some_and(|v| (v.x - sw / 2.0).abs() < 1e-6 && (v.y - sh / 2.0).abs() < 1e-6);
+                    if p.is_animated() || !centred {
+                        set_param(ti, "motion", "anchor", p);
+                    }
+                }
+                if let Some(e) = ti.effect_mut("motion") {
+                    e.enabled = !bypass;
+                }
+            }
+            "AE.ADBE Opacity" => {
+                if let Some(p) = find("Opacity").and_then(|p| float_param(p, |v| v)) {
+                    set_param(ti, "opacity", "opacity", p);
+                }
+            }
+            "AE.ADBE Lumetri" => self.lumetri(ti, &params, bypass),
+            _ => self.generic_effect(ti, display, &params, bypass),
+        }
+    }
+
+    /// Lumetri Color onto Color Grading (the sliders; Premiere keeps curves, wheels and HSL in blobs).
+    fn lumetri(&mut self, ti: &mut TrackItem, params: &[Par<'a>], bypass: bool) {
+        let Some(def) = find_effect("lumetri") else { return };
+        let mut inst = def.instance();
+        inst.enabled = !bypass;
+        for p in params {
+            if let Some(tok) = value_token(p.first)
+                && let Some(what) = lumetri_param(&mut inst, p.id, tok)
+            {
+                self.report.warn(format!("Lumetri {what} from Premiere's own list has no equivalent and was left off"));
+            }
+        }
+        if !self.lumetri_warned {
+            self.lumetri_warned = true;
+            self.report.warn("Lumetri curves, colour wheels and HSL secondary are stored by Premiere in a form that cannot be read; they were left neutral");
+        }
+        ti.effects.push(inst);
+    }
+
+    /// An effect we have by name, with the parameters that carry the same name.
+    fn generic_effect(&mut self, ti: &mut TrackItem, display: &str, params: &[Par<'a>], bypass: bool) {
+        let def = find_effect_by_name(display).filter(|d| !d.intrinsic);
+        let Some(def) = def else {
+            self.report.warn(format!("effect \"{display}\" is not supported and was skipped"));
+            return;
+        };
+        let mut inst = def.instance();
+        inst.enabled = !bypass;
+        for pd in &def.params {
+            let Some(p) = params.iter().find(|p| p.name.eq_ignore_ascii_case(pd.label)) else { continue };
+            let pr = match &pd.default {
+                ParamValue::Float(_) => float_param(p, |v| v),
+                ParamValue::Bool(_) => value_token(p.first).map(|t| Param::new(ParamValue::Bool(t.eq_ignore_ascii_case("true") || t == "1"))),
+                ParamValue::Choice(_) => value_token(p.first).and_then(|t| t.parse::<f64>().ok()).map(|v| Param::new(ParamValue::Choice(v.max(0.0) as u32))),
+                _ => None,
+            };
+            if let Some(pr) = pr {
+                inst.params.insert(pd.id.to_string(), pr);
+            }
+        }
+        ti.effects.push(inst);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Transitions, links, markers
+    // -----------------------------------------------------------------------------------------
+
+    fn transition(&mut self, seq: &mut Sequence, kind: TrackKind, ti: usize, n: N<'a>) {
+        let Some(t) = child(n, "TransitionTrackItem") else { return };
+        let Some(span) = child(t, "TrackItem") else { return };
+        let (Some(start), Some(end)) = (child_i64(span, "Start"), child_i64(span, "End")) else { return };
+        if end <= start {
+            return;
+        }
+        let (s, e) = (Tick(start), Tick(end));
+        let name = child_text(t, "DisplayName").filter(|n| !n.is_empty()).unwrap_or("Cross Dissolve");
+        let effect = transition_effect(name, kind == TrackKind::Audio, self.report);
+        // the offset of the cut from the start of the transition
+        let cut = Tick(start.saturating_add(child_i64(t, "Alignment").unwrap_or(0).clamp(0, end - start)));
+        let (outgoing, incoming) = (child_bool(t, "HasOutgoingClip").unwrap_or(true), child_bool(t, "HasIncomingClip").unwrap_or(true));
+        let Some(track) = seq.tracks_mut(kind).get_mut(ti) else { return };
+        let from =
+            outgoing.then(|| track.items.iter().filter(|i| i.end() >= s && i.end() <= e).max_by_key(|i| (i.end() == cut, i.end())).map(|i| i.id)).flatten();
+        let to =
+            incoming.then(|| track.items.iter().filter(|i| i.start >= s && i.start <= e).min_by_key(|i| (i.start != cut, i.start)).map(|i| i.id)).flatten();
+        if from.is_none() && to.is_none() {
+            self.report.warn(format!("transition \"{name}\" has no adjacent clip; skipped"));
+            return;
+        }
+        let align = if cut <= s {
+            TransitionAlign::StartAtCut
+        } else if cut >= e {
+            TransitionAlign::EndAtCut
+        } else {
+            TransitionAlign::CenterAtCut
+        };
+        if track.transitions.iter().any(|x| x.start == s && x.duration == e - s) {
+            return;
+        }
+        let id = TransitionId(self.b.alloc());
+        let reverse = child_bool(n, "Reverse").unwrap_or(false);
+        track.transitions.push(Transition { id, effect, start: s, duration: e - s, from, to, align, reverse });
+        track.sort();
+    }
+
+    /// Premiere's link groups: a clip and the clips of its other half (picture and sound).
+    fn links(&mut self, seq: &mut Sequence, s: N<'a>, clip_of: &HashMap<u64, ClipId>) {
+        let Some(links) = at(s, &["PersistentGroupContainer", "LinkContainer", "Links"]) else { return };
+        for link in self.doc.list(links) {
+            let Some(items) = at(link, &["TrackItemGroup", "TrackItems"]) else { continue };
+            let members: Vec<ClipId> =
+                elements(items).filter_map(|e| e.attribute("ObjectRef")?.parse::<u64>().ok()).filter_map(|oid| clip_of.get(&oid).copied()).collect();
+            if members.len() < 2 {
+                continue;
+            }
+            let group = self.b.link_id();
+            for m in members {
+                if let Some((_, it)) = seq.find_item_mut(m) {
+                    it.link = Some(group);
+                }
+            }
+        }
+    }
+
+    fn markers(&mut self, s: N<'a>) -> Vec<Marker> {
+        let Some(list) = at(s, &["MarkerOwner"]).and_then(|o| self.doc.via(o, "Markers")).and_then(|m| at(m, &["Markers"])) else { return Vec::new() };
+        let mut out = Vec::new();
+        for entry in children(list, "Marker") {
+            let Some(marker) = self.doc.via(entry, "Second") else { continue };
+            let Some(json) = child_text(marker, "DVAMarker").and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) else { continue };
+            let dva = json.get("DVAMarker").unwrap_or(&json);
+            let ticks = |key: &str| dva.get(key).and_then(|t| t.get("ticks")).and_then(serde_json::Value::as_i64);
+            let text = |key: &str| dva.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+            let Some(start) = ticks("mStartTime") else { continue };
+            out.push(Marker {
+                url: String::new(),
+                author: String::new(),
+                custom_color: None,
+                id: MarkerId(self.b.alloc()),
+                start: Tick(start.max(0)),
+                duration: Tick(ticks("mDuration").unwrap_or(0).max(0)),
+                name: text("mName"),
+                comment: text("mComment"),
+                kind: MarkerKind::Comment,
+                color: Label::Green,
+            });
+        }
+        out.sort_by_key(|m| m.start);
+        out
+    }
+
+    /// What could not be read, said once each.
+    fn summary(&mut self) {
+        let say = |report: &mut Report, n: usize, what: &str| {
+            if n > 0 {
+                report.warn(what.replace("{n}", &n.to_string()));
+            }
+        };
+        say(
+            self.report,
+            self.titles,
+            "{n} Premiere title(s) cannot be read from a project file; they came in as empty transparent clips named after the title",
+        );
+        say(self.report, self.comps, "{n} After Effects Dynamic Link composition(s) came in as offline media: link them to a render of the composition");
+        say(self.report, self.mattes, "{n} colour matte(s) came in black: Premiere keeps a matte's colour where it cannot be read");
+        say(self.report, self.variable_speed, "{n} clip(s) use variable speed (time remapping), which is not supported; their constant speed was used");
+    }
+}
+
+/// The label of Premiere's `BE.Prefs.LabelColors.N` (N is the index in the default list).
+fn label_of(name: &str) -> Option<Label> {
+    let n = name.strip_prefix("BE.Prefs.LabelColors.")?.parse::<usize>().ok()?;
+    Label::ALL.get(n).copied()
+}

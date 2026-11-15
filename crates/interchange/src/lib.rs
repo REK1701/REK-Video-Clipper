@@ -36,6 +36,7 @@ pub mod otio;
 
 mod common;
 mod comp;
+mod prproj;
 pub mod wav;
 mod xml;
 
@@ -104,10 +105,18 @@ pub enum Format {
     Aaf,
     /// OMF Interchange 2.0 (Bento container).
     Omf,
+    /// Adobe Premiere Pro project (`.prproj`, gzip-compressed XML); import only.
+    Prproj,
 }
 
 impl Format {
-    pub const ALL: [Format; 6] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf];
+    /// Every format. Premiere Pro projects are only read ([`Format::can_export`]).
+    pub const ALL: [Format; 7] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf, Format::Prproj];
+
+    /// Whether documents of this format can be written.
+    pub fn can_export(self) -> bool {
+        self != Format::Prproj
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -117,6 +126,7 @@ impl Format {
             Format::Otio => "OpenTimelineIO",
             Format::Aaf => "AAF",
             Format::Omf => "OMF",
+            Format::Prproj => "Premiere Pro project",
         }
     }
 
@@ -129,6 +139,7 @@ impl Format {
             Format::Otio => "otio",
             Format::Aaf => "aaf",
             Format::Omf => "omf",
+            Format::Prproj => "prproj",
         }
     }
 
@@ -142,6 +153,7 @@ impl Format {
             "otio" => Some(Format::Otio),
             "aaf" => Some(Format::Aaf),
             "omf" | "omfi" => Some(Format::Omf),
+            "prproj" => Some(Format::Prproj),
             _ => None,
         }
     }
@@ -149,6 +161,10 @@ impl Format {
 
 /// Sniff the format of a document from its bytes, using the file extension as a hint.
 pub fn detect(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
+    // a Premiere Pro project is a gzip file, told by its extension (an unpacked one is sniffed below)
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return extension.and_then(Format::from_extension).filter(|f| *f == Format::Prproj);
+    }
     if aaf::sniff(bytes) {
         return Some(Format::Aaf);
     }
@@ -163,6 +179,9 @@ pub fn detect(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
         }
         if head.contains("<fcpxml") {
             return Some(Format::Fcpxml);
+        }
+        if prproj::sniff_text(head) {
+            return Some(Format::Prproj);
         }
         return extension.and_then(Format::from_extension).filter(|f| matches!(f, Format::Fcp7Xml | Format::Fcpxml));
     }
@@ -309,6 +328,13 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         bound_start_timecodes(&mut imported, &mut report);
         return Ok((imported, report));
     }
+    if format == Format::Prproj {
+        let text = prproj::unpack(bytes)?;
+        let mut report = Report::default();
+        let mut imported = prproj::import(&text, opts, &mut report)?;
+        bound_start_timecodes(&mut imported, &mut report);
+        return Ok((imported, report));
+    }
     let text = decode_text(bytes);
     let mut report = Report::default();
     let mut imported = match format {
@@ -316,7 +342,7 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         Format::Fcp7Xml => fcp7::import(&text, opts, &mut report)?,
         Format::Fcpxml => fcpxml::import(&text, opts, &mut report)?,
         Format::Otio => otio::import(&text, opts, &mut report)?,
-        Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Aaf | Format::Omf | Format::Prproj => return Err(Error::Other("AAF / OMF / Premiere projects are binary documents".into())),
     };
     bound_start_timecodes(&mut imported, &mut report);
     Ok((imported, report))
@@ -463,13 +489,16 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
     if format == Format::Omf {
         return omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() });
     }
+    if !format.can_export() {
+        return Err(Error::Other(format!("{} files can only be imported", format.name())));
+    }
     let mut report = Report::default();
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
         Format::Fcp7Xml => fcp7::export(project, sequence, opts, &mut report)?,
         Format::Fcpxml => fcpxml::export(project, sequence, opts, &mut report)?,
         Format::Otio => otio::export(project, sequence, opts, &mut report)?,
-        Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Aaf | Format::Omf | Format::Prproj => return Err(Error::Other("AAF / OMF are binary documents".into())),
     };
     Ok((text.into_bytes(), report))
 }
