@@ -715,6 +715,9 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     };
     job.progress.total.store(frames.max(1) as u64, Ordering::Relaxed);
     store.set_plan(Some(RenderPlan { job: id, rate, spans: todo.iter().map(|t| (t.seg.first_frame.saturating_add(t.off), t.len)).collect() }));
+    // Previews are written at most HD-sized, as Premiere's are: a 4K preview is a heavy file to play (decoding it, converting it
+    // and scaling it down to the monitor took longer than a frame), and the monitor scales a preview to its own size anyway.
+    let preview_scale = s.project.sequence(seq).map_or(1.0, |q| preview_scale(q.settings.width, q.settings.height));
     let project = s.project.clone();
     // Previews are cached by content and reused with proxies on or off: always full resolution.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone());
@@ -738,7 +741,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
                 format: filmcraft_export::Format::ProRes,
                 path: part.to_string_lossy().to_string(),
                 range: Some(TimeRange::from_bounds(rate.tick_of(first), rate.tick_of(first.saturating_add(t.len)))),
-                scale: 1.0,
+                scale: preview_scale,
                 include_audio: false,
                 quality: 90,
                 bitrate_kbps: 0,
@@ -979,4 +982,16 @@ pub fn bar_json(s: &Session) -> Result<Value> {
             "hash": g.hash,
         })).collect::<Vec<_>>(),
     }))
+}
+
+/// The longest side of a rendered video preview (HD: 1920 × 1080).
+const PREVIEW_MAX: (f32, f32) = (1920.0, 1080.0);
+
+/// The scale previews of a `width` × `height` sequence are rendered at: 1 up to HD, below 1 for larger frames so the preview
+/// fits in HD (a 4K sequence's previews are half size).
+pub fn preview_scale(width: u32, height: u32) -> f32 {
+    if width == 0 || height == 0 {
+        return 1.0;
+    }
+    (PREVIEW_MAX.0 / width as f32).min(PREVIEW_MAX.1 / height as f32).clamp(0.05, 1.0)
 }

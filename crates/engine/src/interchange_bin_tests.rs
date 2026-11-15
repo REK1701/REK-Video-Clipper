@@ -253,3 +253,15 @@ fn the_export_check_lists_the_offline_media_a_sequence_plays() {
     assert_eq!(r["offline"][0]["status"], "unreadable", "{r}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_premiere_projects_bins_come_into_the_project() {
+    let d = tmp_dir("ix-prproj-bins");
+    std::fs::write(d.join("cut.prproj"), include_str!("../../interchange/tests/fixtures/mini.prproj.xml")).unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [d.join("cut.prproj").to_string_lossy()]})).unwrap();
+    let names: Vec<String> =
+        s.project.root.children.iter().filter_map(|c| if let filmcraft_project::BinEntry::Bin(b) = c { Some(b.name.clone()) } else { None }).collect();
+    assert!(names.iter().any(|n| n == "Footage"), "the Footage bin is in the project: {names:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}

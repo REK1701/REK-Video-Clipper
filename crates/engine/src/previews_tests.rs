@@ -342,3 +342,142 @@ fn a_render_plan_says_how_far_each_stretch_has_got() {
     let spans = plan.progress(0);
     assert_eq!(spans[1].0.start, rate.tick_of(100));
 }
+
+/// Opens the user's saved project (read-only: previews go to a scratch folder) and renders a preview of its Rolling Shutter
+/// sequence, then asks the store for a frame as playback would. Prints what happened.
+#[test]
+#[ignore = "reads a local project"]
+fn rolling_shutter_preview_probe() {
+    let path = r"G:\REK Video Clipper Test\Project Files\Premiere import Test Project.fcproj";
+    if !std::path::Path::new(path).exists() {
+        return;
+    }
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let scratch = tmp("rs-probe");
+    s.previews.set_dir(Some(scratch.clone()));
+    let seqs: Vec<(u64, String)> = s.project.items.values().filter(|i| i.as_sequence().is_some()).map(|i| (i.id.0, i.name.clone())).collect();
+    println!("SEQS {seqs:?}");
+    let Some((id, name)) = seqs.iter().find(|(_, n)| n.to_lowercase().contains("rolling")).cloned() else { return };
+    s.execute("sequence.open", json!({"item": id})).unwrap();
+    let q = s.project.sequence(filmcraft_project::ItemId(id)).unwrap().clone();
+    let first = q.video_tracks.iter().flat_map(|t| t.items.iter()).min_by_key(|c| c.start).cloned().unwrap();
+    let rate = q.settings.frame_rate;
+    println!(
+        "SEQ {name}: {}x{} @ {}, first clip {} at {:.2}s len {:.2}s effects {:?}",
+        q.settings.width,
+        q.settings.height,
+        rate.as_f64(),
+        first.name,
+        first.start.seconds(),
+        first.duration.seconds(),
+        first.effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>()
+    );
+    let a = first.start.seconds() + 0.2;
+    s.execute("markers.markIn", json!({"seconds": a})).unwrap();
+    s.execute("markers.markOut", json!({"seconds": a + 0.5})).unwrap();
+    let t0 = std::time::Instant::now();
+    let v = s.execute("sequence.renderEffectsInToOut", json!({"wait": true})).unwrap();
+    println!("RENDER took {:?}: {v}", t0.elapsed());
+    for e in std::fs::read_dir(&scratch).into_iter().flatten().flatten() {
+        println!("FILE {} {}", e.file_name().to_string_lossy(), e.metadata().map(|m| m.len()).unwrap_or(0));
+    }
+    let pool = s.media.clone();
+    let frame = rate.frame_at(Tick::from_seconds_f64(a + 0.1));
+    let t1 = std::time::Instant::now();
+    let f = s.previews.frame(&pool, &s.project, filmcraft_project::ItemId(id), frame, 1.0);
+    println!("PLAYBACK FRAME from preview: {} in {:?}", f.is_some(), t1.elapsed());
+    let t2 = std::time::Instant::now();
+    let f2 = s.previews.frame(&pool, &s.project, filmcraft_project::ItemId(id), frame + 1, 1.0);
+    println!("NEXT FRAME: {} in {:?}", f2.is_some(), t2.elapsed());
+    // does the preview hold the effect? compare with the same frame rendered live (effect on) and with the effect switched off
+    if let Some(pf) = f {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        let at = Tick::from_seconds_f64(a + 0.1);
+        let live = filmcraft_render::render_sequence_rgba8(
+            &s.project,
+            filmcraft_project::ItemId(id),
+            at,
+            filmcraft_render::RenderOptions { scale: 1.0, ..Default::default() },
+            &provider,
+        );
+        let prev = pf.to_rgba8();
+        // what the monitor's CPU path does with a preview frame before it can show it
+        let t3 = std::time::Instant::now();
+        let lin = filmcraft_render::Image { w: pf.width as usize, h: pf.height as usize, px: pf.to_linear_f32() };
+        let t_lin = t3.elapsed();
+        let t4 = std::time::Instant::now();
+        let half = lin.transformed(pf.width as usize / 2, pf.height as usize / 2, &filmcraft_geom::Affine::scale(0.5, 0.5));
+        let t_scale = t4.elapsed();
+        let t5 = std::time::Instant::now();
+        let _rgba = half.over_black_with_alpha_rgba8();
+        println!("MONITOR PATH: to_linear_f32 {:?}, scale to half {:?}, to rgba8 {:?}", t_lin, t_scale, t5.elapsed());
+        let diff = |x: &[u8], y: &[u8]| {
+            x.iter().zip(y).map(|(a, b)| (i32::from(*a) - i32::from(*b)).unsigned_abs() as u64).sum::<u64>() as f64 / x.len().max(1) as f64
+        };
+        println!("LIVE {}x{} PREVIEW {}x{} mean abs diff preview vs live {:.3}", live.0, live.1, pf.width, pf.height, diff(&live.2, &prev));
+        let mut off = (*s.project).clone();
+        for it in off.sequence_mut(filmcraft_project::ItemId(id)).into_iter() {
+            for t in it.all_tracks_mut() {
+                for c in &mut t.items {
+                    for e in &mut c.effects {
+                        if e.effect == "rolling_shutter" {
+                            e.enabled = false;
+                        }
+                    }
+                }
+            }
+        }
+        let off = std::sync::Arc::new(off);
+        let provider2 = s.media.provider(off.clone(), s.services.clone());
+        let plain = filmcraft_render::render_sequence_rgba8(
+            &off,
+            filmcraft_project::ItemId(id),
+            at,
+            filmcraft_render::RenderOptions { scale: 1.0, ..Default::default() },
+            &provider2,
+        );
+        println!("preview vs effect-off {:.3}; live vs effect-off {:.3}", diff(&plain.2, &prev), diff(&plain.2, &live.2));
+    }
+}
+
+#[test]
+fn previews_of_large_sequences_are_rendered_at_hd_size() {
+    use crate::previews::preview_scale;
+    assert_eq!(preview_scale(1920, 1080), 1.0);
+    assert_eq!(preview_scale(1280, 720), 1.0);
+    assert_eq!(preview_scale(3840, 2160), 0.5);
+    assert_eq!(preview_scale(7680, 4320), 0.25);
+    // a tall frame fits by its height
+    assert_eq!(preview_scale(1080, 3840), 0.28125);
+    assert_eq!(preview_scale(0, 0), 1.0);
+
+    // and a rendered preview of a 4K sequence is a half-size file that still plays
+    let mut s = Session::default();
+    let dir = tmp("hd-preview");
+    s.previews.set_dir(Some(dir.clone()));
+    let r = FrameRate::FPS_24;
+    let mut p = (*s.project).clone();
+    let matte = crate::demo::add_generator(
+        &mut p,
+        &s.media,
+        GeneratorSource::new(Generator::ColorMatte { color: [0.2, 0.5, 0.8, 1.0] }, 3840, 2160, r, Tick(10 * TICKS_PER_SECOND)),
+        "Matte",
+        Label::Iris,
+        None,
+    );
+    let seq = p.new_sequence("Seq4K", SequenceSettings { width: 3840, height: 2160, frame_rate: r, ..Default::default() }, 1, 0, None);
+    let range = TimeRange { start: Tick::ZERO, duration: r.tick_of(4) };
+    let ti = p.make_track_item(matte, TrackKind::Video, Tick::ZERO, range, r).unwrap();
+    let mut ti = ti;
+    ti.effects.push(find_effect("gaussian_blur").unwrap().instance());
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+    s.project = Arc::new(p);
+    s.execute("sequence.open", json!({"item": seq.0})).unwrap();
+    s.execute("markers.markIn", json!({"seconds": 0.0})).unwrap();
+    s.execute("markers.markOut", json!({"seconds": 0.1})).unwrap();
+    s.execute("sequence.renderEffectsInToOut", json!({"wait": true})).unwrap();
+    let f = s.previews.frame(&s.media.clone(), &s.project, seq, 1, 1.0).expect("the preview plays");
+    assert_eq!((f.width, f.height), (1920, 1080));
+    let _ = std::fs::remove_dir_all(dir);
+}

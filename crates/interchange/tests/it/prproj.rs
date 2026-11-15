@@ -361,3 +361,28 @@ fn real_project_titles() {
     }
     println!("title report: {:?}", report.entries.iter().filter(|e| e.message.contains("title")).map(|e| e.message.clone()).collect::<Vec<_>>());
 }
+
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_bins() {
+    let path = r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj";
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let (imp, _) = import(&bytes, Format::Prproj, None).unwrap();
+    let root = &imp.project.root;
+    fn walk(b: &filmcraft_project::Bin, depth: usize, out: &mut Vec<String>) {
+        let items = b.children.iter().filter(|c| matches!(c, filmcraft_project::BinEntry::Item(_))).count();
+        let bins = b.children.len() - items;
+        out.push(format!("{}{} ({items} items, {bins} bins)", "  ".repeat(depth), b.name));
+        if depth < 1 {
+            for c in &b.children {
+                if let filmcraft_project::BinEntry::Bin(c) = c {
+                    walk(c, depth + 1, out);
+                }
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    walk(root, 0, &mut lines);
+    println!("BINS {}", lines.join(" | "));
+    println!("total items {}", imp.project.items.len());
+}
