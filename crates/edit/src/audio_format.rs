@@ -8,7 +8,7 @@
 //! Adaptive tracks take any clip and stay as they are; an adaptive Mix leaves every track as it is.
 
 use filmcraft_project::mixer::{LANE_PAN, LANE_PAN51_X};
-use filmcraft_project::{AudioChannels, ItemId, Project, Sequence, Track, SILENT_CHANNEL};
+use filmcraft_project::{AudioChannels, ItemId, Project, SILENT_CHANNEL, Sequence, Track};
 
 /// Give every audio track and submix of `seq` the channel format `to`. Returns how many tracks changed.
 pub fn convert_tracks(seq: &mut Sequence, to: AudioChannels) -> usize {
@@ -74,7 +74,13 @@ fn clip_channels(cur: &[u16], n: u16, to: AudioChannels) -> Option<Vec<u16>> {
         AudioChannels::Mono | AudioChannels::Stereo => match cur {
             // a file with six channels folds down as it is; a smaller one had its 5.1 picks made by the conversion
             [l, r, c, ..] if cur.len() == 6 && n < 6 => {
-                let back = if *l == S && *r == S && *c != S { vec![*c] } else if *l == S { Vec::new() } else { vec![*l, *r] };
+                let back = if *l == S && *r == S && *c != S {
+                    vec![*c]
+                } else if *l == S {
+                    Vec::new()
+                } else {
+                    vec![*l, *r]
+                };
                 // what the file plays with no picks at all stays "no picks"
                 let default: &[u16] = if n == 1 { &[0] } else { &[0, 1] };
                 Some(if back == default { Vec::new() } else { back })

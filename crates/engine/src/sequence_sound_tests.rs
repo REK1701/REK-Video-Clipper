@@ -203,7 +203,8 @@ fn converting_a_sequence_to_5_1_remaps_the_clips_on_it() {
         let mut s = Session::default();
         let item = import(&mut s, "clip.wav", channels);
         s.execute("file.newSequence", json!({"fromItem": item.0})).unwrap();
-        let picks = |s: &Session| s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.source_channels.clone())).collect::<Vec<_>>();
+        let picks =
+            |s: &Session| s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.source_channels.clone())).collect::<Vec<_>>();
         let first = picks(&s);
         let r = s.execute("sequence.convertAudio51", json!({})).unwrap();
         assert_eq!(picks(&s), vec![want.clone()], "{channels}ch on 5.1");
