@@ -192,3 +192,18 @@ fn changing_the_channel_format_of_a_sequence_can_convert_its_tracks_too() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(shape(&s).1, vec![AudioChannels::Stereo; 3]);
 }
+
+#[test]
+fn sequence_convert_audio_menu_commands_convert_the_mix_and_tracks() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"mix": "Stereo", "audio": 2})).unwrap();
+    s.execute("sequence.convertAudio51", json!({})).unwrap();
+    assert_eq!(shape(&s).0, AudioChannels::Surround51);
+    assert_eq!(shape(&s).1, vec![AudioChannels::Surround51; 2]);
+    s.execute("sequence.convertAudioMono", json!({})).unwrap();
+    assert_eq!((shape(&s).0, shape(&s).1), (AudioChannels::Mono, vec![AudioChannels::Mono; 2]));
+    s.execute("sequence.convertAudioStereo", json!({})).unwrap();
+    assert_eq!((shape(&s).0, shape(&s).1), (AudioChannels::Stereo, vec![AudioChannels::Stereo; 2]));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape(&s).0, AudioChannels::Mono, "each conversion is one undo step");
+}

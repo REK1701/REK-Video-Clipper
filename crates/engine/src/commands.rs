@@ -2910,6 +2910,17 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"scaledClips": scaled, "convertedTracks": converted}))
             }
         ),
+        // Sequence ▸ Convert Audio To ▸ Mono / Stereo / 5.1: the sequence's Mix and every audio track take that channel format,
+        // and the clips on them play as it (Sequence Settings ▸ Channel Format does the same)
+        cmd!("sequence.convertAudioMono", "Mono", ["Sequence", "Convert Audio To"], None, "{}", has_seq, |s, _| {
+            s.execute("sequence.settings", json!({"mix": "Mono", "convertTracks": true}))
+        }),
+        cmd!("sequence.convertAudioStereo", "Stereo", ["Sequence", "Convert Audio To"], None, "{}", has_seq, |s, _| {
+            s.execute("sequence.settings", json!({"mix": "Stereo", "convertTracks": true}))
+        }),
+        cmd!("sequence.convertAudio51", "5.1", ["Sequence", "Convert Audio To"], None, "{}", has_seq, |s, _| {
+            s.execute("sequence.settings", json!({"mix": "5.1", "convertTracks": true}))
+        }),
         cmd!("sequence.renderEffectsInToOut", "Render Effects In to Out", ["Sequence"], Some("Enter"), r#"{"wait":bool=false}"#, has_seq, |s, p| {
             crate::previews::render(s, crate::previews::RenderMode::EffectsInToOut, p)
         }),

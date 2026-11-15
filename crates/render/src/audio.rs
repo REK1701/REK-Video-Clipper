@@ -244,6 +244,8 @@ fn mix_item(
         [] => src_channels.is_some_and(|c| c < 2),
         _ => false,
     };
+    // how many channels of a media source a clip on a 5.1 track plays (1: a mono one in the centre, 2: a stereo one on the front pair)
+    let upmixed = (w == 6).then(|| src_channels.map(|a| source_51(item, a).len())).flatten();
     // Gains change on an absolute 64-sample grid, so the output does not depend on how callers cut
     // the timeline into requests.
     let mut blk = 0usize;
@@ -271,11 +273,12 @@ fn mix_item(
             })
             .unwrap_or((1.0, 1.0, 1.0, 1.0));
         let balance = |auto: f64| live.pan.map(|o| o.at(t_tl, auto)).unwrap_or(auto);
-        let (pl, pr) = match pan {
-            Some(e) => pan_gains((balance(e.f64_at("balance", mt)) / 100.0) as f32),
-            None if live.pan.is_some() => pan_gains((balance(0.0) / 100.0) as f32),
-            None => (1.0, 1.0),
+        let bal: Option<f32> = match pan {
+            Some(e) => Some((balance(e.f64_at("balance", mt)) / 100.0) as f32),
+            None if live.pan.is_some() => Some((balance(0.0) / 100.0) as f32),
+            None => None,
         };
+        let (pl, pr) = bal.map_or((1.0, 1.0), pan_gains);
         let g = clip_gain * v * extra;
         let end = (((a0 + blk as i64).div_euclid(64) + 1) * 64 - a0).min(n as i64) as usize;
         if w == 2 {
@@ -284,11 +287,27 @@ fn mix_item(
                 out.channels[0][off + i] += l * g * cl * pl;
                 out.channels[1][off + i] += r * g * cr * pr;
             }
+        } else if let (Some(1), Some(b)) = (upmixed, bal) {
+            // a mono clip on a 5.1 track sits in the centre: its Panner moves it out to the left or right front speaker
+            // (equal power, so it is all in the centre at 0 and all in one side at the end)
+            let a = b.abs().min(1.0) * std::f32::consts::FRAC_PI_2;
+            let (stay, go) = (a.cos(), a.sin());
+            let side = if b < 0.0 { chans::L } else { chans::R };
+            for i in blk..end {
+                let s = buf[chans::C][i] * g * cl;
+                out.channels[chans::C][off + i] += s * stay;
+                out.channels[side][off + i] += s * go;
+            }
         } else {
             for (c, (dst, src)) in out.channels.iter_mut().zip(&buf).enumerate() {
                 let gc = g * match c {
+                    // a stereo clip on a 5.1 track has its Panner balance on the two front speakers
+                    chans::L if upmixed == Some(2) => cl * pl,
+                    chans::R if upmixed == Some(2) => cr * pr,
                     chans::L => cl,
                     chans::R => cr,
+                    // a mono clip has one level ("Mono"), and its sound is in the centre
+                    chans::C if upmixed == Some(1) => cl,
                     chans::C => cc,
                     chans::LFE => clfe,
                     chans::LS => cls,

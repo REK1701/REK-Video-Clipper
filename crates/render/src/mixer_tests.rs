@@ -812,3 +812,45 @@ fn listening_mutes_and_solos_channels_with_a_fade_at_a_change() {
     live.set_monitor(0, 1 << 20);
     assert!(mix(&live).iter().all(|c| c.iter().all(|x| *x == 1.0)));
 }
+
+/// A mono clip on a 5.1 track sits in the centre. Its one level (Mono) is that centre's level, and its Panner moves it out to the
+/// left or right front speaker without changing how loud it is; a stereo clip's Panner balances its front pair.
+#[test]
+fn a_mono_or_stereo_clip_on_a_51_track_keeps_its_level_and_panner() {
+    let set = |r: &mut Rig, effect: &str, param: &str, v: f64| {
+        let e = r.track(0).items[0].effects.iter_mut().find(|e| e.effect == effect).unwrap();
+        e.params.get_mut(param).unwrap().value = filmcraft_project::ParamValue::Float(v);
+    };
+    let mut r = Rig::with_channels(&[chan_dc], 1);
+    r.track(0).channels = AudioChannels::Surround51;
+    set_master_51(&mut r);
+    let out = mix_all(&r, 0, 256);
+    assert!(close(out[2][9], 0.1, 1e-6), "the centre plays it: {:?}", out.iter().map(|c| c[9]).collect::<Vec<_>>());
+    assert!(out[0][9].abs() < 1e-6 && out[1][9].abs() < 1e-6);
+    // the Mono level is the centre's
+    set(&mut r, "channel_volume", "left", -6.0206);
+    let out = mix_all(&r, 0, 256);
+    assert!(close(out[2][9], 0.05, 1e-3), "Mono at -6 dB: {}", out[2][9]);
+    set(&mut r, "channel_volume", "left", 0.0);
+    // hard left, hard right, and half way: equal power, the front speakers and the centre share the sound
+    set(&mut r, "panner", "balance", -100.0);
+    let out = mix_all(&r, 0, 256);
+    assert!(close(out[0][9], 0.1, 1e-4) && out[1][9].abs() < 1e-6 && out[2][9].abs() < 1e-4, "{:?}", out.iter().map(|c| c[9]).collect::<Vec<_>>());
+    set(&mut r, "panner", "balance", 100.0);
+    let out = mix_all(&r, 0, 256);
+    assert!(close(out[1][9], 0.1, 1e-4) && out[0][9].abs() < 1e-6);
+    set(&mut r, "panner", "balance", -50.0);
+    let out = mix_all(&r, 0, 256);
+    let power: f32 = (0..6).map(|c| out[c][9] * out[c][9]).sum();
+    assert!(close(power, 0.01, 1e-5), "the same power at any pan: {power}");
+
+    // a stereo clip: its two sides on the front pair, balanced by the Panner
+    let mut r = Rig::with_channels(&[chan_dc], 2);
+    r.track(0).channels = AudioChannels::Surround51;
+    set_master_51(&mut r);
+    let out = mix_all(&r, 0, 256);
+    assert!(close(out[0][9], 0.1, 1e-6) && close(out[1][9], 0.2, 1e-6), "front pair as it is");
+    set(&mut r, "panner", "balance", -100.0);
+    let out = mix_all(&r, 0, 256);
+    assert!(close(out[0][9], 0.1, 1e-4) && out[1][9].abs() < 1e-4, "hard left leaves only the left side: {:?}", [out[0][9], out[1][9]]);
+}
