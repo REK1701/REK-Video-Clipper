@@ -956,9 +956,9 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
             let frame = (q.settings.width, q.settings.height);
             let (track, it) = q.find_item(clip).map(|(t, it)| (t, it.clone()))?;
             *q.find_item_mut(clip)?.1 = crate::panels::graphics::authored_clip(&it, frame, size);
-            if view != 0.0 {
-                shift_layers(q.find_item_mut(clip)?.1, f64::from(view), frame);
-            }
+            // the designer lays a title out: its layers stand where they start (a roll's scroll and other animation are the
+            // clip's, not the layout), scrolled by the view
+            shift_layers(q.find_item_mut(clip)?.1, f64::from(view), frame);
             q.track_mut(track)?.enabled = true;
             if hidden {
                 // the title alone: no other picture, no bars, timecode, scene labels or captions
@@ -1060,8 +1060,45 @@ fn content_extent(app: &FilmcraftApp, clip: ClipId, frame: (u32, u32)) -> Option
 /// Move every layer of `item` up by `dy` frame pixels (the picture scrolled down by that much).
 fn shift_layers(item: &mut filmcraft_project::TrackItem, dy: f64, frame: (u32, u32)) {
     for e in item.effects.iter_mut().filter(|e| graphic::is_layer(e)) {
-        let Some(spec) = graphic::eval_layer(e, filmcraft_time::Tick::ZERO, frame) else { continue };
-        let p = spec.transform.position;
-        e.params.insert("position".to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(p.x, p.y - dy))));
+        freeze_layer(e, dy, frame);
+    }
+}
+
+/// One layer laid out where it starts (every parameter at its value at the start of the clip, its animation dropped), moved up by
+/// `dy` frame pixels.
+fn freeze_layer(e: &mut filmcraft_project::EffectInstance, dy: f64, frame: (u32, u32)) {
+    for p in e.params.values_mut() {
+        if p.is_animated() {
+            p.value = p.value_at(filmcraft_time::Tick::ZERO);
+            p.keyframes.clear();
+        }
+    }
+    let Some(spec) = graphic::eval_layer(e, filmcraft_time::Tick::ZERO, frame) else { return };
+    let p = spec.transform.position;
+    e.params.insert("position".to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(p.x, p.y - dy))));
+}
+
+#[cfg(test)]
+mod freeze_tests {
+    use super::*;
+
+    #[test]
+    fn a_layer_with_animation_is_laid_out_where_it_starts_and_scrolled() {
+        let mut e = graphic::new_text_layer("Roll", filmcraft_geom::Vec2::new(400.0, 600.0), 100.0);
+        let key = |t: f64, y: f64| {
+            filmcraft_project::Keyframe::new(
+                filmcraft_time::Tick::from_seconds_f64(t),
+                filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(400.0, y)),
+            )
+        };
+        e.params.get_mut("position").unwrap().keyframes = vec![key(0.0, 600.0), key(4.0, -3000.0)];
+        // halfway through the clip the animation has it 1800 px up: the layout does not
+        freeze_layer(&mut e, 0.0, (1920, 1080));
+        let p = e.params.get("position").unwrap();
+        assert!(!p.is_animated(), "the animation is dropped");
+        assert_eq!(p.value_at(filmcraft_time::Tick::from_seconds_f64(2.0)).as_vec2().map(|v| (v.x, v.y)), Some((400.0, 600.0)));
+        // scrolled down by 250 px, everything is 250 px higher
+        freeze_layer(&mut e, 250.0, (1920, 1080));
+        assert_eq!(e.params.get("position").unwrap().value.as_vec2().map(|v| (v.x, v.y)), Some((400.0, 350.0)));
     }
 }
