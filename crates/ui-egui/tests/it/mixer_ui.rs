@@ -460,6 +460,24 @@ fn audio_gain_dialog_normalizes_the_selection() {
     assert!(d.ids("audioGain.").is_empty(), "dialog closed");
 }
 
+/// Right-clicking a clip on the timeline offers Audio Gain…, like Premiere's clip menu: it opens the same dialog.
+#[test]
+fn audio_gain_is_in_the_clip_right_click_menu() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{clip}"), "button": "right"}));
+    d.frames(3);
+    assert!(d.ids("timeline.clipMenu.").iter().any(|i| i == "timeline.clipMenu.clip.audioGain"), "the menu lists Audio Gain…");
+    d.click("timeline.clipMenu.clip.audioGain");
+    d.frames(3);
+    let ids = d.ids("audioGain.");
+    assert!(ids.iter().any(|i| i == "audioGain.ok"), "the Audio Gain dialog opened: {ids:?}");
+    d.click("audioGain.cancel");
+    assert!(d.ids("audioGain.").is_empty(), "Cancel closes it");
+}
+
 /// #1062: after Stop, the meter must finish its release without pointer events, then let the
 /// window sleep. Run only frames requested by egui; forcing frames would hide the original bug.
 #[test]
@@ -502,4 +520,34 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         assert!(labels(&quiet).iter().all(|label| label.contains("-90.0")), "{workspace}: {:?}", labels(&quiet));
         d.snapshot(&format!("meters-{workspace}-paused-silent"), None);
     }
+}
+
+/// The Timeline has a Master track under the audio tracks, like Premiere's: its volume is edited in the header, its lane
+/// takes volume keyframes, and both are the Mix strip of the Audio Track Mixer.
+#[test]
+fn the_timeline_has_a_master_track_with_volume_and_keyframes() {
+    let mut d = Driver::demo();
+    d.frames(3);
+    let ids = d.ids("timeline.master");
+    for id in ["timeline.master", "timeline.master.volume", "timeline.master.lane"] {
+        assert!(ids.iter().any(|i| i == id), "{id} missing: {ids:?}");
+    }
+    let mix = |d: &mut Driver| {
+        let m = d.exec("mixer.inspect", json!({}));
+        m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == "Mix").cloned().unwrap()
+    };
+    // typing a volume sets the Mix strip
+    d.click("timeline.master.volume");
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "-6"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(mix(&mut d)["volumeDb"], json!(-6.0));
+    // volume keyframes on the Master lane (what the Pen tool and ⌘-click add) show as diamonds on it
+    d.exec("mixer.setKeyframe", json!({"strip": "Mix", "lane": "volume", "time": 0, "value": -6.0}));
+    d.exec("mixer.setKeyframe", json!({"strip": "Mix", "lane": "volume", "time": 254_016_000_000i64, "value": 0.0}));
+    d.frames(3);
+    let kfs = d.ids("timeline.master.lane.kf.");
+    assert!(kfs.len() >= 2, "{:?}", d.ids("timeline.master"));
 }

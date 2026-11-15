@@ -77,6 +77,8 @@ pub struct ExportUi {
     pub quick_open: bool,
     pub quick_path: String,
     pub quick_preset: String,
+    /// An export waiting for the answer about offline media (None = no question open).
+    pub offline_prompt: Option<crate::panels::export_offline::OfflinePrompt>,
 }
 
 impl Default for ExportUi {
@@ -98,6 +100,7 @@ impl Default for ExportUi {
             quick_open: false,
             quick_path: String::new(),
             quick_preset: String::new(),
+            offline_prompt: None,
         }
     }
 }

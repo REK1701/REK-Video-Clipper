@@ -12,7 +12,7 @@
 //! `timeline.track.A1.lane.kf.<n>` (the diamonds).
 
 use egui::{Align2, Color32, CursorIcon, Rect, Sense, Stroke, pos2, vec2};
-use filmcraft_project::mixer::{LANE_MUTE, LANE_PAN, LANE_VOLUME, lane_info, parse_fx_lane, send_lane};
+use filmcraft_project::mixer::{LANE_MUTE, LANE_PAN, LANE_VOLUME, MASTER_STRIP, lane_info, parse_fx_lane, send_lane};
 use filmcraft_project::{ParamKind, Sequence, Track, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -144,21 +144,27 @@ fn drag_id() -> egui::Id {
 
 /// Draw the shown lanes (after clips) and handle their editing (after the timeline's own interaction,
 /// so keyframes sit on top).
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout, aclip: Rect) {
-    if app.ui.timeline.track_lanes.is_empty() {
-        return;
-    }
-    let rows: Vec<Row> = layout.rows.iter().filter(|r| r.kind == TrackKind::Audio).cloned().collect();
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout, aclip: Rect, master: Rect) {
+    let mut rows: Vec<Row> = layout.rows.iter().filter(|r| r.kind == TrackKind::Audio).cloned().collect();
+    // the Master track always shows its volume line
+    rows.push(Row { track: MASTER_STRIP, kind: TrackKind::Audio, index: 0, rect: master, lane: true });
     let drag: Option<KfDrag> = ui.data(|d| d.get_temp(drag_id()));
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let mut acts: Vec<(&str, serde_json::Value)> = Vec::new();
     for r in &rows {
-        let Some(key) = app.ui.timeline.track_lanes.get(&r.track.0).cloned() else { continue };
-        let Some(tr) = seq.track(r.track) else { continue };
+        let is_master = r.track == MASTER_STRIP;
+        let shown = app.ui.timeline.track_lanes.get(&r.track.0).cloned();
+        let Some(key) = shown.or_else(|| is_master.then(|| LANE_VOLUME.to_string())) else { continue };
+        let Some(tr) = seq.strip(r.track) else { continue };
+        let tr: &Track = &tr;
+        // (the strip a keyframe command names: the Master is "Mix")
+        let strip = if is_master { json!("Mix") } else { json!(r.track.0) };
+        let aclip = if is_master { master } else { aclip };
         if !lane_options(tr).iter().any(|(k, _)| *k == key) {
             continue;
         }
-        let label = format!("A{}", r.index + 1);
+        let label = if is_master { "master".to_string() } else { format!("A{}", r.index + 1) };
+        let id_prefix = if is_master { "timeline.master".to_string() } else { format!("timeline.track.{label}") };
         let b = band(r);
         let vis = b.intersect(aclip).intersect(layout.content);
         if vis.height() <= 2.0 {
@@ -177,7 +183,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
         p.add(egui::Shape::line(pts, Stroke::new(1.5, LANE_COL)));
         let name = lane_options(tr).into_iter().find(|(k, _)| *k == key).map(|(_, l)| l).unwrap_or_default();
         p.text(pos2(vis.max.x - 4.0, b.min.y + 1.0), Align2::RIGHT_TOP, &name, Tokens::ui(9.5), LANE_COL.gamma_multiply(0.85));
-        app.auto.add(&format!("timeline.track.{label}.lane"), vis, &format!("{name} track keyframes"));
+        app.auto.add(&format!("{id_prefix}.lane"), vis, &format!("{name} track keyframes"));
         // add keyframes: Pen tool, or ⌘-click with any tool
         let adding = app.ui.tool == Tool::Pen || ui.input(|i| i.modifiers.command);
         if adding {
@@ -190,7 +196,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
             {
                 let tt = layout.tick_at(pp.x).max(Tick::ZERO);
                 let n = ((b.max.y - pp.y) / b.height()).clamp(0.0, 1.0);
-                acts.push(("mixer.setKeyframe", json!({"strip": r.track.0, "lane": key, "time": tt.0, "value": denorm(tr, &key, n)})));
+                acts.push(("mixer.setKeyframe", json!({"strip": strip, "lane": key, "time": tt.0, "value": denorm(tr, &key, n)})));
             }
         }
         // keyframe diamonds
@@ -210,7 +216,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
             let resp = ui.interact(hr, egui::Id::unique(("lane-kf", r.track.0, i)), Sense::click_and_drag());
             let hot = resp.hovered() || dragging.is_some();
             icons::paint(&p, Rect::from_center_size(c, vec2(9.0, 9.0)), Icon::Keyframe, if hot { Color32::WHITE } else { LANE_COL });
-            app.auto.add(&format!("timeline.track.{label}.lane.kf.{i}"), hr, &format!("{name} keyframe {v:.1}"));
+            app.auto.add(&format!("{id_prefix}.lane.kf.{i}"), hr, &format!("{name} keyframe {v:.1}"));
             if resp.drag_started()
                 && let Some(pp) = pointer
             {
@@ -223,7 +229,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
                 if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     let nt = layout.tick_at(c.x).max(Tick::ZERO);
                     let nv = denorm(tr, &key, ((b.max.y - c.y) / b.height()).clamp(0.0, 1.0));
-                    acts.push(("mixer.moveKeyframe", json!({"strip": r.track.0, "lane": key, "time": d.orig.0, "newTime": nt.0, "value": nv})));
+                    acts.push(("mixer.moveKeyframe", json!({"strip": strip, "lane": key, "time": d.orig.0, "newTime": nt.0, "value": nv})));
                 }
                 ui.data_mut(|dd| dd.remove::<KfDrag>(drag_id()));
             }
@@ -235,9 +241,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
             }
             let time = k.time;
             let key2 = key.clone();
+            let strip = strip.clone();
             resp.context_menu(|ui| {
                 if ui.button(tl!("Delete")).clicked() {
-                    acts.push(("mixer.deleteKeyframe", json!({"strip": r.track.0, "lane": key2, "time": time.0})));
+                    acts.push(("mixer.deleteKeyframe", json!({"strip": strip, "lane": key2, "time": time.0})));
                     ui.close();
                 }
             });

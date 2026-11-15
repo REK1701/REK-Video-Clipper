@@ -1080,6 +1080,51 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"job": id, "path": path, "preset": used, "warnings": warnings}))
 }
 
+/// The media items sequence `seq` plays, nests followed (each once, in item order).
+fn media_played_by(project: &Project, seq: ItemId) -> Vec<ItemId> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut media = std::collections::BTreeSet::new();
+    let mut stack = vec![seq];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(q) = project.sequence(id) else { continue };
+        for ti in q.all_tracks().flat_map(|t| t.items.iter()) {
+            if project.sequence(ti.item).is_some() {
+                stack.push(ti.item);
+            } else if let Some((m, _, _)) = project.resolve_media(ti.item) {
+                media.insert(m);
+            }
+        }
+    }
+    media.into_iter().collect()
+}
+
+/// `export.offlineCheck {sequence?}`: the media the sequence plays that would export as the offline graphic: files that are
+/// missing, made offline, or that do not open or use a format we cannot read. Opens each file once (as the export would).
+/// Returns `{offline: [{item, name, path, status, error}]}` (status `missing` | `offline` | `unreadable`).
+fn offline_check(s: &mut Session, p: &Value) -> Result<Value> {
+    let seq = sequence_param(s, p, "export.offlineCheck")?;
+    let project = s.project.clone();
+    let mut list = Vec::new();
+    for id in media_played_by(&project, seq) {
+        if s.media.full_res_source(&project, id, &*s.services).is_none() {
+            continue;
+        }
+        if let Some(st) = s.media.offline_status(id) {
+            let status = match st.reason {
+                filmcraft_render::offline::OfflineReason::Missing => "missing",
+                filmcraft_render::offline::OfflineReason::MadeOffline => "offline",
+                filmcraft_render::offline::OfflineReason::Unreadable => "unreadable",
+            };
+            let name = project.item(id).map(|i| i.name.clone()).unwrap_or_default();
+            list.push(json!({"item": id.0, "name": name, "path": st.path, "status": status, "error": st.error}));
+        }
+    }
+    Ok(json!({"offline": list}))
+}
+
 fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "export.resolve";
     let seq = sequence_param(s, p, cmd)?;
@@ -1299,6 +1344,7 @@ fn spec(
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
+        spec("export.offlineCheck", "Check Export Media", r#"{"sequence":id?}"#, always, offline_check, false),
         spec("export.presets.list", "List Export Presets", r#"{"query":str?,"category":str?,"format":str?,"favorites":bool?}"#, always, presets_list, false),
         spec("export.presets.get", "Get Export Preset", r#"{"name":str}"#, always, presets_get, false),
         spec(

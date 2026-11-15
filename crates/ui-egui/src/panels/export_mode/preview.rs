@@ -155,10 +155,10 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
     reg.add("export.button", go, "Export");
     reg.flush(app);
     if resp.clicked() {
-        let r = app.session.execute("file.exportMedia", export_params(app));
-        match r {
-            Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
-            Err(e) => app.ui.status = e.to_string(),
+        // (asks first when the sequence plays media that is offline or cannot be read)
+        let params = export_params(app);
+        if let Some(r) = crate::panels::export_offline::run(app, "file.exportMedia", params) {
+            app.ui.status = crate::panels::export_offline::status_of("file.exportMedia", &r);
         }
     }
     if lresp.clicked() {

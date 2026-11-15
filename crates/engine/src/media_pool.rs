@@ -511,48 +511,7 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     }
 }
 
-/// The offline slate as a media source: video frames are the slate at the requested scale of the
-/// item's frame size; audio is silence.
-pub struct SlateSource {
-    info: MediaInfo,
-    name: String,
-    reason: OfflineReason,
-    last: Mutex<Option<Arc<VideoFrame>>>,
-}
-
-impl SlateSource {
-    pub fn new(info: MediaInfo, name: &str, reason: OfflineReason) -> Self {
-        Self { info, name: name.to_string(), reason, last: Mutex::new(None) }
-    }
-    pub fn reason(&self) -> OfflineReason {
-        self.reason
-    }
-}
-
-impl MediaSource for SlateSource {
-    fn info(&self) -> &MediaInfo {
-        &self.info
-    }
-    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
-        let s = req.scale.clamp(1.0 / 64.0, 1.0);
-        let (w, h) = (((v.width as f32 * s).round() as u32).max(2), ((v.height as f32 * s).round() as u32).max(2));
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(f) = last.as_ref()
-            && f.width == w
-            && f.height == h
-        {
-            return Ok(Arc::new((**f).clone().with_pts(req.time)));
-        }
-        let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
-        let f = Arc::new(VideoFrame::rgba8(w, h, px));
-        *last = Some(f.clone());
-        Ok(Arc::new((*f).clone().with_pts(req.time)))
-    }
-    fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
-        Ok(AudioBuffer::silence(sample_rate, self.info.audio().map_or(2, |a| a.channels as usize), frames))
-    }
-}
+pub use filmcraft_render::offline::SlateSource;
 
 /// A file's source whose picture shows the unreadable slate for each frame its decoder reports as
 /// unsupported (H.264 High 4:2:2, a codec without a decoder...), instead of no picture at all,

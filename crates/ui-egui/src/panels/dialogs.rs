@@ -9,6 +9,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     crate::panels::custom_colors::show(app, ctx);
     crate::panels::palette_manager::show(app, ctx);
     crate::panels::media_dialogs::show(app, ctx);
+    crate::panels::export_offline::show(app, ctx);
     crate::panels::color_dialogs::show(app, ctx);
     crate::panels::clip_dialogs::show(app, ctx);
     crate::panels::menu_dialogs::show(app, ctx);

@@ -682,3 +682,40 @@ fn high_10_all_intra_and_mp3_bitrates_are_in_the_settings() {
     assert_eq!(d.app().ui.export.settings.audio.bitrate_kbps, 64);
     d.snapshot("export-mp3");
 }
+
+/// An export of a sequence that plays media which is missing asks first, listing the file; Cancel leaves, Export Anyway
+/// renders the section as the offline graphic and carries on.
+#[test]
+fn an_export_with_offline_media_asks_before_it_renders() {
+    use std::sync::Arc;
+    let mut d = Driver::new("offline-ask");
+    // the first clip of the demo sequence now plays a file that is not there
+    {
+        let s = &mut d.app().session;
+        let seq = s.state.active_sequence.unwrap();
+        let used = s.project.sequence(seq).unwrap().all_tracks().find_map(|t| t.items.first().map(|c| c.item)).unwrap();
+        let mut p = (*s.project).clone();
+        let media_id = p.resolve_media(used).map(|(id, _, _)| id).unwrap();
+        if let Some(m) = p.item_mut(media_id).and_then(|i| i.as_media_mut()) {
+            m.media = filmcraft_engine::project::MediaRef::File { path: "/missing/gone.mov".into() };
+        }
+        s.project = Arc::new(p);
+    }
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 24-bit", "location": loc, "fileName": "ask", "range": "custom", "customStart": 0.0, "customEnd": 0.5}}));
+    d.frames(2);
+    d.click("export.button");
+    d.frames(3);
+    assert!(d.has("exportOffline.render") && d.has("exportOffline.item.0"), "the question lists the file");
+    assert!(!Path::new(&d.path("ask.wav")).exists(), "nothing renders before the answer");
+    d.click("exportOffline.cancel");
+    d.frames(2);
+    assert!(!d.has("exportOffline.render"), "Cancel closes it");
+    assert!(!Path::new(&d.path("ask.wav")).exists());
+    d.click("export.button");
+    d.frames(3);
+    d.click("exportOffline.render");
+    let out = d.path("ask.wav");
+    d.wait_until("the export", |_| std::fs::metadata(&out).map(|m| m.len() >= 44 + 24_000 * 6).unwrap_or(false));
+}

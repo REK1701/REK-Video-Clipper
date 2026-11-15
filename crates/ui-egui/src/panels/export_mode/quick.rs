@@ -130,9 +130,8 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
     }
     if go {
         let p = json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path});
-        match app.session.execute("export.quick", p) {
-            Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
-            Err(e) => app.ui.status = e.to_string(),
+        if let Some(r) = crate::panels::export_offline::run(app, "export.quick", p) {
+            app.ui.status = crate::panels::export_offline::status_of("export.quick", &r);
         }
         close = true;
     }

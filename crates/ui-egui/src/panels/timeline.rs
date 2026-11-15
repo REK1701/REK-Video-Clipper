@@ -66,7 +66,7 @@ const TOP_H: f32 = 58.0; // timecode + toolbar (left) / ruler (right)
 const RULER_H: f32 = 44.0;
 const SCROLLBAR_H: f32 = 17.0;
 pub(crate) const DIVIDER_H: f32 = 5.0;
-const MASTER_H: f32 = 34.0;
+const MASTER_H: f32 = 40.0;
 /// The selected gap between two clips (#648, #668).
 const GAP_FILL: Color32 = Color32::from_gray(224);
 /// Duplicate frame marker colors, one per master clip with duplicate frames in the order they
@@ -657,15 +657,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     // master track
     let master = Rect::from_min_max(pos2(rect.min.x, tracks_area.max.y - MASTER_H), pos2(content.max.x, tracks_area.max.y));
-    painter.rect_filled(master, 0.0, t.tl_header_bg);
-    painter.text(pos2(rect.min.x + 44.0, master.center().y), Align2::LEFT_CENTER, tl!("Mix"), Tokens::ui(11.5), t.text);
-    painter.text(
-        pos2(rect.min.x + header_w - 12.0, master.center().y),
-        Align2::RIGHT_CENTER,
-        format!("{:.1}", seq.master_volume_db),
-        Tokens::ui(11.5),
-        t.hot_text,
-    );
+    super::timeline_master::paint(app, ui, master, content.min.x, &t);
 
     // ---- Framing row: the strip under it (its controls are placed after the Timeline's own interaction, below, so they get the clicks)
     painter.rect_filled(Rect::from_min_max(pos2(rect.min.x, framing_area.max.y), pos2(content.max.x, framing_area.max.y + DIVIDER_H)), 0.0, t.app_bg);
@@ -732,10 +724,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     interact(app, ui, seq, &layout, rect);
     super::timeline_volume::interact(app, ui, seq, &layout, aclip);
     // track keyframes (drawn and edited on top of the clips)
-    super::timeline_automation::show(app, ui, seq, &layout, aclip);
+    super::timeline_automation::show(app, ui, seq, &layout, aclip, Rect::from_min_max(pos2(content.min.x, master.min.y), master.max));
     // the Framing row on top of the Timeline's own pointer area, like the caption rows
     super::timeline_framing::paint(app, ui, seq, framing_area, &layout, &t);
     super::timeline_framing::paint_timecode(app, ui, seq, tc_area, &layout, &t);
+    super::timeline_master::controls(app, ui, seq, master, header_w);
     super::timeline_captions::interact(app, ui, seq, scene_area, &layout, true);
     if cap_n > 0 {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout, false);
