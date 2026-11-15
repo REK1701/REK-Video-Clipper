@@ -394,3 +394,45 @@ fn real_project_bins() {
     println!("BINS {}", lines.join(" | "));
     println!("total items {}", imp.project.items.len());
 }
+
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_rolls() {
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Title Import test.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
+    for s in &imp.sequences {
+        for t in &imp.project.sequence(*s).unwrap().video_tracks {
+            for c in &t.items {
+                if !matches!(imp.project.item(c.item).map(|i| &i.kind), Some(ItemKind::Graphic { .. })) {
+                    continue;
+                }
+                let layers: Vec<_> = c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).collect();
+                let moving = layers.iter().filter(|e| e.params.get("position").is_some_and(|p| p.is_animated())).count();
+                if moving == 0 {
+                    continue;
+                }
+                let e = layers[0];
+                let get = |k: &str| e.params.get(k).map(|p| format!("{:?}", p.value)).unwrap_or_default();
+                let kf = e
+                    .params
+                    .get("position")
+                    .map(|p| p.keyframes.iter().map(|k| format!("{:.1}s {:?}", k.time.seconds(), k.value)).collect::<Vec<_>>().join(" -> "))
+                    .unwrap_or_default();
+                println!(
+                    "ROLL clip {:.1}s: {} layers ({moving} moving); first: size {} leading {} font {} {} | {kf}",
+                    c.duration.seconds(),
+                    layers.len(),
+                    get("size"),
+                    get("leading"),
+                    get("font"),
+                    get("font_style")
+                );
+            }
+        }
+    }
+    println!(
+        "report: {:?}",
+        report.entries.iter().filter(|e| e.message.contains("title") || e.message.contains("roll")).map(|e| e.message.clone()).collect::<Vec<_>>()
+    );
+}

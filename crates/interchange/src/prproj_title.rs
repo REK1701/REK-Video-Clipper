@@ -16,8 +16,15 @@ use crate::xml::{child, child_f64, child_text, children, parse};
 
 /// Most bytes a title's layout may inflate to.
 const MAX_XML: usize = 8 << 20;
-/// Most text blocks read from one title.
-const MAX_BLOCKS: usize = 16;
+/// Most text blocks (runs of one look) read from one title.
+const MAX_BLOCKS: usize = 96;
+
+/// The size of a run of type in pixels: `txHeight` (the height of the line, which is also the height of a box of one line),
+/// else `size`.
+fn pixel_size(ty: Option<Node>) -> f64 {
+    let get = |tag: &str| ty.and_then(|t| child_f64(t, tag)).filter(|v| v.is_finite() && *v > 0.0);
+    get("txHeight").or_else(|| get("size")).unwrap_or(100.0)
+}
 
 /// One block of text.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +34,8 @@ pub(crate) struct Block {
     pub x: f64,
     /// The baseline of the first line, in layout pixels.
     pub baseline: f64,
+    /// The distance between the baselines of its lines (several lines), in layout pixels.
+    pub pitch: Option<f64>,
     /// 0 left, 1 centre, 2 right.
     pub align: u32,
     pub font: String,
@@ -68,6 +77,18 @@ pub(crate) struct Title {
     pub width: f64,
     pub height: f64,
     pub blocks: Vec<Block>,
+    /// The lowest baseline: a title whose text runs below the layout is a roll.
+    pub extent: f64,
+    /// Roll settings: the roll starts with its top on screen / ends with its last line off the top.
+    pub start_on_screen: bool,
+    pub end_off_screen: bool,
+}
+
+impl Title {
+    /// Whether the text runs past the bottom of the layout: Premiere scrolls such a title up the screen over its clip.
+    pub fn is_roll(&self) -> bool {
+        self.extent > self.height
+    }
 }
 
 fn base64(s: &str) -> Option<Vec<u8>> {
@@ -188,47 +209,94 @@ pub(crate) fn read(media: Node) -> Option<Title> {
         }
         (strokes, shadow, face.unwrap_or_else(|| fallback_fill(reference)))
     };
-    let mut blocks = Vec::new();
-    for chain in root.descendants().filter(|n| n.has_tag_name("TextChain")).take(MAX_BLOCKS) {
+    // The lines of each chain, grouped into runs of one look (alignment, font, size): a roll is hundreds of lines at one pitch,
+    // which become a few layers whose leading is that pitch.
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut extent = 0.0f64;
+    for chain in root.descendants().filter(|n| n.has_tag_name("TextChain")) {
         let props = child(chain, "ChainProperty");
         let at = |tag: &str, axis: &str| props.and_then(|p| child(p, tag)).and_then(|v| child_f64(v, axis));
-        let (bx, bw) = (at("Position", "x").unwrap_or(0.0), at("Size", "x").unwrap_or(0.0));
-        let lines: Vec<Node> = children(chain, "TextLine").collect();
-        let text = lines.iter().filter_map(|l| child_text(*l, "TRString")).collect::<Vec<_>>().join("\n");
-        if text.trim().is_empty() {
-            continue;
+        let (bx, bw, by) = (at("Position", "x").unwrap_or(0.0), at("Size", "x").unwrap_or(0.0), at("Position", "y").unwrap_or(0.0));
+        struct Line<'a> {
+            base: f64,
+            text: String,
+            align: u32,
+            reference: &'a str,
+            style: &'a str,
         }
-        let Some(first) = lines.first() else { continue };
-        let align = match child_text(*first, "Alignment") {
-            Some("center") => 1,
-            Some("right") => 2,
-            _ => 0,
+        let lines: Vec<Line> = children(chain, "TextLine")
+            .map(|l| {
+                let attrs = l.descendants().find(|n| n.has_tag_name("CharacterAttributes"));
+                Line {
+                    base: child(l, "BaseProperties").and_then(|b| child_f64(b, "txBase")).unwrap_or(by),
+                    text: child_text(l, "TRString").unwrap_or("").to_string(),
+                    align: match child_text(l, "Alignment") {
+                        Some("center") => 1,
+                        Some("right") => 2,
+                        _ => 0,
+                    },
+                    reference: attrs.and_then(|a| a.attribute("TextRef")).unwrap_or(""),
+                    style: attrs.and_then(|a| a.attribute("StyleRef")).unwrap_or(""),
+                }
+            })
+            .collect();
+        // the look of a line: its alignment and type
+        let type_key = |l: &Line| {
+            let ty = type_of(l.reference);
+            let get = |tag: &str| ty.and_then(|t| child_text(t, tag)).unwrap_or("");
+            (l.align, get("fifontFamilyName").to_string(), get("fifontStyle").to_string(), pixel_size(ty), get("txSCapsOn") == "true")
         };
-        let reference = first.descendants().find(|n| n.has_tag_name("CharacterAttributes")).and_then(|a| a.attribute("TextRef")).unwrap_or("");
-        let ty = type_of(reference);
-        let style_ref = first.descendants().find(|n| n.has_tag_name("CharacterAttributes")).and_then(|a| a.attribute("StyleRef")).unwrap_or("");
-        let (strokes, shadow, fill) = look_of(style_ref, reference);
-        let get = |tag: &str| ty.and_then(|t| child_text(t, tag)).unwrap_or("");
-        let baseline = child(*first, "BaseProperties").and_then(|b| child_f64(b, "txBase")).or_else(|| at("Position", "y")).unwrap_or(0.0);
-        blocks.push(Block {
-            text,
-            x: match align {
-                1 => bx + bw / 2.0,
-                2 => bx + bw,
-                _ => bx,
-            },
-            baseline,
-            align,
-            font: get("fifontFamilyName").to_string(),
-            style: get("fifontStyle").to_string(),
-            size: get("size").parse::<f64>().ok().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(100.0),
-            small_caps: get("txSCapsOn") == "true",
-            fill,
-            strokes,
-            shadow,
-        });
+        let mut i = 0;
+        while i < lines.len() && blocks.len() < MAX_BLOCKS {
+            let Some(first) = lines.get(i).filter(|l| !l.text.trim().is_empty()) else {
+                i += 1;
+                continue;
+            };
+            let key = type_key(first);
+            // up to the next line of another look (blank lines belong to the run, they keep the pitch)
+            let mut end = i + 1;
+            let mut last_text = i;
+            while let Some(l) = lines.get(end) {
+                if l.text.trim().is_empty() {
+                    end += 1;
+                } else if l.reference.is_empty() || type_key(l) == key {
+                    last_text = end;
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            let run = lines.get(i..=last_text).unwrap_or_default();
+            let Some(last_line) = run.last() else { break };
+            let pitch = (run.len() > 1).then(|| (last_line.base - first.base) / (run.len() - 1) as f64).filter(|p| *p > 0.0);
+            let ty = type_of(first.reference);
+            let get = |tag: &str| ty.and_then(|t| child_text(t, tag)).unwrap_or("");
+            let (strokes, shadow, fill) = look_of(first.style, first.reference);
+            extent = extent.max(last_line.base);
+            blocks.push(Block {
+                text: run.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"),
+                x: match first.align {
+                    1 => bx + bw / 2.0,
+                    2 => bx + bw,
+                    _ => bx,
+                },
+                baseline: first.base,
+                pitch,
+                align: first.align,
+                font: get("fifontFamilyName").to_string(),
+                style: get("fifontStyle").to_string(),
+                size: pixel_size(ty),
+                small_caps: get("txSCapsOn") == "true",
+                fill,
+                strokes,
+                shadow,
+            });
+            i = end;
+        }
     }
-    (!blocks.is_empty()).then_some(Title { width, height, blocks })
+    let motion = desc("Motion_Settings");
+    let flag = |tag: &str| motion.and_then(|m| child_text(m, tag)) == Some("true");
+    (!blocks.is_empty()).then_some(Title { width, height, blocks, extent, start_on_screen: flag("Start_on_Screen"), end_off_screen: flag("End_off_Screen") })
 }
 
 #[cfg(test)]
@@ -318,6 +386,32 @@ mod tests {
         let s = b.shadow.as_ref().expect("a shadow");
         assert_eq!((s.angle, s.distance, s.softness), (315.0, 8.0, 40.0));
         assert!((s.colour[3] - 0.25).abs() < 1e-6, "75 % transparent is 25 % opaque");
+    }
+
+    #[test]
+    fn rolling_credits_become_runs_at_their_line_pitch() {
+        let line = |base: u32, text: &str, align: &str| {
+            format!(
+                r#"<TextLine><BaseProperties><txBase>{base}</txBase></BaseProperties><Alignment>{align}</Alignment><TRString>{text}</TRString><RunLengthEncodedCharacterAttributes><CharacterAttributes RunCount="1" TextRef="4096"/></RunLengthEncodedCharacterAttributes></TextLine>"#
+            )
+        };
+        let lines = [line(900, "Cast", "left"), line(1000, "", "left"), line(1100, "Crew", "left"), line(1200, "Thanks", "right")].concat();
+        let layout = LAYOUT
+            .replace("<Alignment>right</Alignment><TRString>Hello</TRString>", "")
+            .replace(
+                r#"<TextLine><BaseProperties><txBase>550</txBase></BaseProperties>"#,
+                &format!("{lines}<TextLine><BaseProperties><txBase>550</txBase></BaseProperties>"),
+            )
+            .replace("<Layers>", "<Motion_Settings><Start_on_Screen>true</Start_on_Screen><End_off_Screen>true</End_off_Screen></Motion_Settings><Layers>");
+        let xml = media(&layout);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let t = read(doc.root_element()).expect("a title");
+        assert!(t.is_roll(), "text runs below the 1080 px layout");
+        assert!(t.start_on_screen && t.end_off_screen);
+        let first = &t.blocks[0];
+        // a blank line keeps the pitch inside its run; another alignment starts another run
+        assert_eq!((first.text.as_str(), first.baseline, first.pitch, first.align), ("Cast\n\nCrew", 900.0, Some(100.0), 0));
+        assert_eq!(t.blocks[1].align, 2);
     }
 
     #[test]

@@ -587,8 +587,8 @@ impl<'a> Imp<'a, '_> {
         }
         if let Some(title) = &title {
             self.titles_read += 1;
-            self.rolls += usize::from(title.height > f64::from(frame.h) * 1.25);
-            ti.effects.extend(title_layers(title, frame));
+            self.rolls += usize::from(title.is_roll());
+            ti.effects.extend(title_layers(title, frame, ti.duration));
             filmcraft_project::graphic::ensure_layer_uids(&mut ti.effects);
         }
         let src = self.source_size(item).unwrap_or((frame.w, frame.h));
@@ -872,7 +872,7 @@ impl<'a> Imp<'a, '_> {
         say(
             self.report,
             self.rolls,
-            "{n} of those are rolling credits: Premiere scrolls them up the screen over the clip, which is not imported, so their text sits where it starts on a tall canvas",
+            "{n} of those are rolling credits: they scroll up over the clip at a steady speed (Premiere's roll ease and pre and post roll are not imported)",
         );
         say(
             self.report,
@@ -897,7 +897,7 @@ fn label_of(name: &str) -> Option<Label> {
 }
 
 /// The text layers of a title, positioned for a frame of `frame`'s size (the layout's pixels scaled to it).
-fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_project::EffectInstance> {
+fn title_layers(title: &prproj_title::Title, frame: Frame, duration: Tick) -> Vec<filmcraft_project::EffectInstance> {
     let (sx, sy) = (f64::from(frame.w) / title.width, f64::from(frame.h) / title.height);
     let set = |e: &mut filmcraft_project::EffectInstance, id: &str, v: ParamValue| {
         e.params.insert(id.to_string(), Param::new(v));
@@ -911,9 +911,25 @@ fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_proj
                 set(&mut e, "font", ParamValue::Text(b.font.clone()));
             }
             if !b.style.is_empty() {
-                set(&mut e, "style", ParamValue::Text(b.style.clone()));
+                set(&mut e, "font_style", ParamValue::Text(b.style.clone()));
             }
             set(&mut e, "align", ParamValue::Choice(b.align));
+            // lines at a pitch: our leading is added to the font's own line height (taken as 1.2 times its size)
+            if let Some(pitch) = b.pitch {
+                set(&mut e, "leading", ParamValue::Float((pitch - 1.2 * b.size) * sy));
+            }
+            if title.is_roll() {
+                // a roll scrolls up the screen over the clip: the layout starts on screen (or just below it) and ends with its last
+                // line off the top (or at the bottom)
+                let (x, y) = (b.x * sx, b.baseline * sy);
+                let extent = (title.extent + 0.3 * b.size) * sy;
+                let from = if title.start_on_screen { 0.0 } else { f64::from(frame.h) };
+                let to = if title.end_off_screen { -extent } else { f64::from(frame.h) - extent };
+                let mut p = Param::new(ParamValue::Vec2(Vec2::new(x, y + from)));
+                p.keyframes =
+                    vec![Keyframe::new(Tick::ZERO, ParamValue::Vec2(Vec2::new(x, y + from))), Keyframe::new(duration, ParamValue::Vec2(Vec2::new(x, y + to)))];
+                e.params.insert("position".to_string(), p);
+            }
             if b.small_caps {
                 set(&mut e, "caps", ParamValue::Choice(2));
             }
