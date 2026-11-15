@@ -481,3 +481,136 @@ fn previews_of_large_sequences_are_rendered_at_hd_size() {
     assert_eq!((f.width, f.height), (1920, 1080));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Renders frames of the rolling-credits title imported from the user's Title Import project and reports how much is drawn.
+#[test]
+#[ignore = "reads a local project"]
+fn rolling_credits_render_probe() {
+    for min_layers in [1usize, 5] {
+        let path = r"G:\REK Video Clipper Test\Project Files\Title Import test.prproj";
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let (imp, _) = filmcraft_interchange::import(&bytes, filmcraft_interchange::Format::Prproj, None).unwrap();
+        let project = Arc::new(imp.project);
+        for sid in &imp.sequences {
+            let seq = project.sequence(*sid).unwrap();
+            for t in &seq.video_tracks {
+                for c in &t.items {
+                    let layers = c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).count();
+                    if layers < min_layers {
+                        continue;
+                    }
+                    let provider = |_id: filmcraft_project::ItemId| -> Option<filmcraft_media::SharedSource> { None };
+                    for frac in [0.0, 0.25, 0.5, 0.9] {
+                        let at = Tick(c.start.0 + (c.duration.0 as f64 * frac) as i64 + 1);
+                        let (w, h, px) = filmcraft_render::render_sequence_rgba8(
+                            &project,
+                            *sid,
+                            at,
+                            filmcraft_render::RenderOptions { scale: 0.25, ..Default::default() },
+                            &provider,
+                        );
+                        let lit = px.as_chunks::<4>().0.iter().filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 60).count();
+                        println!("ROLLPROBE {} layers at {:.0}%: {w}x{h}, {:.2}% of pixels lit", layers, frac * 100.0, lit as f64 * 100.0 / (w * h) as f64);
+                    }
+                    // the first layers' text and position at the middle of the clip
+                    for e in c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).take(3) {
+                        let mid = e.params.get("position").map(|p| format!("{:?}", p.value_at(Tick(c.duration.0 / 2)))).unwrap_or_default();
+                        println!(
+                            "ROLLPROBE layer pos@mid {mid} size {:?} text {:?}",
+                            e.params.get("size").map(|p| &p.value),
+                            e.params.get("text").map(|p| format!("{:?}", p.value).chars().take(40).collect::<String>())
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "reads a local project"]
+fn rolling_credits_variants_probe() {
+    let path = r"G:\REK Video Clipper Test\Project Files\Title Import test.prproj";
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let (imp, _) = filmcraft_interchange::import(&bytes, filmcraft_interchange::Format::Prproj, None).unwrap();
+    let provider = |_id: filmcraft_project::ItemId| -> Option<filmcraft_media::SharedSource> { None };
+    for variant in ["as imported", "no position keyframes", "no leading", "first layer only", "no stroke/shadow"] {
+        let mut p = imp.project.clone();
+        let mut target = None;
+        for sid in &imp.sequences {
+            let Some(seq) = p.sequence_mut(*sid) else { continue };
+            for t in seq.all_tracks_mut() {
+                for c in &mut t.items {
+                    let layers = c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).count();
+                    if layers < 5 {
+                        continue;
+                    }
+                    match variant {
+                        "no position keyframes" => c.effects.iter_mut().filter(|e| filmcraft_project::graphic::is_layer(e)).for_each(|e| {
+                            if let Some(pos) = e.params.get_mut("position") {
+                                pos.keyframes.clear();
+                            }
+                        }),
+                        "no leading" => c.effects.iter_mut().filter(|e| filmcraft_project::graphic::is_layer(e)).for_each(|e| {
+                            e.params.remove("leading");
+                        }),
+                        "first layer only" => {
+                            let mut seen = false;
+                            c.effects.retain(|e| !filmcraft_project::graphic::is_layer(e) || !std::mem::replace(&mut seen, true));
+                        }
+                        "no stroke/shadow" => c.effects.iter_mut().filter(|e| filmcraft_project::graphic::is_layer(e)).for_each(|e| {
+                            for k in ["stroke", "stroke2", "shadow"] {
+                                e.params.remove(k);
+                            }
+                        }),
+                        _ => {}
+                    }
+                    target = Some((*sid, c.start));
+                }
+            }
+        }
+        let Some((sid, start)) = target else { return };
+        let at = Tick(start.0 + 3 * TICKS_PER_SECOND);
+        let (w, h, px) = filmcraft_render::render_sequence_rgba8(&p, sid, at, filmcraft_render::RenderOptions { scale: 0.25, ..Default::default() }, &provider);
+        let lit = px.as_chunks::<4>().0.iter().filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 60).count();
+        println!("VARIANT {variant}: {:.2}% lit at 3 s", lit as f64 * 100.0 / (w * h) as f64);
+    }
+}
+
+#[test]
+#[ignore = "reads a local project"]
+fn rolling_credits_eval_probe() {
+    let path = r"G:\REK Video Clipper Test\Project Files\Title Import test.prproj";
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let (imp, _) = filmcraft_interchange::import(&bytes, filmcraft_interchange::Format::Prproj, None).unwrap();
+    for sid in &imp.sequences {
+        for t in &imp.project.sequence(*sid).unwrap().video_tracks {
+            for c in &t.items {
+                let layers: Vec<_> = c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).collect();
+                if layers.len() < 5 {
+                    continue;
+                }
+                let e = layers[0];
+                let p = e.params.get("position").unwrap();
+                println!("EVAL clip source_in {:.2}s speed {} dur {:.1}s", c.source_in.seconds(), c.speed, c.duration.seconds());
+                println!(
+                    "EVAL keyframes {:?}",
+                    p.keyframes.iter().map(|k| (k.time.0, format!("{:?}", k.value), format!("{:?}", k.interp))).collect::<Vec<_>>()
+                );
+                for secs in [0.0, 3.0, 20.0] {
+                    let t = Tick::from_seconds_f64(secs);
+                    let spec = filmcraft_project::graphic::eval_layer(e, t, (3840, 2160)).unwrap();
+                    println!(
+                        "EVAL t={secs}: value_at {:?} spec.position {:?} enabled {} opacity {}",
+                        p.value_at(t),
+                        spec.transform.position,
+                        spec.enabled,
+                        spec.transform.opacity
+                    );
+                }
+                return;
+            }
+        }
+    }
+}

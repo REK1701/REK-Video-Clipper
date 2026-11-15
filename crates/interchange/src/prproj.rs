@@ -587,6 +587,8 @@ impl<'a> Imp<'a, '_> {
         }
         if let Some(title) = &title {
             self.titles_read += 1;
+            // a graphic has no source time: Premiere starts a title one hour in, which would put every keyframe of the layers past their end
+            ti.source_in = Tick::ZERO;
             self.rolls += usize::from(title.is_roll());
             ti.effects.extend(title_layers(title, frame, ti.duration));
             filmcraft_project::graphic::ensure_layer_uids(&mut ti.effects);

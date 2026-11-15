@@ -412,6 +412,7 @@ fn real_project_rolls() {
                 if moving == 0 {
                     continue;
                 }
+                assert_eq!(c.source_in, filmcraft_time::Tick::ZERO, "a title is a graphic: its layers animate in clip time");
                 let e = layers[0];
                 let get = |k: &str| e.params.get(k).map(|p| format!("{:?}", p.value)).unwrap_or_default();
                 let kf = e
@@ -435,4 +436,33 @@ fn real_project_rolls() {
         "report: {:?}",
         report.entries.iter().filter(|e| e.message.contains("title") || e.message.contains("roll")).map(|e| e.message.clone()).collect::<Vec<_>>()
     );
+}
+
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_title_motion() {
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Title Import test.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let (imp, _) = import(&bytes, Format::Prproj, None).unwrap();
+    for s in &imp.sequences {
+        let seq = imp.project.sequence(*s).unwrap();
+        for t in &seq.video_tracks {
+            for c in &t.items {
+                if !matches!(imp.project.item(c.item).map(|i| &i.kind), Some(ItemKind::Graphic { .. })) {
+                    continue;
+                }
+                let m = |e: &str, k: &str| c.effect(e).and_then(|x| x.params.get(k)).map(|p| format!("{:?}", p.value)).unwrap_or("-".into());
+                println!(
+                    "TM {} @{:.1}s: pos {} scale {} rot {} opacity {} | effects {:?}",
+                    c.name,
+                    c.start.seconds(),
+                    m("motion", "position"),
+                    m("motion", "scale"),
+                    m("motion", "rotation"),
+                    m("opacity", "opacity"),
+                    c.effects.iter().map(|e| e.effect.as_str()).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
 }
