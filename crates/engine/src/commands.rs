@@ -2839,7 +2839,7 @@ fn build() -> Vec<CommandSpec> {
             "Sequence Settings…",
             ["Sequence"],
             None,
-            r#"{"width":u32?,"height":u32?,"fps":f64?,"name":str?,"sampleRate":u32?,"mix":"Stereo|Mono|5.1|Adaptive"?,"dropFrame":bool?,"maxRenderQuality":bool?,"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?,"scaleMotion":bool=false}"#,
+            r#"{"width":u32?,"height":u32?,"fps":f64?,"name":str?,"sampleRate":u32?,"mix":"Stereo|Mono|5.1|Adaptive"?,"dropFrame":bool?,"maxRenderQuality":bool?,"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?,"scaleMotion":bool=false,"convertTracks":bool=false}"#,
             has_seq,
             |s, p| {
                 const CMD: &str = "sequence.settings";
@@ -2859,7 +2859,9 @@ fn build() -> Vec<CommandSpec> {
                     return Err(bad(CMD, format!("drop-frame timecode needs a 29.97, 59.94 or 119.88 fps timebase, not {rate}")));
                 }
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
+                let convert_tracks = bool_p(p, "convertTracks").unwrap_or(false);
                 let p = p.clone();
+                let mut converted = 0usize;
                 let scaled = s.edit("Sequence Settings", |pr, _| {
                     if let Some(n) = str_p(&p, "name") {
                         pr.item_mut(id).ok_or(EngineError::NoSequence)?.name = n.to_string();
@@ -2880,6 +2882,9 @@ fn build() -> Vec<CommandSpec> {
                     }
                     if let Some(m) = mix {
                         q.settings.audio_master = m;
+                        if convert_tracks {
+                            converted = edit::audio_format::convert_tracks(q, m);
+                        }
                     }
                     if let Some(df) = drop_frame {
                         q.settings.drop_frame = df;
@@ -2902,7 +2907,7 @@ fn build() -> Vec<CommandSpec> {
                     let new_size = (q.settings.width, q.settings.height);
                     Ok(if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 })
                 })?;
-                Ok(json!({"scaledClips": scaled}))
+                Ok(json!({"scaledClips": scaled, "convertedTracks": converted}))
             }
         ),
         cmd!("sequence.renderEffectsInToOut", "Render Effects In to Out", ["Sequence"], Some("Enter"), r#"{"wait":bool=false}"#, has_seq, |s, p| {

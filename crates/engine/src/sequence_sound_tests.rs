@@ -172,3 +172,23 @@ fn a_sequence_made_from_a_5_1_sequence_has_a_5_1_track_and_plays_all_six_channel
     let (master, tracks, _) = shape(&s);
     assert_eq!((master, tracks), (AudioChannels::Stereo, vec![AudioChannels::Stereo]));
 }
+
+#[test]
+fn changing_the_channel_format_of_a_sequence_can_convert_its_tracks_too() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"mix": "Stereo", "audio": 3, "trackTypes": ["standard", "mono", "standard"]})).unwrap();
+    // only the Mix changes unless the tracks are asked for (as before)
+    s.execute("sequence.settings", json!({"mix": "5.1"})).unwrap();
+    let (master, tracks, _) = shape(&s);
+    assert_eq!(master, AudioChannels::Surround51);
+    assert_eq!(tracks, vec![AudioChannels::Stereo, AudioChannels::Mono, AudioChannels::Stereo]);
+    let r = s.execute("sequence.settings", json!({"mix": "Stereo", "convertTracks": true})).unwrap();
+    assert_eq!(r["convertedTracks"], json!(1), "the mono track is stereo now, the others already were");
+    let r = s.execute("sequence.settings", json!({"mix": "5.1", "convertTracks": true})).unwrap();
+    assert_eq!(r["convertedTracks"], json!(3));
+    let (master, tracks, _) = shape(&s);
+    assert_eq!((master, tracks), (AudioChannels::Surround51, vec![AudioChannels::Surround51; 3]));
+    // and it is one step to undo
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape(&s).1, vec![AudioChannels::Stereo; 3]);
+}

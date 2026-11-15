@@ -279,6 +279,8 @@ fn changes(d: &SequenceSettingsDraft, cur: &SequenceSettings, cur_name: &str) ->
     }
     if d.mix != mix_name(cur.audio_master) {
         p.insert("mix".into(), json!(d.mix));
+        // (the sequence already has sound: its tracks take the new format too, clips are played as the tracks they are on)
+        p.insert("convertTracks".into(), json!(true));
     }
     if d.sample_rate != cur.sample_rate {
         p.insert("sampleRate".into(), json!(d.sample_rate));
@@ -432,6 +434,10 @@ fn general(ui: &mut egui::Ui, d: &mut SequenceSettingsDraft, cur: &SequenceSetti
             };
             fixed_combo(ui, elems, "channels", n, 60.0, NOT_YET);
         });
+        // (a sequence that is open: its audio tracks, and the clips on them, take the new format with it)
+        if d.mix != mix_name(cur.audio_master) && !d.new_sequence && d.mix != "Adaptive" {
+            ui.label(egui::RichText::new(tl!("The audio tracks of this sequence change to this format; the clips on them are converted to match.")).weak());
+        }
         row(ui, label_w, "Sample Rate:", true, |ui| {
             let mut rates = SAMPLE_RATES.to_vec();
             if !rates.contains(&d.sample_rate) {
