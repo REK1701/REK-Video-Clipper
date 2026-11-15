@@ -101,6 +101,47 @@ fn adding_text_to_a_title_selects_it_and_shows_its_text() {
     assert_eq!(d.label_of("titler.text").as_deref(), Some("New text"), "{:?}", d.elements("titler."));
 }
 
+/// Ctrl+Z and Ctrl+Shift+Z work in the designer on a new title (made in a private copy), and never undo past the title as it opened.
+#[test]
+fn undo_and_redo_work_in_the_designer_on_a_new_title() {
+    let mut d = Driver::demo();
+    d.call("ui.menu.invoke", json!({"command": "rek.titler.dialog", "params": {}}));
+    d.frames(6);
+    d.call("ui.click", json!({"id": "titler.addText"}));
+    d.frames(6);
+    assert_eq!(d.label_of("titler.text").as_deref(), Some("New text"));
+    d.call("ui.key", json!({"key": "Ctrl+Z"}));
+    d.frames(6);
+    // (the added text is gone, so nothing is picked and there is no Text field)
+    assert_eq!(d.label_of("titler.text"), None, "undo took the added text away");
+    assert!(d.label_of("titler.picture").is_some(), "the designer is still open on its title");
+    d.call("ui.key", json!({"key": "Ctrl+Z"}));
+    d.frames(6);
+    assert!(d.label_of("titler.picture").is_some(), "a second undo does not remove the title itself (nothing to undo)");
+    d.call("ui.key", json!({"key": "Ctrl+Shift+Z"}));
+    d.frames(6);
+    assert!(d.label_of("titler.picture").is_some(), "redo leaves the designer working");
+}
+
+/// On a title of the Timeline the keys undo the project's own steps.
+#[test]
+fn undo_works_in_the_designer_on_a_timeline_title() {
+    let mut d = Driver::demo();
+    let clip = two_objects(&mut d);
+    let count = |d: &mut Driver| d.exec("graphics.list", json!({"clip": clip}))["layers"].as_array().unwrap().len();
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(3);
+    d.call("ui.key", json!({"key": "Ctrl+D"}));
+    d.frames(3);
+    assert_eq!(count(&mut d), 3);
+    d.call("ui.key", json!({"key": "Ctrl+Z"}));
+    d.frames(3);
+    assert_eq!(count(&mut d), 2, "Ctrl+Z undoes the duplicate");
+    d.call("ui.key", json!({"key": "Ctrl+Y"}));
+    d.frames(3);
+    assert_eq!(count(&mut d), 3, "Ctrl+Y redoes it");
+}
+
 #[test]
 fn a_title_picked_on_the_timeline_shows_its_text_when_the_designer_opens() {
     let mut d = Driver::demo();

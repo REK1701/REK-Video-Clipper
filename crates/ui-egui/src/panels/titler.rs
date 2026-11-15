@@ -206,6 +206,8 @@ fn begin(app: &mut FilmcraftApp, item: Option<filmcraft_project::ItemId>) {
         {
             sc.baseline = layers;
         }
+        // (undo in the designer goes back to the title as it opened, never to before it existed)
+        app.session.history.clear();
         Ok(clip)
     });
     match made {
@@ -1005,6 +1007,18 @@ pub(crate) fn designer_keys(app: &mut FilmcraftApp, ctx: &egui::Context) {
 fn designer_keys_in(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !app.rek.titler.open || app.ui.gfx_edit.is_some() || ctx.memory(|m| m.focused().is_some()) {
         return;
+    }
+    // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo and redo what was done in the designer: its own history when it works in a private
+    // copy, the project's when it edits a Timeline title. (The designer is its own window, so the main window's shortcuts never see these.)
+    let (undo, redo) = ctx.input_mut(|i| {
+        let redo = i.consume_key(egui::Modifiers { command: true, shift: true, ..Default::default() }, egui::Key::Z)
+            || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+        (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z), redo)
+    });
+    for (go, cmd) in [(undo, "edit.undo"), (redo, "edit.redo")] {
+        if go && let Err(e) = app.session.execute(cmd, json!({})) {
+            app.ui.status = e.to_string();
+        }
     }
     let Some((clip, it)) = selected_graphic(app) else { return };
     let n = layer_indices(&it.effects).len();
