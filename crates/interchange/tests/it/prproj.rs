@@ -325,3 +325,39 @@ fn hostile_project_files_never_panic() {
         let _ = import(&MINI.as_bytes()[..n], Format::Prproj, None);
     }
 }
+
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_titles() {
+    let path = r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj";
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for s in &imp.sequences {
+        let seq = imp.project.sequence(*s).unwrap();
+        for t in &seq.video_tracks {
+            for c in &t.items {
+                if !matches!(imp.project.item(c.item).map(|i| &i.kind), Some(ItemKind::Graphic { .. })) {
+                    continue;
+                }
+                for e in c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)) {
+                    let get = |k: &str| e.params.get(k).map(|p| format!("{:?}", p.value)).unwrap_or_default();
+                    let line = format!(
+                        "{} | font {} {} | size {} | align {} | pos {} | fill {}",
+                        get("text"),
+                        get("font"),
+                        get("style"),
+                        get("size"),
+                        get("align"),
+                        get("position"),
+                        get("fill_color")
+                    );
+                    if seen.insert(line.clone()) {
+                        println!("TITLE {line}");
+                    }
+                }
+            }
+        }
+    }
+    println!("title report: {:?}", report.entries.iter().filter(|e| e.message.contains("title")).map(|e| e.message.clone()).collect::<Vec<_>>());
+}

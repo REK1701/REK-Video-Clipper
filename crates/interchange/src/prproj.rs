@@ -36,6 +36,7 @@ use crate::common::{
     transition_effect,
 };
 use crate::fcp7::lumetri_param;
+use crate::prproj_title;
 use crate::xml::{child, child_bool, child_f64, child_i64, child_text, children, elements, path_text};
 use crate::{Error, Format, ImportOptions, Imported, Report, Result};
 
@@ -155,6 +156,9 @@ struct Imp<'a, 'r> {
     /// Sequences met in the bins, to read once every media item is in its bin.
     pending: Vec<(N<'a>, Option<BinId>)>,
     adjustment: HashMap<(u32, u32), ItemId>,
+    /// The graphic source (a transparent canvas) the titles of a frame size are clips of.
+    graphic_items: HashMap<(u32, u32), ItemId>,
+    titles_read: usize,
     titles: usize,
     comps: usize,
     mattes: usize,
@@ -179,6 +183,8 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         in_progress: HashSet::new(),
         pending: Vec::new(),
         adjustment: HashMap::new(),
+        graphic_items: HashMap::new(),
+        titles_read: 0,
         titles: 0,
         comps: 0,
         mattes: 0,
@@ -544,10 +550,18 @@ impl<'a> Imp<'a, '_> {
         }
 
         let adjustment = kind == TrackKind::Video && self.is_adjustment(clip, &name);
+        // a legacy title whose text can be read becomes a graphic clip with that text on it
+        let source = if adjustment { None } else { Some(self.source(clip)?) };
+        let title = match &source {
+            Some(Source::Media(m)) if kind == TrackKind::Video && child_text(*m, "ImplementationID") == Some(IMPL_TITLE) => prproj_title::read(*m),
+            _ => None,
+        };
         let item = if adjustment {
             self.adjustment_layer(frame)
+        } else if title.is_some() {
+            self.graphic_source(frame)
         } else {
-            match self.source(clip)? {
+            match source? {
                 Source::Sequence(s) => self.sequence(s, None)?,
                 Source::Media(m) => self.media_item(m, &name, None, Some(frame))?,
             }
@@ -567,6 +581,11 @@ impl<'a> Imp<'a, '_> {
         }
         if kind == TrackKind::Audio {
             self.audio_details(&mut ti, clip, item);
+        }
+        if let Some(title) = &title {
+            self.titles_read += 1;
+            ti.effects.extend(title_layers(title, frame));
+            filmcraft_project::graphic::ensure_layer_uids(&mut ti.effects);
         }
         let src = self.source_size(item).unwrap_or((frame.w, frame.h));
         self.components(&mut ti, cti, kind, frame, src);
@@ -601,6 +620,16 @@ impl<'a> Imp<'a, '_> {
         let Some(Source::Media(m)) = self.source(clip) else { return false };
         let black = child_text(m, "FilePath").and_then(|p| p.parse::<u32>().ok()).is_some_and(|c| &c.to_be_bytes() == b"BLAK");
         black && name.trim().to_ascii_lowercase().starts_with("adjustment layer")
+    }
+
+    /// The graphic source of a frame size: the transparent canvas titles are clips of.
+    fn graphic_source(&mut self, frame: Frame) -> ItemId {
+        if let Some(id) = self.graphic_items.get(&(frame.w, frame.h)) {
+            return *id;
+        }
+        let id = self.b.p.add_item("Graphic", Label::Rose, ItemKind::Graphic { width: frame.w, height: frame.h, rate: frame.rate }, None);
+        self.graphic_items.insert((frame.w, frame.h), id);
+        id
     }
 
     fn adjustment_layer(&mut self, frame: Frame) -> ItemId {
@@ -838,6 +867,11 @@ impl<'a> Imp<'a, '_> {
         };
         say(
             self.report,
+            self.titles_read,
+            "{n} Premiere title(s) came in as editable text (text, font, size, alignment, position and fill colour); their shadows, outlines, gradients and textures were not read",
+        );
+        say(
+            self.report,
             self.titles,
             "{n} Premiere title(s) cannot be read from a project file; they came in as empty transparent clips named after the title",
         );
@@ -851,4 +885,31 @@ impl<'a> Imp<'a, '_> {
 fn label_of(name: &str) -> Option<Label> {
     let n = name.strip_prefix("BE.Prefs.LabelColors.")?.parse::<usize>().ok()?;
     Label::ALL.get(n).copied()
+}
+
+/// The text layers of a title, positioned for a frame of `frame`'s size (the layout's pixels scaled to it).
+fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_project::EffectInstance> {
+    let (sx, sy) = (f64::from(frame.w) / title.width, f64::from(frame.h) / title.height);
+    let set = |e: &mut filmcraft_project::EffectInstance, id: &str, v: ParamValue| {
+        e.params.insert(id.to_string(), Param::new(v));
+    };
+    title
+        .blocks
+        .iter()
+        .map(|b| {
+            let mut e = filmcraft_project::graphic::new_text_layer(&b.text, Vec2::new(b.x * sx, b.baseline * sy), b.size * sy);
+            if !b.font.is_empty() {
+                set(&mut e, "font", ParamValue::Text(b.font.clone()));
+            }
+            if !b.style.is_empty() {
+                set(&mut e, "style", ParamValue::Text(b.style.clone()));
+            }
+            set(&mut e, "align", ParamValue::Choice(b.align));
+            if b.small_caps {
+                set(&mut e, "caps", ParamValue::Choice(2));
+            }
+            set(&mut e, "fill_color", ParamValue::Color(b.fill));
+            e
+        })
+        .collect()
 }
