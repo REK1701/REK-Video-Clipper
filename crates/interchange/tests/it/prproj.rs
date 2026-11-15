@@ -408,10 +408,10 @@ fn real_project_rolls() {
                     continue;
                 }
                 let layers: Vec<_> = c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).collect();
-                let moving = layers.iter().filter(|e| e.params.get("position").is_some_and(|p| p.is_animated())).count();
-                if moving == 0 {
+                let Some(roll) = c.graphic.as_ref().map(|g| g.roll.clone()).filter(|r| r.mode == filmcraft_project::graphic_design::RollMode::Roll) else {
                     continue;
-                }
+                };
+                let moving = layers.len();
                 assert_eq!(c.source_in, filmcraft_time::Tick::ZERO, "a title is a graphic: its layers animate in clip time");
                 let e = layers[0];
                 let get = |k: &str| e.params.get(k).map(|p| format!("{:?}", p.value)).unwrap_or_default();
@@ -421,7 +421,7 @@ fn real_project_rolls() {
                     .map(|p| p.keyframes.iter().map(|k| format!("{:.1}s {:?}", k.time.seconds(), k.value)).collect::<Vec<_>>().join(" -> "))
                     .unwrap_or_default();
                 println!(
-                    "ROLL clip {:.1}s: {} layers ({moving} moving); first: size {} leading {} font {} {} | {kf}",
+                    "ROLL clip {:.1}s: {} layers (roll {roll:?}, {moving} static); first: size {} leading {} font {} {} | {kf}",
                     c.duration.seconds(),
                     layers.len(),
                     get("size"),

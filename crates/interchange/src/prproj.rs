@@ -159,7 +159,7 @@ struct Imp<'a, 'r> {
     /// The graphic source (a transparent canvas) the titles of a frame size are clips of.
     graphic_items: HashMap<(u32, u32), ItemId>,
     titles_read: usize,
-    /// Titles on a canvas much taller than the frame (rolling credits): placed, not scrolled.
+    /// Rolling credits (a title whose text runs past its canvas).
     rolls: usize,
     titles: usize,
     comps: usize,
@@ -590,7 +590,23 @@ impl<'a> Imp<'a, '_> {
             // a graphic has no source time: Premiere starts a title one hour in, which would put every keyframe of the layers past their end
             ti.source_in = Tick::ZERO;
             self.rolls += usize::from(title.is_roll());
-            ti.effects.extend(title_layers(title, frame, ti.duration));
+            if title.is_roll() {
+                // the designer's own Roll title type: the layers keep their layout, the clip rolls them up the screen
+                let frames = |n: f64| frame.rate.tick_of(n.max(0.0).round() as i64);
+                ti.graphic = Some(Box::new(filmcraft_project::graphic_design::GraphicMeta {
+                    roll: filmcraft_project::graphic_design::Roll {
+                        mode: filmcraft_project::graphic_design::RollMode::Roll,
+                        start_off_screen: !title.start_on_screen,
+                        end_off_screen: title.end_off_screen,
+                        preroll: frames(title.pre_roll),
+                        postroll: frames(title.post_roll),
+                        ease_in: frames(title.ease_in),
+                        ease_out: frames(title.ease_out),
+                    },
+                    ..Default::default()
+                }));
+            }
+            ti.effects.extend(title_layers(title, frame));
             filmcraft_project::graphic::ensure_layer_uids(&mut ti.effects);
         }
         let src = self.source_size(item).unwrap_or((frame.w, frame.h));
@@ -874,7 +890,7 @@ impl<'a> Imp<'a, '_> {
         say(
             self.report,
             self.rolls,
-            "{n} of those are rolling credits: they scroll up over the clip at a steady speed (Premiere's roll ease and pre and post roll are not imported)",
+            "{n} of those are rolling credits: they came in as a Roll title (Title type in the designer) with Premiere's start, end, pre-roll, post-roll and ease settings",
         );
         say(
             self.report,
@@ -899,7 +915,7 @@ fn label_of(name: &str) -> Option<Label> {
 }
 
 /// The text layers of a title, positioned for a frame of `frame`'s size (the layout's pixels scaled to it).
-fn title_layers(title: &prproj_title::Title, frame: Frame, duration: Tick) -> Vec<filmcraft_project::EffectInstance> {
+fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_project::EffectInstance> {
     let (sx, sy) = (f64::from(frame.w) / title.width, f64::from(frame.h) / title.height);
     let set = |e: &mut filmcraft_project::EffectInstance, id: &str, v: ParamValue| {
         e.params.insert(id.to_string(), Param::new(v));
@@ -919,18 +935,6 @@ fn title_layers(title: &prproj_title::Title, frame: Frame, duration: Tick) -> Ve
             // lines at a pitch: our leading is added to the font's own line height (taken as 1.2 times its size)
             if let Some(pitch) = b.pitch {
                 set(&mut e, "leading", ParamValue::Float((pitch - 1.2 * b.size) * sy));
-            }
-            if title.is_roll() {
-                // a roll scrolls up the screen over the clip: the layout starts on screen (or just below it) and ends with its last
-                // line off the top (or at the bottom)
-                let (x, y) = (b.x * sx, b.baseline * sy);
-                let extent = (title.extent + 0.3 * b.size) * sy;
-                let from = if title.start_on_screen { 0.0 } else { f64::from(frame.h) };
-                let to = if title.end_off_screen { -extent } else { f64::from(frame.h) - extent };
-                let mut p = Param::new(ParamValue::Vec2(Vec2::new(x, y + from)));
-                p.keyframes =
-                    vec![Keyframe::new(Tick::ZERO, ParamValue::Vec2(Vec2::new(x, y + from))), Keyframe::new(duration, ParamValue::Vec2(Vec2::new(x, y + to)))];
-                e.params.insert("position".to_string(), p);
             }
             if b.small_caps {
                 set(&mut e, "caps", ParamValue::Choice(2));

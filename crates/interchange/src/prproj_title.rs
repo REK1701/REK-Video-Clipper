@@ -82,6 +82,11 @@ pub(crate) struct Title {
     /// Roll settings: the roll starts with its top on screen / ends with its last line off the top.
     pub start_on_screen: bool,
     pub end_off_screen: bool,
+    /// Roll timing from the title's motion settings, in frames: hold before and after, ease in and out.
+    pub pre_roll: f64,
+    pub post_roll: f64,
+    pub ease_in: f64,
+    pub ease_out: f64,
 }
 
 impl Title {
@@ -296,7 +301,19 @@ pub(crate) fn read(media: Node) -> Option<Title> {
     }
     let motion = desc("Motion_Settings");
     let flag = |tag: &str| motion.and_then(|m| child_text(m, tag)) == Some("true");
-    (!blocks.is_empty()).then_some(Title { width, height, blocks, extent, start_on_screen: flag("Start_on_Screen"), end_off_screen: flag("End_off_Screen") })
+    let number = |tag: &str| motion.and_then(|m| child_f64(m, tag)).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+    (!blocks.is_empty()).then_some(Title {
+        width,
+        height,
+        blocks,
+        extent,
+        start_on_screen: flag("Start_on_Screen"),
+        end_off_screen: flag("End_off_Screen"),
+        pre_roll: number("Pre_Roll"),
+        post_roll: number("Post_Roll"),
+        ease_in: number("Ease_In"),
+        ease_out: number("Ease_Out"),
+    })
 }
 
 #[cfg(test)]
