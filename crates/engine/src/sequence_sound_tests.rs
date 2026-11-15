@@ -194,12 +194,11 @@ fn changing_the_channel_format_of_a_sequence_can_convert_its_tracks_too() {
 }
 
 /// Converting the sequence to 5.1 remaps the clips on its tracks like Modify > Audio Channels: a stereo clip gets its six channels
-/// (front pair, the rest silent), a mono one sits in the centre, a 5.1 file is left; going back to stereo undoes it, and one undo
-/// step puts the clips back too.
+/// with sound on each (left on L C LFE Ls, right on R Rs), a mono one is on all six, a 5.1 file is left; going back to stereo undoes
+/// it, and one undo step puts the clips back too.
 #[test]
 fn converting_a_sequence_to_5_1_remaps_the_clips_on_it() {
-    let silent = filmcraft_project::SILENT_CHANNEL;
-    for (channels, want) in [(2u16, vec![0, 1, silent, silent, silent, silent]), (1, vec![silent, silent, 0, silent, silent, silent]), (6, vec![])] {
+    for (channels, want) in [(2u16, vec![0, 1, 0, 0, 0, 1]), (1, vec![0; 6]), (6, vec![])] {
         let mut s = Session::default();
         let item = import(&mut s, "clip.wav", channels);
         s.execute("file.newSequence", json!({"fromItem": item.0})).unwrap();
