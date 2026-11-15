@@ -47,6 +47,10 @@ pub struct TitlerUi {
     swapped: bool,
     /// How far the row of Title styles is scrolled, in points.
     style_scroll: f32,
+    /// How far the picture is scrolled down (in frame pixels) over a title taller than the frame (a roll, or a long list), and the
+    /// title it was scrolled for.
+    pub view_y: f32,
+    view_for: Option<u64>,
     /// Private copies made so far: part of the key of their pictures, so one never shows another's.
     generation: u64,
     /// Closing was asked for while the new title had changes that are not saved: say so and ask.
@@ -604,8 +608,25 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let frame = app.session.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
     let pic = crate::panels::monitor::fit(canvas.shrink(4.0), frame.0 as f32, frame.1 as f32);
     ui.painter().rect_filled(canvas, 12.0, t.monitor_bg);
+    // the wheel scrolls the picture over a title that runs past the frame (a roll, a long list): the whole of it can be reached
+    let pic_scale = pic.width() / frame.0.max(1) as f32;
+    let sel_clip = sel.as_ref().map(|(c, _)| c.0);
+    if app.rek.titler.view_for != sel_clip {
+        app.rek.titler.view_for = sel_clip;
+        app.rek.titler.view_y = 0.0;
+    }
+    let extent = sel.as_ref().and_then(|(c, _)| content_extent(app, *c, frame));
+    let (view_min, view_max) = extent.map_or((0.0, 0.0), |(lo, hi)| ((lo - 40.0).min(0.0), (hi - frame.1 as f32 + 40.0).max(0.0)));
+    if ui.rect_contains_pointer(canvas) {
+        let d = ui.input(|i| i.smooth_scroll_delta.y);
+        if d != 0.0 && pic_scale > 0.0 {
+            app.rek.titler.view_y -= d / pic_scale;
+        }
+    }
+    app.rek.titler.view_y = app.rek.titler.view_y.clamp(view_min, view_max);
+    let view = app.rek.titler.view_y.round();
     let picture = match &sel {
-        Some((clip, _)) => designer_picture(app, ui.ctx(), *clip, pic.width()),
+        Some((clip, _)) => designer_picture(app, ui.ctx(), *clip, pic.width(), view),
         None => None,
     }
     .or(app.program_pic.map(|(t, _)| t));
@@ -627,8 +648,26 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // (the designer's picture, for tests and automation: `program.picture` is the Program monitor's)
     app.auto.add("titler.picture", pic, "Title picture");
     app.gfx_authored = true;
-    crate::panels::graphics::monitor_overlay(app, ui, pic, frame);
+    // the picture is scrolled: the objects' boxes and handles are drawn where the scrolled picture has them, and only inside it
+    let scrolled = pic.translate(vec2(0.0, -view * pic_scale));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect()), |ui| {
+        ui.set_clip_rect(pic.intersect(ui.clip_rect()));
+        crate::panels::graphics::monitor_overlay(app, ui, scrolled, frame);
+    });
     app.gfx_authored = false;
+    if view_max > view_min {
+        // a thin scroll bar at the right edge of the picture
+        let span = (view_max - view_min + frame.1 as f32).max(1.0);
+        let track = Rect::from_min_max(pos2(pic.max.x - 5.0, pic.min.y + 4.0), pos2(pic.max.x - 2.0, pic.max.y - 4.0));
+        let thumb_h = track.height() * (frame.1 as f32 / span).clamp(0.05, 1.0);
+        let top = track.min.y + (track.height() - thumb_h) * ((view - view_min) / (view_max - view_min).max(1.0));
+        ui.painter().rect_filled(track, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 30));
+        ui.painter().rect_filled(
+            Rect::from_min_size(pos2(track.min.x, top), vec2(track.width(), thumb_h)),
+            2.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 140),
+        );
+    }
     {
         let hidden = app.rek.titler.backdrop_hidden;
         let eye = Rect::from_min_size(pos2(pic.max.x - 36.0, pic.min.y + 6.0), vec2(30.0, 26.0));
@@ -898,10 +937,11 @@ fn pill_at(ui: &mut egui::Ui, app: &mut FilmcraftApp, r: Rect, id: &str, label: 
 /// The picture the designer edits on: the sequence at the playhead with the open title as authored (its clip on, at full
 /// strength, with untouched Motion and Opacity and without the effects added to it). Moving or fading the title on the Timeline
 /// changes where it sits in the film, never how it is laid out in here. `None` until the first frame is drawn.
-fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, width: f32) -> Option<egui::TextureId> {
+fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, width: f32, view: f32) -> Option<egui::TextureId> {
     let hidden = app.rek.titler.backdrop_hidden;
     let seq_id = app.session.state.active_sequence?;
-    let rev = app.session.revision;
+    // (a scrolled picture is another picture: the scroll is part of what its cache is keyed by)
+    let rev = app.session.revision ^ ((view as i64 as u64 & 0xF_FFFF) << 40);
     let project = match &app.rek.titler.authored {
         Some((r, c, h, p)) if *r == rev && *c == clip.0 && *h == hidden => p.clone(),
         _ => {
@@ -914,6 +954,9 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
             let frame = (q.settings.width, q.settings.height);
             let (track, it) = q.find_item(clip).map(|(t, it)| (t, it.clone()))?;
             *q.find_item_mut(clip)?.1 = crate::panels::graphics::authored_clip(&it, frame, size);
+            if view != 0.0 {
+                shift_layers(q.find_item_mut(clip)?.1, f64::from(view), frame);
+            }
             q.track_mut(track)?.enabled = true;
             if hidden {
                 // the title alone: no other picture, no bars, timecode, scene labels or captions
@@ -992,5 +1035,31 @@ fn designer_keys_in(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Err(e) = app.session.execute(cmd, p) {
             app.ui.status = e.to_string();
         }
+    }
+}
+
+/// The top and bottom (in frame pixels) of everything the title's layers cover, at the start of the clip.
+fn content_extent(app: &FilmcraftApp, clip: ClipId, frame: (u32, u32)) -> Option<(f32, f32)> {
+    let seq = app.session.active_sequence()?;
+    let (_, it) = seq.find_item(clip)?;
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for e in it.effects.iter().filter(|e| graphic::is_layer(e)) {
+        let Some(spec) = graphic::eval_layer(e, filmcraft_time::Tick::ZERO, frame) else { continue };
+        for p in filmcraft_render::graphic_clip::layer_quad(&spec) {
+            if p.y.is_finite() {
+                lo = lo.min(p.y as f32);
+                hi = hi.max(p.y as f32);
+            }
+        }
+    }
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// Move every layer of `item` up by `dy` frame pixels (the picture scrolled down by that much).
+fn shift_layers(item: &mut filmcraft_project::TrackItem, dy: f64, frame: (u32, u32)) {
+    for e in item.effects.iter_mut().filter(|e| graphic::is_layer(e)) {
+        let Some(spec) = graphic::eval_layer(e, filmcraft_time::Tick::ZERO, frame) else { continue };
+        let p = spec.transform.position;
+        e.params.insert("position".to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(p.x, p.y - dy))));
     }
 }

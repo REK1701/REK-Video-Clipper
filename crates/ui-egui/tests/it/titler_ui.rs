@@ -635,3 +635,35 @@ fn only_title_styles_are_in_the_row() {
     assert!(d.elements("titler.savedStyle.").is_empty(), "{:?}", d.elements("titler.savedStyle."));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A title that runs past the frame (a roll, a long list) can be scrolled with the wheel over the picture, so all of it can be
+/// reached and lined up; it stops at the ends of the title.
+#[test]
+fn the_wheel_scrolls_the_designers_picture_over_a_tall_title() {
+    let mut d = Driver::demo();
+    let clip =
+        d.exec("graphics.newText", json!({"text": "Far below the frame", "seconds": 4, "position": [960.0, 5000.0], "size": 100.0}))["clip"].as_u64().unwrap();
+    open_on(&mut d, clip);
+    d.frames(6);
+    assert_eq!(d.harness.state().rek.titler.view_y, 0.0, "starts at the top");
+    let pic = d.call("ui.elements", json!({"prefix": "titler.picture"}));
+    let r: Vec<f64> = pic.as_array().unwrap()[0]["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    d.call("ui.scroll", json!({"x": x, "y": y, "dx": 0.0, "dy": -300.0}));
+    d.frames(4);
+    let first = d.harness.state().rek.titler.view_y;
+    assert!(first > 0.0, "the wheel scrolled the picture down: {first}");
+    // far past the end: stops where the title ends, not beyond
+    for _ in 0..20 {
+        d.call("ui.scroll", json!({"x": x, "y": y, "dx": 0.0, "dy": -2000.0}));
+        d.frames(2);
+    }
+    let end = d.harness.state().rek.titler.view_y;
+    assert!(end > first && end < 6000.0, "clamped at the end of the title: {end}");
+    // and back to the top
+    for _ in 0..20 {
+        d.call("ui.scroll", json!({"x": x, "y": y, "dx": 0.0, "dy": 3000.0}));
+        d.frames(2);
+    }
+    assert!(d.harness.state().rek.titler.view_y <= 0.0);
+}
