@@ -80,7 +80,8 @@ pub(crate) struct Title {
     /// The lowest baseline: a title whose text runs below the layout is a roll.
     pub extent: f64,
     /// Roll settings: the roll starts with its top on screen / ends with its last line off the top.
-    pub start_on_screen: bool,
+    /// (Premiere's `Start_on_Screen` tag, despite its name, is its "Start Off Screen" box: a default roll has both it and End Off Screen set.)
+    pub start_off_screen: bool,
     pub end_off_screen: bool,
     /// Roll timing from the title's motion settings, in frames: hold before and after, ease in and out.
     pub pre_roll: f64,
@@ -312,7 +313,7 @@ pub(crate) fn read(media: Node) -> Option<Title> {
         height,
         blocks,
         extent,
-        start_on_screen: flag("Start_on_Screen"),
+        start_off_screen: flag("Start_on_Screen"),
         end_off_screen: flag("End_off_Screen"),
         pre_roll: number("Pre_Roll"),
         post_roll: number("Post_Roll"),
@@ -430,7 +431,7 @@ mod tests {
         let doc = roxmltree::Document::parse(&xml).unwrap();
         let t = read(doc.root_element()).expect("a title");
         assert!(t.is_roll(), "text runs below the 1080 px layout");
-        assert!(t.start_on_screen && t.end_off_screen);
+        assert!(t.start_off_screen && t.end_off_screen);
         let first = &t.blocks[0];
         // a blank line keeps the pitch inside its run; another alignment starts another run
         assert_eq!((first.text.as_str(), first.baseline, first.pitch, first.align), ("Cast\n\nCrew\nThanks", 900.0, Some(100.0), 0));

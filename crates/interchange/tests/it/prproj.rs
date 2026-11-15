@@ -452,10 +452,16 @@ fn real_project_title_motion() {
                     continue;
                 }
                 let m = |e: &str, k: &str| c.effect(e).and_then(|x| x.params.get(k)).map(|p| format!("{:?}", p.value)).unwrap_or("-".into());
+                let keys = c
+                    .effect("motion")
+                    .and_then(|x| x.params.get("scale"))
+                    .map(|p| p.keyframes.iter().map(|k| format!("{:.3}s {:?}", k.time.seconds(), k.value)).collect::<Vec<_>>().join(" -> "))
+                    .unwrap_or_default();
                 println!(
-                    "TM {} @{:.1}s: pos {} scale {} rot {} opacity {} | effects {:?}",
+                    "TM {} @{:.1}s len {:.3}s: pos {} scale {} [{keys}] rot {} opacity {} | effects {:?}",
                     c.name,
                     c.start.seconds(),
+                    c.duration.seconds(),
                     m("motion", "position"),
                     m("motion", "scale"),
                     m("motion", "rotation"),

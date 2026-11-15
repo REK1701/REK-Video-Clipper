@@ -142,6 +142,8 @@ struct Par<'a> {
     first: &'a str,
     /// `Keyframes` (only when the parameter varies): `time,value,…;…`.
     keys: &'a str,
+    /// What to take off a keyframe's time to make it clip time: Premiere keeps a title's keys in its media's time, which starts an hour in.
+    base: i64,
 }
 
 struct Imp<'a, 'r> {
@@ -166,6 +168,8 @@ struct Imp<'a, 'r> {
     mattes: usize,
     lumetri_warned: bool,
     variable_speed: usize,
+    /// `Par::base` of the clip being read.
+    key_base: i64,
 }
 
 pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> Result<Imported> {
@@ -192,6 +196,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         comps: 0,
         mattes: 0,
         lumetri_warned: false,
+        key_base: 0,
         variable_speed: 0,
     };
     let Some(top) = elements(root).find(|n| n.has_tag_name("RootProjectItem")) else {
@@ -266,7 +271,7 @@ fn float_param(p: &Par, map: impl Fn(f64) -> f64) -> Option<Param> {
     let mut pr = Param::new(ParamValue::Float(map(v)));
     for (t, tok) in keyframes_of(p.keys) {
         if let Some(kv) = tok.parse::<f64>().ok().filter(|v| v.is_finite()) {
-            pr.keyframes.push(Keyframe::new(Tick(t.max(0)), ParamValue::Float(map(kv))));
+            pr.keyframes.push(Keyframe::new(Tick(t.saturating_sub(p.base).max(0)), ParamValue::Float(map(kv))));
         }
     }
     pr.keyframes.sort_by_key(|k| k.time);
@@ -281,7 +286,7 @@ fn point_param(p: &Par, map: impl Fn(f64, f64) -> Vec2) -> Option<Param> {
     let mut pr = Param::new(ParamValue::Vec2(map(x, y)));
     for (t, tok) in keyframes_of(p.keys) {
         if let Some((kx, ky)) = point_of(tok) {
-            pr.keyframes.push(Keyframe::new(Tick(t.max(0)), ParamValue::Vec2(map(kx, ky))));
+            pr.keyframes.push(Keyframe::new(Tick(t.saturating_sub(p.base).max(0)), ParamValue::Vec2(map(kx, ky))));
         }
     }
     pr.keyframes.sort_by_key(|k| k.time);
@@ -596,7 +601,7 @@ impl<'a> Imp<'a, '_> {
                 ti.graphic = Some(Box::new(filmcraft_project::graphic_design::GraphicMeta {
                     roll: filmcraft_project::graphic_design::Roll {
                         mode: filmcraft_project::graphic_design::RollMode::Roll,
-                        start_off_screen: !title.start_on_screen,
+                        start_off_screen: title.start_off_screen,
                         end_off_screen: title.end_off_screen,
                         preroll: frames(title.pre_roll),
                         postroll: frames(title.post_roll),
@@ -610,7 +615,9 @@ impl<'a> Imp<'a, '_> {
             filmcraft_project::graphic::ensure_layer_uids(&mut ti.effects);
         }
         let src = self.source_size(item).unwrap_or((frame.w, frame.h));
+        self.key_base = if title.is_some() { in_point } else { 0 };
         self.components(&mut ti, cti, kind, frame, src);
+        self.key_base = 0;
         Some(ti)
     }
 
@@ -677,7 +684,9 @@ impl<'a> Imp<'a, '_> {
                 name: child_text(p, "Name").unwrap_or(""),
                 id: child_i64(p, "ParameterID").unwrap_or(-1),
                 first: child_text(p, "StartKeyframe").unwrap_or(""),
-                keys: if child_bool(p, "IsTimeVarying").unwrap_or(false) { child_text(p, "Keyframes").unwrap_or("") } else { "" },
+                // (Premiere leaves the flag out of some parameters that do have keys: only an explicit "false" means none)
+                keys: if child_bool(p, "IsTimeVarying").unwrap_or(true) { child_text(p, "Keyframes").unwrap_or("") } else { "" },
+                base: self.key_base,
             })
             .collect()
     }
@@ -964,4 +973,26 @@ fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_proj
             e
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A title's keys are in its media's time (an hour in): they come in as clip time, and a parameter with keys and no
+    /// `IsTimeVarying` flag keeps them.
+    #[test]
+    fn a_titles_keyframes_are_clip_time() {
+        let hour = 3600 * TICKS_PER_SECOND;
+        let keys = format!("{},92.,0,0,0,0,0,0;{},100.,0,0,0,0,0,0;", hour - 914_400, hour + 5 * TICKS_PER_SECOND);
+        let par = |base| Par { name: "Scale", id: 1, first: "-91445760000000000,100.,0,0,0,0,0,0", keys: &keys, base };
+        let p = float_param(&par(hour), |v| v).expect("scale");
+        let times: Vec<i64> = p.keyframes.iter().map(|k| k.time.0).collect();
+        assert_eq!(times, vec![0, 5 * TICKS_PER_SECOND], "the first key (just before the clip) clamps to its start");
+        assert_eq!(p.value, ParamValue::Float(92.0));
+        // a clip that is not a title keeps its times as they are
+        let q = float_param(&par(0), |v| v).expect("scale");
+        assert_eq!(q.keyframes.len(), 2);
+        assert_eq!(q.keyframes.first().map(|k| k.time.0), Some(hour - 914_400));
+    }
 }
