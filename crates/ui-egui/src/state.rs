@@ -965,6 +965,9 @@ pub struct SequenceSettingsDraft {
     pub scale_motion: bool,
     pub drop_frame: bool,
     pub mix: String,
+    /// Changing the Channel Format of a sequence that is open: also convert its audio tracks and the clips on them
+    /// (the "Convert the audio in this sequence" box, ticked when the dialog opens).
+    pub convert_audio: bool,
     pub sample_rate: u32,
     pub max_render_quality: bool,
     pub working_space: String,
@@ -988,6 +991,7 @@ impl Default for SequenceSettingsDraft {
             scale_motion: true,
             drop_frame: false,
             mix: "Stereo".into(),
+            convert_audio: true,
             sample_rate: 48_000,
             max_render_quality: false,
             working_space: "rec709".into(),

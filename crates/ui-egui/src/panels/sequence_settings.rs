@@ -87,6 +87,7 @@ pub fn open(app: &mut FilmcraftApp) {
         scale_motion: true,
         drop_frame: st.drop_frame && st.frame_rate.supports_drop_frame(),
         mix: mix_name(st.audio_master).into(),
+        convert_audio: true,
         sample_rate: st.sample_rate,
         max_render_quality: st.max_render_quality,
         working_space: st.color.working.id().into(),
@@ -114,6 +115,7 @@ pub fn open_new(app: &mut FilmcraftApp) {
         scale_motion: true,
         drop_frame: st.drop_frame && st.frame_rate.supports_drop_frame(),
         mix: mix_name(st.audio_master).into(),
+        convert_audio: false,
         sample_rate: st.sample_rate,
         max_render_quality: st.max_render_quality,
         working_space: st.color.working.id().into(),
@@ -279,8 +281,8 @@ fn changes(d: &SequenceSettingsDraft, cur: &SequenceSettings, cur_name: &str) ->
     }
     if d.mix != mix_name(cur.audio_master) {
         p.insert("mix".into(), json!(d.mix));
-        // (the sequence already has sound: its tracks take the new format too, clips are played as the tracks they are on)
-        p.insert("convertTracks".into(), json!(true));
+        // (the sequence already has sound: unless the box is cleared its tracks take the new format and its clips are remapped)
+        p.insert("convertTracks".into(), json!(d.convert_audio));
     }
     if d.sample_rate != cur.sample_rate {
         p.insert("sampleRate".into(), json!(d.sample_rate));
@@ -436,7 +438,8 @@ fn general(ui: &mut egui::Ui, d: &mut SequenceSettingsDraft, cur: &SequenceSetti
         });
         // (a sequence that is open: its audio tracks, and the clips on them, take the new format with it)
         if d.mix != mix_name(cur.audio_master) && !d.new_sequence && d.mix != "Adaptive" {
-            ui.label(egui::RichText::new(tl!("The audio tracks of this sequence change to this format; the clips on them are converted to match.")).weak());
+            let r = ui.checkbox(&mut d.convert_audio, tl!("Convert the audio tracks and the audio clips in this sequence to the new channel format"));
+            elems.push(("sequenceSettings.convertAudio".into(), r.rect, d.convert_audio.to_string()));
         }
         row(ui, label_w, "Sample Rate:", true, |ui| {
             let mut rates = SAMPLE_RATES.to_vec();

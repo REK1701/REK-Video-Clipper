@@ -2862,6 +2862,7 @@ fn build() -> Vec<CommandSpec> {
                 let convert_tracks = bool_p(p, "convertTracks").unwrap_or(false);
                 let p = p.clone();
                 let mut converted = 0usize;
+                let mut converted_clips = 0usize;
                 let scaled = s.edit("Sequence Settings", |pr, _| {
                     if let Some(n) = str_p(&p, "name") {
                         pr.item_mut(id).ok_or(EngineError::NoSequence)?.name = n.to_string();
@@ -2905,9 +2906,14 @@ fn build() -> Vec<CommandSpec> {
                     q.settings.working_space = q.settings.color.working.label().into();
                     q.settings.validate().map_err(|e| bad(CMD, e))?;
                     let new_size = (q.settings.width, q.settings.height);
-                    Ok(if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 })
+                    let scaled = if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 };
+                    // the clips on the tracks take the format too: their channels are remapped as Modify > Audio Channels would
+                    if let Some(m) = mix.filter(|_| convert_tracks) {
+                        converted_clips = edit::audio_format::convert_clips(pr, id, m);
+                    }
+                    Ok(scaled)
                 })?;
-                Ok(json!({"scaledClips": scaled, "convertedTracks": converted}))
+                Ok(json!({"scaledClips": scaled, "convertedTracks": converted, "convertedClips": converted_clips}))
             }
         ),
         // Sequence ▸ Convert Audio To ▸ Mono / Stereo / 5.1: the sequence's Mix and every audio track take that channel format,

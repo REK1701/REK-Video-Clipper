@@ -193,6 +193,28 @@ fn changing_the_channel_format_of_a_sequence_can_convert_its_tracks_too() {
     assert_eq!(shape(&s).1, vec![AudioChannels::Stereo; 3]);
 }
 
+/// Converting the sequence to 5.1 remaps the clips on its tracks like Modify > Audio Channels: a stereo clip gets its six channels
+/// (front pair, the rest silent), a mono one sits in the centre, a 5.1 file is left; going back to stereo undoes it, and one undo
+/// step puts the clips back too.
+#[test]
+fn converting_a_sequence_to_5_1_remaps_the_clips_on_it() {
+    let silent = filmcraft_project::SILENT_CHANNEL;
+    for (channels, want) in [(2u16, vec![0, 1, silent, silent, silent, silent]), (1, vec![silent, silent, 0, silent, silent, silent]), (6, vec![])] {
+        let mut s = Session::default();
+        let item = import(&mut s, "clip.wav", channels);
+        s.execute("file.newSequence", json!({"fromItem": item.0})).unwrap();
+        let picks = |s: &Session| s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| t.items.iter().map(|i| i.source_channels.clone())).collect::<Vec<_>>();
+        let first = picks(&s);
+        let r = s.execute("sequence.convertAudio51", json!({})).unwrap();
+        assert_eq!(picks(&s), vec![want.clone()], "{channels}ch on 5.1");
+        assert_eq!(r["convertedClips"], json!(usize::from(!want.is_empty())), "{channels}ch");
+        s.execute("sequence.convertAudioStereo", json!({})).unwrap();
+        assert_eq!(picks(&s), first, "{channels}ch back on stereo");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(picks(&s), vec![want], "{channels}ch: one undo brings the 5.1 clips back");
+    }
+}
+
 #[test]
 fn sequence_convert_audio_menu_commands_convert_the_mix_and_tracks() {
     let mut s = Session::default();
