@@ -102,6 +102,7 @@ impl FilmcraftApp {
             program_shown: None,
             program_pic: None,
             gfx_authored: false,
+            gfx_visible: None,
             timeline_still: 0,
             input_waiters: Vec::new(),
             styled: false,

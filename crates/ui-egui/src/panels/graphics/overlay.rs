@@ -91,7 +91,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     let views = visible_layers(app, pic, frame);
     let tool = app.ui.tool;
     let accent = t.accent;
-    let painter = ui.painter().with_clip_rect(pic.expand(12.0));
+    let painter = ui.painter().with_clip_rect(app.gfx_visible.unwrap_or(pic).expand(12.0));
     for v in &views {
         let q = v.quad();
         let r = Rect::from_points(&q);
@@ -152,7 +152,8 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     }
     // (the Program monitor and the Title Designer both draw one, in the same frame when the designer is a window inside this one)
     let id = egui::Id::unique(("gfx-overlay", ui.layer_id()));
-    let resp = ui.interact(pic, id, if graphics_tool { Sense::click_and_drag() } else { Sense::hover() });
+    let visible = app.gfx_visible.unwrap_or(pic);
+    let resp = ui.interact(visible, id, if graphics_tool { Sense::click_and_drag() } else { Sense::hover() });
     let hover = resp.hover_pos();
     let mut actions: Vec<(String, Value)> = Vec::new();
     let drag_id = id.with("drag");

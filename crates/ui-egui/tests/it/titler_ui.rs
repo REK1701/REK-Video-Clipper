@@ -667,3 +667,33 @@ fn the_wheel_scrolls_the_designers_picture_over_a_tall_title() {
     }
     assert!(d.harness.state().rek.titler.view_y <= 0.0);
 }
+
+/// Once the picture is scrolled to the lower part of a tall title, a click on its text still picks it (the overlay's click area
+/// is the picture on screen, not the scrolled one).
+#[test]
+fn a_click_on_scrolled_text_still_picks_it() {
+    let mut d = Driver::demo();
+    let clip =
+        d.exec("graphics.newText", json!({"text": "Far below the frame", "seconds": 4, "position": [400.0, 3000.0], "size": 120.0}))["clip"].as_u64().unwrap();
+    open_on(&mut d, clip);
+    d.frames(6);
+    let pic = d.call("ui.elements", json!({"prefix": "titler.picture"}));
+    let r: Vec<f64> = pic.as_array().unwrap()[0]["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    for _ in 0..30 {
+        d.call("ui.scroll", json!({"x": cx, "y": cy, "dx": 0.0, "dy": -2000.0}));
+        d.frames(2);
+    }
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
+    d.frames(3);
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "nothing is picked before the click");
+    // where the text sits on screen now: its position (400, 3000) in frame pixels, minus the scroll, scaled to the picture
+    let frame_w = d.exec("sequence.inspect", json!({}))["width"].as_f64().unwrap_or(1920.0);
+    let scale = r[2] / frame_w;
+    let view = f64::from(d.harness.state().rek.titler.view_y);
+    let (x, y) = (r[0] + (400.0 + 150.0) * scale, r[1] + (3000.0 - 40.0 - view) * scale);
+    assert!(y > r[1] && y < r[1] + r[3], "the text is on screen after scrolling: {y} in {}..{}", r[1], r[1] + r[3]);
+    d.call("ui.click", json!({"x": x, "y": y}));
+    d.frames(4);
+    assert!(!d.harness.state().session.state.graphic_layers.is_empty(), "the click picked the text");
+}

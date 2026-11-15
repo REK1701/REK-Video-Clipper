@@ -647,6 +647,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     // (the designer's picture, for tests and automation: `program.picture` is the Program monitor's)
     app.auto.add("titler.picture", pic, "Title picture");
+    app.gfx_visible = Some(pic);
     app.gfx_authored = true;
     // the picture is scrolled: the objects' boxes and handles are drawn where the scrolled picture has them, and only inside it
     let scrolled = pic.translate(vec2(0.0, -view * pic_scale));
@@ -654,6 +655,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ui.set_clip_rect(pic.intersect(ui.clip_rect()));
         crate::panels::graphics::monitor_overlay(app, ui, scrolled, frame);
     });
+    app.gfx_visible = None;
     app.gfx_authored = false;
     if view_max > view_min {
         // a thin scroll bar at the right edge of the picture

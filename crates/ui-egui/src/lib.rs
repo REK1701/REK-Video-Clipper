@@ -332,6 +332,9 @@ pub struct FilmcraftApp {
     pub(crate) program_pic: Option<(egui::TextureId, (u32, u32))>,
     /// Set while the Title Designer draws its overlay: graphic layers are placed as authored, untouched by their clip's Motion.
     pub(crate) gfx_authored: bool,
+    /// The part of the picture the graphics overlay may be clicked and drawn in, when the picture it is given is scrolled (the Title
+    /// Designer over a title taller than the frame): the overlay maps through the shifted picture but lives in the visible one.
+    pub(crate) gfx_visible: Option<egui::Rect>,
     /// Consecutive frames the timeline zoom / scroll has been at rest. `ui.elements` answers from
     /// the frame before the last one, so its timeline rects are final from 2 on.
     pub(crate) timeline_still: u32,
