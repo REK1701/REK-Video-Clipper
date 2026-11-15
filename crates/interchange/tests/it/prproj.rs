@@ -1,7 +1,7 @@
 //! Premiere Pro project (`.prproj`) import.
 
 use filmcraft_interchange::{Format, detect, import};
-use filmcraft_project::{ItemKind, TrackKind};
+use filmcraft_project::{ItemKind, TrackKind, find_effect};
 
 /// A Premiere project file of the shape Premiere writes (gzip around the XML), cut down to a bin with
 /// one media file, a sequence with a video clip (sped up, with Motion and Lumetri), its audio, an
@@ -471,4 +471,44 @@ fn real_project_title_motion() {
             }
         }
     }
+}
+
+/// Lumetri curves and wheels from a real project (Premiere's binary parameters): which clips got them.
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_lumetri_curves_and_wheels() {
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
+    println!("LUM warnings: {:?}", report.warnings().filter(|w| format!("{w:?}").contains("Lumetri")).collect::<Vec<_>>());
+    let (mut graded, mut curves, mut wheels) = (0, 0, 0);
+    for s in &imp.sequences {
+        let Some(seq) = imp.project.sequence(*s) else { continue };
+        for t in &seq.video_tracks {
+            for c in &t.items {
+                for e in c.effects.iter().filter(|e| e.effect == "lumetri") {
+                    graded += 1;
+                    let changed = |ids: &[&str]| {
+                        ids.iter().any(|id| e.params.get(*id).is_some_and(|p| p.value != find_effect("lumetri").unwrap().instance().params[*id].value))
+                    };
+                    curves += usize::from(changed(&["curve_luma", "curve_red", "curve_green", "curve_blue", "hue_vs_sat"]));
+                    wheels += usize::from(changed(&[
+                        "wheel_shadows",
+                        "wheel_midtones",
+                        "wheel_highlights",
+                        "wheel_shadows_l",
+                        "wheel_midtones_l",
+                        "wheel_highlights_l",
+                    ]));
+                    if wheels == 1 && changed(&["wheel_shadows", "wheel_midtones", "wheel_highlights"]) {
+                        println!(
+                            "LUM wheels {} {:?} {:?} {:?}",
+                            c.name, e.params["wheel_shadows"].value, e.params["wheel_midtones"].value, e.params["wheel_highlights"].value
+                        );
+                    }
+                }
+            }
+        }
+    }
+    println!("LUM {graded} Lumetri effects, {curves} with curves, {wheels} with wheels");
 }

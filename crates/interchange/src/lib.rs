@@ -37,6 +37,7 @@ pub mod otio;
 mod common;
 mod comp;
 mod prproj;
+mod prproj_lumetri;
 mod prproj_title;
 pub mod wav;
 mod xml;

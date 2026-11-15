@@ -16,7 +16,9 @@
 //!   Color (read onto our Color Grading) and others by name. Parameters are text
 //!   (`time,value,…`, a point is `x:y` as a fraction of the frame), keyframes are `time,value,…;`.
 //!
-//! Not read: Lumetri curves, colour wheels and HSL (opaque blobs), variable speed (time remapping),
+//! Lumetri's curves and colour wheels are read from Premiere's binary parameters (`prproj_lumetri`).
+//!
+//! Not read: Lumetri HSL secondary, variable speed (time remapping),
 //! legacy titles and Dynamic Link compositions (they come in as placeholders and the report says
 //! so), and anything else Premiere keeps in blobs.
 
@@ -36,9 +38,9 @@ use crate::common::{
     transition_effect,
 };
 use crate::fcp7::lumetri_param;
-use crate::prproj_title;
 use crate::xml::{child, child_bool, child_f64, child_i64, child_text, children, elements, path_text};
 use crate::{Error, Format, ImportOptions, Imported, Report, Result};
+use crate::{prproj_lumetri, prproj_title};
 
 /// The most keyframes read for one parameter.
 const MAX_KEYFRAMES: usize = 20_000;
@@ -85,20 +87,35 @@ fn at<'a>(n: N<'a>, path: &[&str]) -> Option<N<'a>> {
 struct Doc<'a> {
     ids: HashMap<u64, N<'a>>,
     uids: HashMap<&'a str, N<'a>>,
+    /// The base64 of each binary parameter value by its `BinaryHash`: Premiere writes a value once and the next
+    /// parameters with the same bytes carry only the hash.
+    blobs: HashMap<&'a str, &'a str>,
 }
 
 impl<'a> Doc<'a> {
     fn new(root: N<'a>) -> Doc<'a> {
         let mut ids = HashMap::new();
         let mut uids = HashMap::new();
+        let mut blobs = HashMap::new();
         for n in elements(root) {
             if let Some(id) = n.attribute("ObjectID").and_then(|v| v.parse().ok()) {
                 ids.insert(id, n);
             } else if let Some(uid) = n.attribute("ObjectUID") {
                 uids.insert(uid, n);
+            } else if n.tag_name().name() == "StartKeyframeValue"
+                && let (Some(hash), Some(text)) = (n.attribute("BinaryHash"), n.text().map(str::trim).filter(|t| !t.is_empty()))
+            {
+                blobs.entry(hash).or_insert(text);
             }
         }
-        Doc { ids, uids }
+        Doc { ids, uids, blobs }
+    }
+
+    /// The bytes of a binary parameter value (`par.blob_hash` / `par.blob`).
+    fn blob(&self, p: &Par<'a>) -> Option<Vec<u8>> {
+        let text = if p.blob.is_empty() { self.blobs.get(p.blob_hash).copied()? } else { p.blob };
+        // (a blob is a few kilobytes; a damaged file must not make one large)
+        (text.len() <= 1 << 20).then(|| prproj_title::base64(text)).flatten()
     }
 
     /// The object a reference element points at.
@@ -144,6 +161,10 @@ struct Par<'a> {
     keys: &'a str,
     /// What to take off a keyframe's time to make it clip time: Premiere keeps a title's keys in its media's time, which starts an hour in.
     base: i64,
+    /// A binary value (`StartKeyframeValue`): its `BinaryHash` and, where this parameter is the first with that value,
+    /// its base64.
+    blob_hash: &'a str,
+    blob: &'a str,
 }
 
 struct Imp<'a, 'r> {
@@ -687,6 +708,8 @@ impl<'a> Imp<'a, '_> {
                 // (Premiere leaves the flag out of some parameters that do have keys: only an explicit "false" means none)
                 keys: if child_bool(p, "IsTimeVarying").unwrap_or(true) { child_text(p, "Keyframes").unwrap_or("") } else { "" },
                 base: self.key_base,
+                blob_hash: child(p, "StartKeyframeValue").and_then(|n| n.attribute("BinaryHash")).unwrap_or(""),
+                blob: child(p, "StartKeyframeValue").and_then(|n| n.text()).map_or("", str::trim),
             })
             .collect()
     }
@@ -758,21 +781,29 @@ impl<'a> Imp<'a, '_> {
         }
     }
 
-    /// Lumetri Color onto Color Grading (the sliders; Premiere keeps curves, wheels and HSL in blobs).
+    /// Lumetri Color onto Color Grading: the sliders, and the curves and colour wheels Premiere keeps in binary
+    /// parameters ([`prproj_lumetri`]); HSL Secondary is not read.
     fn lumetri(&mut self, ti: &mut TrackItem, params: &[Par<'a>], bypass: bool) {
         let Some(def) = find_effect("lumetri") else { return };
         let mut inst = def.instance();
         inst.enabled = !bypass;
         for p in params {
+            if !p.blob_hash.is_empty() || !p.blob.is_empty() {
+                if prproj_lumetri::is_blob(p.id)
+                    && let Some(data) = self.doc.blob(p)
+                    && !prproj_lumetri::apply(&mut inst, p.id, &data)
+                    && !self.lumetri_warned
+                {
+                    self.lumetri_warned = true;
+                    self.report.warn("Lumetri HSL Secondary is stored by Premiere in a form that cannot be read; it was left off");
+                }
+                continue;
+            }
             if let Some(tok) = value_token(p.first)
                 && let Some(what) = lumetri_param(&mut inst, p.id, tok)
             {
                 self.report.warn(format!("Lumetri {what} from Premiere's own list has no equivalent and was left off"));
             }
-        }
-        if !self.lumetri_warned {
-            self.lumetri_warned = true;
-            self.report.warn("Lumetri curves, colour wheels and HSL secondary are stored by Premiere in a form that cannot be read; they were left neutral");
         }
         ti.effects.push(inst);
     }
@@ -985,7 +1016,7 @@ mod tests {
     fn a_titles_keyframes_are_clip_time() {
         let hour = 3600 * TICKS_PER_SECOND;
         let keys = format!("{},92.,0,0,0,0,0,0;{},100.,0,0,0,0,0,0;", hour - 914_400, hour + 5 * TICKS_PER_SECOND);
-        let par = |base| Par { name: "Scale", id: 1, first: "-91445760000000000,100.,0,0,0,0,0,0", keys: &keys, base };
+        let par = |base| Par { name: "Scale", id: 1, first: "-91445760000000000,100.,0,0,0,0,0,0", keys: &keys, base, blob_hash: "", blob: "" };
         let p = float_param(&par(hour), |v| v).expect("scale");
         let times: Vec<i64> = p.keyframes.iter().map(|k| k.time.0).collect();
         assert_eq!(times, vec![0, 5 * TICKS_PER_SECOND], "the first key (just before the clip) clamps to its start");

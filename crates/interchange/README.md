@@ -70,7 +70,7 @@ transitions (alignment and the clips each one joins), markers and effects: Motio
 Lumetri Color (onto Color Grading, the same parameters as in an FCP7 XML), and any other effect we have by
 name with the parameters of the same name. Premiere's adjustment layers become ours.
 
-What is not read and why: Lumetri curves, colour wheels and HSL (Premiere keeps them in opaque blobs), variable
+What is not read and why: Lumetri HSL Secondary (Premiere keeps it in a binary parameter; its curves and colour wheels are read from theirs), variable
 speed (the clip plays at its average speed), keyframe interpolation (linear), legacy titles (empty transparent
 clips named after the title), After Effects Dynamic Link compositions (offline media), colour mattes
 (black), and effects we have no equivalent for. The report names each of these once. Covered by
