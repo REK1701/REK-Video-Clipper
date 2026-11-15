@@ -35,24 +35,41 @@ pub fn convert_tracks(seq: &mut Sequence, to: AudioChannels) -> usize {
 /// stereo undoes that. A clip's own channel picks are kept as the sources. Returns how many clips changed.
 pub fn convert_clips(p: &mut Project, seq: ItemId, to: AudioChannels) -> usize {
     let Some(q) = p.sequence(seq) else { return 0 };
-    let mut plan: Vec<(usize, usize, Vec<u16>)> = Vec::new();
+    let mut plan: Vec<(usize, usize, Vec<u16>, bool)> = Vec::new();
     for (ti, t) in q.audio_tracks.iter().enumerate() {
         for (ii, it) in t.items.iter().enumerate() {
             let Some(n) = p.resolve_media(it.item).and_then(|(_, m, _)| m.info.audio_streams.get(it.audio_stream).map(|a| a.channels)) else { continue };
-            if let Some(new) = clip_channels(&it.source_channels, u16::try_from(n).unwrap_or(u16::MAX), to).filter(|new| *new != it.source_channels) {
-                plan.push((ti, ii, new));
+            let n = u16::try_from(n).unwrap_or(u16::MAX);
+            if let Some(new) = clip_channels(&it.source_channels, n, to).filter(|new| *new != it.source_channels) {
+                // a mono clip has one level ("Mono": Channel Volume's first): it goes on to all six
+                let mono = it.source_channels.len() == 1 || (it.source_channels.is_empty() && n == 1);
+                plan.push((ti, ii, new, mono && to == AudioChannels::Surround51));
             }
         }
     }
     let count = plan.len();
     if let Some(q) = p.sequence_mut(seq) {
-        for (ti, ii, new) in plan {
+        for (ti, ii, new, carry_level) in plan {
             if let Some(it) = q.audio_tracks.get_mut(ti).and_then(|t| t.items.get_mut(ii)) {
                 it.source_channels = new;
+                if carry_level {
+                    carry_mono_level(it);
+                }
             }
         }
     }
     count
+}
+
+/// The mono clip's level (and its keyframes) on every channel of Channel Volume, as it had it on its one.
+fn carry_mono_level(it: &mut filmcraft_project::TrackItem) {
+    let Some(e) = it.effects.iter_mut().find(|e| e.effect == "channel_volume") else { return };
+    let Some(mono) = e.params.get("left").cloned() else { return };
+    for k in ["right", "center", "lfe", "left_surround", "right_surround"] {
+        if let Some(p) = e.params.get_mut(k) {
+            *p = mono.clone();
+        }
+    }
 }
 
 /// One clip's new channel picks (`cur`: what it plays now, `n`: the channels its source has), `None` = leave it.

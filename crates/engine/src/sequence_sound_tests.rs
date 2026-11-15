@@ -215,6 +215,38 @@ fn converting_a_sequence_to_5_1_remaps_the_clips_on_it() {
     }
 }
 
+/// A mono clip's one level ("Mono": Channel Volume's first) is on every channel once it is 5.1; a stereo clip's levels are left.
+#[test]
+fn a_mono_clips_level_goes_on_to_all_six_channels() {
+    for (channels, carried) in [(1u16, true), (2, false)] {
+        let mut s = Session::default();
+        let item = import(&mut s, "clip.wav", channels);
+        s.execute("file.newSequence", json!({"fromItem": item.0})).unwrap();
+        let id = s.state.active_sequence.unwrap();
+        let level = |s: &Session, k: &str| {
+            let it = &s.project.sequence(id).unwrap().audio_tracks[0].items[0];
+            it.effects.iter().find(|e| e.effect == "channel_volume").and_then(|e| e.params.get(k)).map(|p| p.value.clone())
+        };
+        s.edit("Set Level", |p, _| {
+            let q = p.sequence_mut(id).unwrap();
+            let e = q.audio_tracks[0].items[0].effects.iter_mut().find(|e| e.effect == "channel_volume").unwrap();
+            e.params.get_mut("left").unwrap().value = filmcraft_project::ParamValue::Float(-6.0);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("sequence.convertAudio51", json!({})).unwrap();
+        let want = filmcraft_project::ParamValue::Float(-6.0);
+        for k in ["left", "right", "center", "lfe", "left_surround", "right_surround"] {
+            let got = level(&s, k);
+            if carried || k == "left" {
+                assert_eq!(got, Some(want.clone()), "{channels}ch {k}");
+            } else {
+                assert_ne!(got, Some(want.clone()), "{channels}ch {k} keeps its own level");
+            }
+        }
+    }
+}
+
 #[test]
 fn sequence_convert_audio_menu_commands_convert_the_mix_and_tracks() {
     let mut s = Session::default();
