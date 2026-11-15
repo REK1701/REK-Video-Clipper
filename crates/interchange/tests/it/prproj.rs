@@ -329,8 +329,8 @@ fn hostile_project_files_never_panic() {
 #[test]
 #[ignore = "reads a local file"]
 fn real_project_titles() {
-    let path = r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj";
-    let Ok(bytes) = std::fs::read(path) else { return };
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:REK Video Clipper TestProject FilesSurvivors test Edit.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
     let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for s in &imp.sequences {
@@ -353,7 +353,15 @@ fn real_project_titles() {
                         get("fill_color")
                     );
                     if seen.insert(line.clone()) {
-                        println!("TITLE {line}");
+                        println!(
+                            "TITLE {line} | stroke {} {} {} | shadow {} {} {}",
+                            get("stroke"),
+                            get("stroke_width"),
+                            get("stroke_color"),
+                            get("shadow"),
+                            get("shadow_opacity"),
+                            get("shadow_distance")
+                        );
                     }
                 }
             }

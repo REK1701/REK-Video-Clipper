@@ -33,8 +33,33 @@ pub(crate) struct Block {
     pub style: String,
     pub size: f64,
     pub small_caps: bool,
-    /// Straight sRGB, 0..1.
+    /// The face colour, straight sRGB, 0..1 (alpha from the shader's transparency).
     pub fill: [f32; 4],
+    /// Outlines, at most two (inner and outer).
+    pub strokes: Vec<Stroke>,
+    pub shadow: Option<Shadow>,
+}
+
+/// An outline.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Stroke {
+    /// Width in layout pixels.
+    pub width: f64,
+    pub colour: [f32; 4],
+    /// An inner stroke (else an outer one).
+    pub inner: bool,
+}
+
+/// A drop shadow.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shadow {
+    pub colour: [f32; 4],
+    /// Premiere's angle in degrees (0 to the right, counter-clockwise: 315 is down and to the right).
+    pub angle: f64,
+    /// Distance in layout pixels.
+    pub distance: f64,
+    /// Softness (spread), 0..100.
+    pub softness: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,9 +130,18 @@ pub(crate) fn read(media: Node) -> Option<Title> {
     let type_of = |reference: &str| {
         root.descendants().find(|n| n.has_tag_name("TextDescription") && n.attribute("Reference") == Some(reference)).and_then(|d| child(d, "TypeSpec"))
     };
-    // the fill: the colour a shader of the text picks from its five (the one whose reference is the text's, else the first that is on)
     let shaders: Vec<Node> = root.descendants().filter(|n| n.has_tag_name("Shader")).collect();
-    let fill_of = |reference: &str| -> [f32; 4] {
+    // the colour a shader paints with: its first colour (a gradient or bevel keeps more, which are not read), with the
+    // transparency Premiere gives it
+    let colour_of = |cref: &str| -> Option<[f32; 4]> {
+        let shader = shaders.iter().copied().find(|s| child_text(*s, "cReference") == Some(cref) && child_text(*s, "shaderOn") != Some("false"))?;
+        let spec = children(shader, "ColorSpec").find(|c| c.attribute("index") == Some("0"))?;
+        let mut c = rgb(spec)?;
+        c[3] = (1.0 - child_f64(spec, "xpar").unwrap_or(0.0) / 100.0).clamp(0.0, 1.0) as f32;
+        Some(c)
+    };
+    // the old guess, for a title without a readable style: the colour a shader of the text picks
+    let fallback_fill = |reference: &str| -> [f32; 4] {
         let on: Vec<Node> = shaders.iter().copied().filter(|s| child_text(*s, "shaderOn") != Some("false")).collect();
         let shader = on.iter().copied().find(|s| child_text(*s, "cReference") == Some(reference)).or_else(|| on.first().copied());
         let colour = shader.and_then(|s| {
@@ -116,6 +150,43 @@ pub(crate) fn read(media: Node) -> Option<Title> {
             rgb(spec)
         });
         colour.unwrap_or([1.0, 1.0, 1.0, 1.0])
+    };
+    // a style: its fragments (the face, outlines and shadow) name painters, a painter names a shader, a shader a colour
+    let look_of = |style_ref: &str, reference: &str| -> (Vec<Stroke>, Option<Shadow>, [f32; 4]) {
+        let style = root.descendants().find(|n| n.has_tag_name("Style") && n.attribute("ID") == Some(style_ref));
+        let Some(style) = style else { return (Vec::new(), None, fallback_fill(reference)) };
+        let painters: Vec<(&str, &str)> = style
+            .descendants()
+            .filter(|n| n.has_tag_name("ShaderRef"))
+            .filter_map(|n| Some((n.attribute("PainterNumber")?, child_text(n, "shaderRef")?)))
+            .collect();
+        let shader_of = |painter: &str| painters.iter().find(|(p, _)| *p == painter).map(|(_, s)| *s);
+        let softness = style.descendants().find(|n| n.has_tag_name("StyleBase")).and_then(|b| child_f64(b, "shadow_softness")).unwrap_or(30.0);
+        let (mut face, mut strokes, mut shadow) = (None, Vec::new(), None);
+        for frag in style.descendants().filter(|n| n.has_tag_name("Fragment")) {
+            if child_text(frag, "placeHolder") == Some("true") || child_text(frag, "fragmentOff") == Some("true") {
+                continue;
+            }
+            let (kind, size, offset) =
+                (child_f64(frag, "eFragmentType").unwrap_or(-1.0) as i64, child_f64(frag, "size").unwrap_or(0.0), child_f64(frag, "offset").unwrap_or(0.0));
+            let painter = child_text(frag, "painterMix").and_then(|m| m.split_whitespace().next()).unwrap_or("");
+            match kind {
+                // the face (the last one is on top), or a drop shadow when it is offset
+                0 if offset > 0.0 => {
+                    // a shadow's own painter is -1 when its fragment names none
+                    let colour = shader_of(painter).or_else(|| shader_of("-1")).and_then(colour_of);
+                    shadow = colour.map(|colour| Shadow { colour, angle: child_f64(frag, "angle").unwrap_or(315.0), distance: offset, softness });
+                }
+                0 => face = shader_of(painter).and_then(colour_of).or(face),
+                1 | 2 if size > 0.0 && strokes.len() < 2 => {
+                    if let Some(colour) = shader_of(painter).and_then(colour_of) {
+                        strokes.push(Stroke { width: size, colour, inner: kind == 1 });
+                    }
+                }
+                _ => {}
+            }
+        }
+        (strokes, shadow, face.unwrap_or_else(|| fallback_fill(reference)))
     };
     let mut blocks = Vec::new();
     for chain in root.descendants().filter(|n| n.has_tag_name("TextChain")).take(MAX_BLOCKS) {
@@ -135,6 +206,8 @@ pub(crate) fn read(media: Node) -> Option<Title> {
         };
         let reference = first.descendants().find(|n| n.has_tag_name("CharacterAttributes")).and_then(|a| a.attribute("TextRef")).unwrap_or("");
         let ty = type_of(reference);
+        let style_ref = first.descendants().find(|n| n.has_tag_name("CharacterAttributes")).and_then(|a| a.attribute("StyleRef")).unwrap_or("");
+        let (strokes, shadow, fill) = look_of(style_ref, reference);
         let get = |tag: &str| ty.and_then(|t| child_text(t, tag)).unwrap_or("");
         let baseline = child(*first, "BaseProperties").and_then(|b| child_f64(b, "txBase")).or_else(|| at("Position", "y")).unwrap_or(0.0);
         blocks.push(Block {
@@ -150,7 +223,9 @@ pub(crate) fn read(media: Node) -> Option<Title> {
             style: get("fifontStyle").to_string(),
             size: get("size").parse::<f64>().ok().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(100.0),
             small_caps: get("txSCapsOn") == "true",
-            fill: fill_of(reference),
+            fill,
+            strokes,
+            shadow,
         });
     }
     (!blocks.is_empty()).then_some(Title { width, height, blocks })
@@ -217,6 +292,32 @@ mod tests {
         assert_eq!((b.align, b.x, b.baseline, b.size), (2, 1100.0, 550.0, 120.0), "right aligned: the block's right edge");
         assert_eq!((b.font.as_str(), b.style.as_str(), b.small_caps), ("Inter", "Bold", true));
         assert_eq!(b.fill, [1.0, 0.2, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_styles_face_outline_and_shadow_are_found_through_its_painters() {
+        let layout = LAYOUT
+            .replace(r#"TextRef="4096"/>"#, r#"TextRef="4096" StyleRef="4098"/>"#)
+            .replace(
+                "<Shaders>",
+                r#"<Styles><Style ID="4098"><StyleBase><shadow_softness>40</shadow_softness></StyleBase><FragmentList>
+<Fragment><size>12</size><offset>0</offset><eFragmentType>2</eFragmentType><placeHolder>false</placeHolder><painterMix>12 12</painterMix></Fragment>
+<Fragment><size>0</size><offset>0</offset><eFragmentType>0</eFragmentType><placeHolder>false</placeHolder><painterMix>15 15</painterMix></Fragment>
+<Fragment><size>0</size><offset>8</offset><angle>315</angle><eFragmentType>0</eFragmentType><placeHolder>false</placeHolder><painterMix>0 0</painterMix></Fragment>
+<Fragment><size>6</size><offset>0</offset><eFragmentType>2</eFragmentType><placeHolder>true</placeHolder><painterMix>13</painterMix></Fragment></FragmentList>
+<ShaderList><ShaderRef PainterNumber="12"><shaderRef>5001</shaderRef></ShaderRef><ShaderRef PainterNumber="15"><shaderRef>5002</shaderRef></ShaderRef><ShaderRef PainterNumber="-1"><shaderRef>5003</shaderRef></ShaderRef></ShaderList></Style></Styles><Shaders>
+<Shader><cReference>5001</cReference><shaderOn>true</shaderOn><ColorSpec index="0"><red>100</red><green>50</green><blue>0</blue><xpar>0</xpar></ColorSpec></Shader>
+<Shader><cReference>5002</cReference><shaderOn>true</shaderOn><ColorSpec index="0"><red>253</red><green>235</green><blue>188</blue><xpar>0</xpar></ColorSpec></Shader>
+<Shader><cReference>5003</cReference><shaderOn>true</shaderOn><ColorSpec index="0"><red>16</red><green>16</green><blue>17</blue><xpar>75</xpar></ColorSpec></Shader>"#,
+            );
+        let xml = media(&layout);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let b = &read(doc.root_element()).expect("a title").blocks[0];
+        assert_eq!(b.fill, [253.0 / 255.0, 235.0 / 255.0, 188.0 / 255.0, 1.0]);
+        assert_eq!(b.strokes, vec![Stroke { width: 12.0, colour: [100.0 / 255.0, 50.0 / 255.0, 0.0, 1.0], inner: false }]);
+        let s = b.shadow.as_ref().expect("a shadow");
+        assert_eq!((s.angle, s.distance, s.softness), (315.0, 8.0, 40.0));
+        assert!((s.colour[3] - 0.25).abs() < 1e-6, "75 % transparent is 25 % opaque");
     }
 
     #[test]

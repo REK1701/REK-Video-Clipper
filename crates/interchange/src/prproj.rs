@@ -159,6 +159,8 @@ struct Imp<'a, 'r> {
     /// The graphic source (a transparent canvas) the titles of a frame size are clips of.
     graphic_items: HashMap<(u32, u32), ItemId>,
     titles_read: usize,
+    /// Titles on a canvas much taller than the frame (rolling credits): placed, not scrolled.
+    rolls: usize,
     titles: usize,
     comps: usize,
     mattes: usize,
@@ -185,6 +187,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         adjustment: HashMap::new(),
         graphic_items: HashMap::new(),
         titles_read: 0,
+        rolls: 0,
         titles: 0,
         comps: 0,
         mattes: 0,
@@ -584,6 +587,7 @@ impl<'a> Imp<'a, '_> {
         }
         if let Some(title) = &title {
             self.titles_read += 1;
+            self.rolls += usize::from(title.height > f64::from(frame.h) * 1.25);
             ti.effects.extend(title_layers(title, frame));
             filmcraft_project::graphic::ensure_layer_uids(&mut ti.effects);
         }
@@ -867,8 +871,13 @@ impl<'a> Imp<'a, '_> {
         };
         say(
             self.report,
+            self.rolls,
+            "{n} of those are rolling credits: Premiere scrolls them up the screen over the clip, which is not imported, so their text sits where it starts on a tall canvas",
+        );
+        say(
+            self.report,
             self.titles_read,
-            "{n} Premiere title(s) came in as editable text (text, font, size, alignment, position and fill colour); their shadows, outlines, gradients and textures were not read",
+            "{n} Premiere title(s) came in as editable text (text, font, size, alignment, position and fill colour); gradients, bevels and textures were not read (a face is one flat colour)",
         );
         say(
             self.report,
@@ -909,6 +918,27 @@ fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_proj
                 set(&mut e, "caps", ParamValue::Choice(2));
             }
             set(&mut e, "fill_color", ParamValue::Color(b.fill));
+            for (i, s) in b.strokes.iter().enumerate() {
+                let (on, colour, width, kind) = if i == 0 {
+                    ("stroke", "stroke_color", "stroke_width", "stroke_type")
+                } else {
+                    ("stroke2", "stroke2_color", "stroke2_width", "stroke2_type")
+                };
+                set(&mut e, on, ParamValue::Bool(true));
+                set(&mut e, colour, ParamValue::Color(s.colour));
+                set(&mut e, width, ParamValue::Float(s.width * sy));
+                // Outer 0, Center 1, Inner 2
+                set(&mut e, kind, ParamValue::Choice(if s.inner { 2 } else { 0 }));
+            }
+            if let Some(sh) = &b.shadow {
+                set(&mut e, "shadow", ParamValue::Bool(true));
+                set(&mut e, "shadow_color", ParamValue::Color([sh.colour[0], sh.colour[1], sh.colour[2], 1.0]));
+                set(&mut e, "shadow_opacity", ParamValue::Float(f64::from(sh.colour[3]) * 100.0));
+                // Premiere measures the angle counter-clockwise from the right (315 is down and to the right), ours clockwise from the left
+                set(&mut e, "shadow_angle", ParamValue::Float((sh.angle + 180.0).rem_euclid(360.0)));
+                set(&mut e, "shadow_distance", ParamValue::Float(sh.distance * sx));
+                set(&mut e, "shadow_blur", ParamValue::Float(sh.softness * sx));
+            }
             e
         })
         .collect()
