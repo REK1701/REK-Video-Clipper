@@ -229,7 +229,7 @@ pub(crate) fn read(media: Node) -> Option<Title> {
             reference: &'a str,
             style: &'a str,
         }
-        let lines: Vec<Line> = children(chain, "TextLine")
+        let mut lines: Vec<Line> = children(chain, "TextLine")
             .map(|l| {
                 let attrs = l.descendants().find(|n| n.has_tag_name("CharacterAttributes"));
                 Line {
@@ -245,6 +245,11 @@ pub(crate) fn read(media: Node) -> Option<Title> {
                 }
             })
             .collect();
+        // a text block has one alignment: Premiere stores it on the first line of the block (the lines after it say "left" by default)
+        let chain_align = lines.iter().find(|l| !l.text.trim().is_empty()).map_or(0, |l| l.align);
+        for l in &mut lines {
+            l.align = chain_align;
+        }
         // the look of a line: its alignment and type
         let type_key = |l: &Line| {
             let ty = type_of(l.reference);
@@ -415,6 +420,7 @@ mod tests {
         let lines = [line(900, "Cast", "left"), line(1000, "", "left"), line(1100, "Crew", "left"), line(1200, "Thanks", "right")].concat();
         let layout = LAYOUT
             .replace("<Alignment>right</Alignment><TRString>Hello</TRString>", "")
+            .replace("<TextLine><Alignment>right</Alignment><TRString>World</TRString></TextLine>", "")
             .replace(
                 r#"<TextLine><BaseProperties><txBase>550</txBase></BaseProperties>"#,
                 &format!("{lines}<TextLine><BaseProperties><txBase>550</txBase></BaseProperties>"),
@@ -427,8 +433,9 @@ mod tests {
         assert!(t.start_on_screen && t.end_off_screen);
         let first = &t.blocks[0];
         // a blank line keeps the pitch inside its run; another alignment starts another run
-        assert_eq!((first.text.as_str(), first.baseline, first.pitch, first.align), ("Cast\n\nCrew", 900.0, Some(100.0), 0));
-        assert_eq!(t.blocks[1].align, 2);
+        assert_eq!((first.text.as_str(), first.baseline, first.pitch, first.align), ("Cast\n\nCrew\nThanks", 900.0, Some(100.0), 0));
+        // one alignment for the whole block: its first line's (the later line said "right")
+        assert_eq!(t.blocks.len(), 1);
     }
 
     #[test]
