@@ -1,4 +1,4 @@
-//! Video transition definitions: the Effects-panel folders (Premiere 26 layout: 84 transitions in
+//! Video transition definitions: the Effects-panel folders (Premiere 26 layout: 84 Premiere transitions, plus our Designer Wipe, in
 //! 10 folders, plus the Legacy folder) and each transition's Effect Controls parameters.
 //!
 //! Transition parameters are not animatable (as in Premiere). Pixel implementations live in
@@ -46,6 +46,7 @@ const WIPE: &[&str] = &["Video Transitions", "Wipe"];
 pub const DIR_OPTS: &[&str] = &["From North", "From East", "From South", "From West"];
 pub const AA_OPTS: &[&str] = &["Off", "Low", "Medium", "High"];
 pub const AXIS_OPTS: &[&str] = &["Horizontal", "Vertical"];
+pub const EASING_OPTS: &[&str] = &["Linear", "Ease In", "Ease Out", "Ease In-Out", "Smooth"];
 pub const CORNER_OPTS: &[&str] = &["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
 pub const SHAPE_OPTS: &[&str] = &["Circle", "Square", "Diamond", "Star", "Heart", "Triangle", "Hexagon"];
 pub const SPIN_OPTS: &[&str] = &["Clockwise", "Counter-clockwise"];
@@ -320,6 +321,21 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("clock_wipe", "Clock Wipe", WIPE, m, with(vec![centre(), angle("start", "Start Angle", 0.0), feather(0.0)], border())),
         tr("linear_wipe", "Linear Wipe", WIPE, m, with(vec![angle("angle", "Wipe Angle", 90.0), feather(0.0)], border())),
         tr(
+            "designer_wipe",
+            "Designer Wipe",
+            WIPE,
+            m,
+            vec![
+                angle("angle", "Wipe Angle", 90.0),
+                ch("easing", "Easing", EASING_OPTS, 3),
+                feather(120.0),
+                num("blur", "Edge Blur", 40.0, 400.0, "px"),
+                colour("glow_color", "Glow Color", [1.0, 0.95, 0.85, 1.0]),
+                num("glow", "Glow Width", 60.0, 400.0, "px"),
+                num("glow_amount", "Glow Amount", 50.0, 100.0, "%"),
+            ],
+        ),
+        tr(
             "neon_wipe",
             "Neon Wipe",
             WIPE,
@@ -422,8 +438,8 @@ mod tests {
     fn premiere_26_transition_tree() {
         let tree = video_transition_tree();
         let counts: Vec<usize> = tree.iter().map(|(_, v)| v.len()).collect();
-        assert_eq!(counts, vec![8, 11, 10, 8, 16, 8, 4, 2, 8, 9, 21], "{tree:?}");
-        assert_eq!(counts[..10].iter().sum::<usize>(), 84);
+        assert_eq!(counts, vec![8, 11, 10, 8, 16, 8, 4, 2, 8, 10, 21], "{tree:?}");
+        assert_eq!(counts[..10].iter().sum::<usize>(), 85); // Premiere's 84 plus our Designer Wipe
         // every transition is in a known folder, ids and names are unique per kind
         let mut names = std::collections::HashSet::new();
         for d in crate::effect::effect_defs().iter().filter(|d| d.kind == EffectKind::VideoTransition) {

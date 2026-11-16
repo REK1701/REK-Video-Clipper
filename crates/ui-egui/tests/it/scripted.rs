@@ -231,9 +231,19 @@ fn effects_panel_lists_the_premiere_transition_folders() {
     d.ok("ui.set", json!({"effectsSearch": "wipe"}));
     d.frames(3);
     let items = d.element_ids("effects.item.");
-    for id in
-        ["clock_wipe", "linear_wipe", "neon_wipe", "panel_wipe", "plateau_wipe", "radial_wipe", "soft_wipe", "star_wipe", "stretch_wipe", "vr_gradient_wipe"]
-    {
+    for id in [
+        "clock_wipe",
+        "designer_wipe",
+        "linear_wipe",
+        "neon_wipe",
+        "panel_wipe",
+        "plateau_wipe",
+        "radial_wipe",
+        "soft_wipe",
+        "star_wipe",
+        "stretch_wipe",
+        "vr_gradient_wipe",
+    ] {
         assert!(items.iter().any(|i| i == &format!("effects.item.{id}")), "{id}: {items:?}");
     }
     d.ok("ui.set", json!({"effectsSearch": "legacy"}));

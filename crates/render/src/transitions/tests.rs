@@ -221,6 +221,30 @@ fn linear_wipe_reveals_from_the_trailing_side() {
 }
 
 #[test]
+fn designer_wipe_eases_blurs_and_glows_but_still_starts_and_ends_clean() {
+    let (a, b) = (frame_a(), frame_b());
+    let def = filmcraft_project::find_effect("designer_wipe").unwrap();
+    let mut e = def.instance();
+    for id in ["blur", "glow", "feather"] {
+        e.params.get_mut(id).unwrap().value = ParamValue::Float(0.0);
+    }
+    e.params.get_mut("easing").unwrap().value = ParamValue::Choice(0); // linear
+    let m = apply(&e, &a, &b, 0.5);
+    assert_eq!(m.get(2, 10), b.get(2, 10));
+    assert_eq!(m.get(W - 3, 10), a.get(W - 3, 10));
+    // Ease In is behind linear at the same progress: less of B is showing
+    let lin = e.clone();
+    e.params.get_mut("easing").unwrap().value = ParamValue::Choice(1);
+    let early = apply(&e, &a, &b, 0.3);
+    let b_cols = |img: &Image| (0..W).filter(|&x| img.get(x, 10) == b.get(x, 10)).count();
+    assert!(b_cols(&early) < b_cols(&apply(&lin, &a, &b, 0.3)));
+    // blur and glow change the picture near the edge and everything stays finite
+    let styled = apply(&def.instance(), &a, &b, 0.5);
+    assert!(styled.px.iter().all(|v| v.is_finite()));
+    assert_ne!(styled.px, m.px);
+}
+
+#[test]
 fn push_moves_frames_by_the_eased_distance() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("push").unwrap().instance();

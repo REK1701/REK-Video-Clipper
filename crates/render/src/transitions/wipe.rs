@@ -4,7 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use super::{Tx, mix, paint, smoothstep};
+use super::{Tx, add_light, blurred, ease_in, ease_in_out, ease_out, mix, paint, smoothstep};
 use crate::image::Image;
 
 /// Edge styling read from the common wipe params (missing params = 0 / off).
@@ -211,6 +211,38 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 } else {
                     t.pa(x, y)
                 }
+            })
+        }
+        "designer_wipe" => {
+            let (dx, dy) = angle_dir(t.num("angle"));
+            let (blur, glow) = (t.px("blur"), t.px("glow"));
+            let (col, amt) = (t.color("glow_color"), t.frac("glow_amount"));
+            let p = match t.choice("easing") {
+                1 => ease_in(t.p),
+                2 => ease_out(t.p),
+                3 => ease_in_out(t.p),
+                4 => smoothstep(0.0, 1.0, t.p),
+                _ => t.p,
+            };
+            let soft = blur > 0.3;
+            let (ba, bb) = if soft { (Some(blurred(t.a, blur * 0.4)), Some(blurred(t.b, blur * 0.4))) } else { (None, None) };
+            let st = WipeStyle { border: 0.0, ..st };
+            let field = move |x: f32, y: f32| x * dx + y * dy;
+            let (lo, hi) = field_range(w, h, &field);
+            // the whole edge (feather, blur, glow halo) starts and ends outside the frame
+            let m = st.margin() + blur * 1.5 + glow * 3.0 + (hi - lo) * 0.01;
+            let thr = lo - m + p * (hi - lo + 2.0 * m);
+            paint(t.w, t.h, |x, y| {
+                let d = field(x, y) - thr;
+                let (mut pa, mut pb) = (t.pa(x, y), t.pb(x, y));
+                if let (Some(ba), Some(bb)) = (&ba, &bb) {
+                    // both clips go soft toward the edge and sharpen away from it
+                    let k = (-(d / (blur * 0.75)).powi(2)).exp();
+                    pa = mix(pa, ba.get_clamped(x as isize, y as isize), k);
+                    pb = mix(pb, bb.get_clamped(x as isize, y as isize), k);
+                }
+                let base = wipe_px(&st, pa, pb, d);
+                if glow > 0.0 && amt > 0.0 { add_light(base, col, (-d.abs() / (glow * 0.5)).exp() * amt) } else { base }
             })
         }
         "neon_wipe" => {
