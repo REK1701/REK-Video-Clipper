@@ -290,7 +290,7 @@ pub(crate) fn run_lut_actions(app: &mut FilmcraftApp, ctx: &egui::Context, clip:
         }
         if p.get("browse").is_some() {
             let (cmd, clip) = (cmd.to_string(), clip.0);
-            app.pick_ui(FileDialog::open_file(tl!("LUT"), &["cube", "3dl", "itx"]), move |app, paths| {
+            app.pick_ui(FileDialog::open_file(tl!("LUT"), &["cube", "3dl", "itx", "look"]), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
                 if let Err(err) = app.session.execute(&cmd, json!({"path": path, "clip": clip, "effect": effect})) {
                     app.ui.status = err.to_string();

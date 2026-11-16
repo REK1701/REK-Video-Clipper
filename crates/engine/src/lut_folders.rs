@@ -3,7 +3,7 @@
 //! * `<install folder>\Lumetri\LUTs` — the folders the installer creates next to the program (for everyone on the computer);
 //! * `<data folder>\Lumetri\LUTs` — the same folders for the one user, created on first start (`My LUTs` is theirs to use).
 //!
-//! Any `.cube`, `.3dl` or `.itx` file under either folder (four levels deep at most) is listed, grouped by its folder, in the
+//! Any `.cube`, `.3dl`, `.itx` or `.look` file under either folder (four levels deep at most) is listed, grouped by its folder, in the
 //! Lumetri Input LUT and Look menus. Choosing one imports it into the project's LUT library, so the project keeps working
 //! on a computer that lacks the file. Nothing here ships with other companies' LUTs: the folders start empty.
 //!
@@ -94,7 +94,7 @@ pub fn files_in<'a>(files: &'a [LutFile], top: &str) -> Vec<&'a LutFile> {
 }
 
 fn is_lut(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["cube", "3dl", "itx"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["cube", "3dl", "itx", "look"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<LutFile>) {
@@ -257,6 +257,35 @@ mod itx_tests {
         assert_eq!(r["name"], "Warm Test");
         assert_eq!(s.project.luts.len(), 1);
         assert_eq!(s.project.luts[0].format, "itx");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn a_look_file_is_listed_and_imports_as_the_look_of_a_clip() {
+        let dir = std::env::temp_dir().join(format!("fc-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Creative")).unwrap();
+        // the identity table of size 2: red fastest, values as little-endian floats in hex
+        let rows = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0]];
+        let hex: String = rows.iter().flatten().flat_map(|v| v.to_le_bytes()).map(|b| format!("{b:02X}")).collect();
+        let path = dir.join("Creative").join("Warm Test.look");
+        std::fs::write(&path, format!("<look><LUT><size>\"2\"</size><data>\"{hex}\"</data></LUT></look>")).unwrap();
+        let found = super::scan(std::slice::from_ref(&dir));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Warm Test");
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        let r = s.execute("lumetri.setLook", json!({"clip": clip, "path": path.to_string_lossy()})).unwrap();
+        assert!(r["lut"].as_str().unwrap().starts_with("lib:"), "{r}");
+        assert_eq!(s.project.luts[0].format, "look");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

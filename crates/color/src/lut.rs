@@ -169,6 +169,8 @@ pub enum LutFormat {
     ThreeDl,
     /// Iridas `.itx`: the cube layout, 3D only (the "SL" looks Premiere ships are in it).
     Itx,
+    /// Iridas `.look`: XML holding a baked 3D table (the grade, flattened) as hex-encoded 32-bit floats.
+    Look,
 }
 
 impl LutFormat {
@@ -178,6 +180,7 @@ impl LutFormat {
             "cube" => Some(LutFormat::Cube),
             "3dl" => Some(LutFormat::ThreeDl),
             "itx" => Some(LutFormat::Itx),
+            "look" => Some(LutFormat::Look),
             _ => None,
         }
     }
@@ -186,6 +189,7 @@ impl LutFormat {
             LutFormat::Cube => "cube",
             LutFormat::ThreeDl => "3dl",
             LutFormat::Itx => "itx",
+            LutFormat::Look => "look",
         }
     }
 }
@@ -205,9 +209,57 @@ impl Lut {
             Some(LutFormat::Cube) => Lut::parse_cube(text),
             Some(LutFormat::ThreeDl) => Lut::parse_3dl(text),
             Some(LutFormat::Itx) => Lut::parse_itx(text),
+            Some(LutFormat::Look) => Lut::parse_look(text),
             None if text.contains("LUT_3D_SIZE") || text.contains("LUT_1D_SIZE") => Lut::parse_cube(text),
             None => Lut::parse_3dl(text),
         }
+    }
+
+    /// Iridas `.look`: `<look><LUT><size>N</size><data>…</data></LUT></look>`. The data is the 3D table with red changing fastest,
+    /// each value 8 hex digits for a little-endian 32-bit float (quotes and white space between them are ignored). The format
+    /// bakes the whole grade into that table; a look that also carries a mask (a limited area) is refused, as the area would be lost.
+    pub fn parse_look(text: &str) -> Result<Lut, String> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let lower = text.to_ascii_lowercase();
+        // the text between `<tag…>` and `</tag>` (ASCII lowercase keeps every byte offset, so the same range reads the original)
+        let inner = |tag: &str| -> Option<&str> {
+            let open = lower.find(&format!("<{tag}"))?;
+            let start = open + lower.get(open..)?.find('>')? + 1;
+            let end = start + lower.get(start..)?.find(&format!("</{tag}"))?;
+            text.get(start..end)
+        };
+        if lower.contains("<mask") && inner("mask").is_none_or(|m| !m.trim().is_empty()) {
+            return Err("this .look has a mask (it grades only part of the picture), which cannot be loaded".into());
+        }
+        let strip = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect() };
+        let size: usize = strip(inner("size").ok_or("a .look file needs <size>")?).parse().map_err(|_| "bad <size> in the .look file")?;
+        if !(2..=128).contains(&size) {
+            return Err(format!("the .look 3D size {size} is outside 2–128"));
+        }
+        let hex = strip(inner("data").ok_or("a .look file needs <data>")?);
+        let want = size * size * size * 3 * 8;
+        if hex.len() != want {
+            return Err(format!("the .look data has {} hex digits, a size-{size} table needs {want}", hex.len()));
+        }
+        let bytes = hex.as_bytes();
+        let nibble = |b: u8| -> Option<u8> { (b as char).to_digit(16).map(|d| d as u8) };
+        let mut values: Vec<f32> = Vec::with_capacity(size * size * size * 3);
+        for chunk in bytes.as_chunks::<8>().0 {
+            let mut raw = [0u8; 4];
+            for (i, pair) in chunk.as_chunks::<2>().0.iter().enumerate() {
+                let (Some(hi), Some(lo)) = (nibble(pair[0]), nibble(pair[1])) else {
+                    return Err("the .look data has a character that is not hexadecimal".into());
+                };
+                raw[i] = hi << 4 | lo;
+            }
+            let v = f32::from_le_bytes(raw);
+            if !v.is_finite() {
+                return Err("the .look data has a value that is not a finite number".into());
+            }
+            values.push(v);
+        }
+        let data: Vec<[f32; 3]> = values.as_chunks::<3>().0.to_vec();
+        Ok(Lut::from_cube(Lut3d { title: String::new(), size, domain_min: [0.0; 3], domain_max: [1.0; 3], data }))
     }
 
     /// Iridas `.itx`: a 3D table laid out as in `.cube` (red changing fastest) under `LUT_3D_SIZE`. Lines that are neither
@@ -755,5 +807,64 @@ mod tests {
         assert!(Lut::parse_itx("0 0 0\n").is_err(), "no size");
         assert_eq!(LutFormat::from_path("a/B.ITX"), Some(LutFormat::Itx));
         assert_eq!(LutFormat::Itx.extension(), "itx");
+    }
+
+    /// A size-2 table as the .look text: hex of little-endian 32-bit floats, red changing fastest.
+    fn look_text(rows: &[[f32; 3]], extra: &str) -> String {
+        let hex: String = rows.iter().flat_map(|r| r.iter()).flat_map(|v| v.to_le_bytes()).map(|b| format!("{b:02X}")).collect();
+        format!(
+            "<?xml version=\"1.0\"?>
+<look>
+  <LUT>
+    <size>\"2\"</size>
+    <data>\"
+{}
+    \"</data>
+  </LUT>
+{extra}</look>
+",
+            hex.as_bytes().chunks(32).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(
+                "
+"
+            )
+        )
+    }
+
+    #[test]
+    fn look_is_a_hex_float_table_and_a_masked_or_broken_one_is_refused() {
+        let rows = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.5, 1.0, 1.0]];
+        let l = Lut::parse(&look_text(&rows, ""), Some(LutFormat::Look)).unwrap();
+        let c = l.cube.unwrap();
+        assert_eq!(c.size, 2);
+        assert_eq!(c.at(1, 0, 0), [1.0, 0.0, 0.0], "red changes fastest");
+        assert_eq!(c.at(1, 1, 1), [0.5, 1.0, 1.0]);
+        assert_eq!(LutFormat::from_path("a/B.LOOK"), Some(LutFormat::Look));
+        assert_eq!(LutFormat::Look.extension(), "look");
+        // an empty mask is fine, a real one is not
+        assert!(
+            Lut::parse_look(&look_text(
+                &rows,
+                "<mask></mask>
+"
+            ))
+            .is_ok()
+        );
+        assert!(
+            Lut::parse_look(&look_text(
+                &rows,
+                "<mask><shape/></mask>
+"
+            ))
+            .is_err()
+        );
+        // wrong amount of data, bad hex, a NaN, a missing size, a hostile size
+        assert!(Lut::parse_look(&look_text(&rows[..7], "")).is_err());
+        assert!(Lut::parse_look(&look_text(&rows, "").replacen("0000803F", "ZZZZ803F", 1)).is_err());
+        let mut nan = rows;
+        nan[3][1] = f32::NAN;
+        assert!(Lut::parse_look(&look_text(&nan, "")).is_err());
+        assert!(Lut::parse_look("<look><LUT><data>00</data></LUT></look>").is_err());
+        assert!(Lut::parse_look("<look><LUT><size>99999</size><data>00</data></LUT></look>").is_err());
+        assert!(Lut::parse_look("").is_err());
     }
 }
