@@ -281,9 +281,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
             continue;
         }
+        if p.get("openFolder").is_some() {
+            // the folder for the user's own LUTs (the data folder's Lumetri/LUTs); the list is read again when it is opened
+            app.session.rescan_lut_folders();
+            if let Some(dir) = app.session.lut_roots.last().cloned() {
+                let _ = std::fs::create_dir_all(&dir);
+                if let Err(err) = crate::panels::menu_dialogs::open_path(app, &ui.ctx().clone(), &dir.to_string_lossy(), false) {
+                    app.ui.status = err;
+                }
+            }
+            continue;
+        }
         if p.get("browse").is_some() {
             let (cmd, clip) = (cmd.to_string(), clip.0);
-            app.pick_ui(FileDialog::open_file(tl!("LUT"), &["cube", "3dl"]), move |app, paths| {
+            app.pick_ui(FileDialog::open_file(tl!("LUT"), &["cube", "3dl", "itx"]), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
                 if let Err(err) = app.session.execute(&cmd, json!({"path": path, "clip": clip})) {
                     app.ui.status = err.to_string();
@@ -356,6 +367,7 @@ fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, para
     };
     entries.extend(builtins.into_iter().map(|b| (format!("builtin:{}", b.id), b.label.clone())));
     entries.extend(app.session.project.luts.iter().map(|l| (format!("lib:{}", l.id), l.name.clone())));
+    let files = app.session.lut_files.clone();
     let mut rect = Rect::NOTHING;
     ui.horizontal(|ui| {
         ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(label).color(t.text_dim)));
@@ -369,9 +381,28 @@ fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, para
                         out.push((cmd, json!({"lut": r})));
                     }
                 }
+                // the files in the LUT folders (Creative, Technical, Legacy, My LUTs…), a heading per folder
+                if !files.is_empty() {
+                    egui::ScrollArea::vertical().max_height(320.0).id_salt(("lumetri-lut-files", param)).show(ui, |ui| {
+                        let mut last = "";
+                        for f in &files {
+                            if f.group != last {
+                                ui.separator();
+                                ui.label(egui::RichText::new(f.group.as_str()).color(t.text_dim));
+                                last = &f.group;
+                            }
+                            if ui.selectable_label(false, f.name.as_str()).clicked() {
+                                out.push((cmd, json!({"path": f.path.to_string_lossy()})));
+                            }
+                        }
+                    });
+                }
                 ui.separator();
                 if ui.selectable_label(false, tl!("Browse…")).clicked() {
                     out.push((cmd, json!({"browse": true})));
+                }
+                if ui.selectable_label(false, tl!("Open LUTs Folder…")).clicked() {
+                    out.push((cmd, json!({"openFolder": true})));
                 }
             });
         rect = r.response.rect;

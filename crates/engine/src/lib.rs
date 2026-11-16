@@ -29,6 +29,7 @@ pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
 pub mod lite_handoff;
+pub mod lut_folders;
 mod marker_edit;
 mod marker_export;
 pub mod masks;
@@ -531,6 +532,9 @@ pub struct Session {
     pub presets: presets::PresetLibrary,
     /// Transition presets (built-in + the user's, persisted in the data directory).
     pub transition_presets: transition_presets::TransitionPresetLibrary,
+    /// LUT folders (`Lumetri/LUTs` next to the program and in the data folder) and the LUT files found in them.
+    pub lut_roots: Vec<std::path::PathBuf>,
+    pub lut_files: Vec<lut_folders::LutFile>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
     /// Caption looks the user saved (the built-in ones come with the program), persisted in the data directory.
@@ -646,6 +650,8 @@ impl Session {
             transcript_jobs: Vec::new(),
             presets: Default::default(),
             transition_presets: Default::default(),
+            lut_roots: Vec::new(),
+            lut_files: Vec::new(),
             export_presets: Default::default(),
             caption_looks: Default::default(),
             export_queue: Default::default(),
@@ -703,6 +709,9 @@ impl Session {
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
         self.transition_presets.set_dir(&cfg.data_dir);
+        lut_folders::make_user_folders(&cfg.data_dir);
+        self.lut_roots = lut_folders::roots(Some(&cfg.data_dir));
+        self.lut_files = lut_folders::scan(&self.lut_roots);
         self.export_presets.set_dir(&cfg.data_dir);
         self.caption_looks.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);

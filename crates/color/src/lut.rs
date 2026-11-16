@@ -167,6 +167,8 @@ pub struct Lut {
 pub enum LutFormat {
     Cube,
     ThreeDl,
+    /// Iridas `.itx`: the cube layout, 3D only (the "SL" looks Premiere ships are in it).
+    Itx,
 }
 
 impl LutFormat {
@@ -175,6 +177,7 @@ impl LutFormat {
         match ext.as_str() {
             "cube" => Some(LutFormat::Cube),
             "3dl" => Some(LutFormat::ThreeDl),
+            "itx" => Some(LutFormat::Itx),
             _ => None,
         }
     }
@@ -182,6 +185,7 @@ impl LutFormat {
         match self {
             LutFormat::Cube => "cube",
             LutFormat::ThreeDl => "3dl",
+            LutFormat::Itx => "itx",
         }
     }
 }
@@ -200,9 +204,36 @@ impl Lut {
         match format {
             Some(LutFormat::Cube) => Lut::parse_cube(text),
             Some(LutFormat::ThreeDl) => Lut::parse_3dl(text),
+            Some(LutFormat::Itx) => Lut::parse_itx(text),
             None if text.contains("LUT_3D_SIZE") || text.contains("LUT_1D_SIZE") => Lut::parse_cube(text),
             None => Lut::parse_3dl(text),
         }
+    }
+
+    /// Iridas `.itx`: a 3D table laid out as in `.cube` (red changing fastest) under `LUT_3D_SIZE`. Lines that are neither
+    /// a `.cube` keyword nor numbers (the headers other tools add) are skipped; there is no 1D table.
+    pub fn parse_itx(text: &str) -> Result<Lut, String> {
+        const KEYS: [&str; 5] = ["TITLE", "LUT_3D_SIZE", "LUT_3D_INPUT_RANGE", "DOMAIN_MIN", "DOMAIN_MAX"];
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut kept = String::with_capacity(text.len());
+        for line in text.lines() {
+            let body = line.split('#').next().unwrap_or("").trim();
+            let first = body.split_whitespace().next().unwrap_or("");
+            let keep = body.is_empty() || first.parse::<f32>().is_ok() || KEYS.iter().any(|k| first.eq_ignore_ascii_case(k));
+            if keep {
+                // keywords are matched in capitals by the cube reader
+                if first.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                    kept.push_str(&line.replacen(first, &first.to_ascii_uppercase(), 1));
+                } else {
+                    kept.push_str(line);
+                }
+                kept.push('\n');
+            }
+        }
+        if !kept.contains("LUT_3D_SIZE") {
+            return Err("an .itx file needs LUT_3D_SIZE".into());
+        }
+        Lut::parse_cube(&kept)
     }
 
     pub fn parse_cube(text: &str) -> Result<Lut, String> {
@@ -701,5 +732,28 @@ mod tests {
         let a = Lut::parse_cube(&format!("\u{feff}TITLE \"x\"\nLUT_3D_SIZE 2\n{rows}")).unwrap();
         assert_eq!(a.title, "x");
         assert!(Lut::parse_cube(&format!("\u{feff}# c\nLUT_3D_SIZE 2\n{rows}")).is_ok());
+    }
+
+    #[test]
+    fn itx_is_a_cube_table_with_leading_junk_skipped() {
+        // 2×2×2, red changing fastest
+        let rows = "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        let l = Lut::parse_itx(&format!("# made by something\nSOME_VENDOR_LINE 4\nlut_3d_size 2\nLUT_3D_INPUT_RANGE 0.0 1.0\n{rows}")).unwrap();
+        let c = l.cube.as_ref().unwrap();
+        assert_eq!(c.size, 2);
+        assert_eq!(c.at(1, 0, 0), [1.0, 0.0, 0.0], "red changes fastest");
+        assert_eq!(c.at(0, 0, 1), [0.0, 0.0, 1.0]);
+        assert!(
+            Lut::parse(
+                "LUT_3D_SIZE 2
+",
+                Some(LutFormat::Itx)
+            )
+            .is_err(),
+            "no rows"
+        );
+        assert!(Lut::parse_itx("0 0 0\n").is_err(), "no size");
+        assert_eq!(LutFormat::from_path("a/B.ITX"), Some(LutFormat::Itx));
+        assert_eq!(LutFormat::Itx.extension(), "itx");
     }
 }
