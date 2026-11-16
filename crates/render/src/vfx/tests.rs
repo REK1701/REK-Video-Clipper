@@ -142,6 +142,7 @@ const NEW_IDS: &[&str] = &[
     "simple_text",
     "noise",
     "mosaic",
+    "skin_smooth",
 ];
 
 #[test]
@@ -1535,4 +1536,127 @@ fn rolling_shutter_repair_unskews_a_pan() {
     let mut same = raw.clone();
     crate::effects::apply(&mut same, &e, &FxCtx { seconds: now, env: Some(&env), ..cx() });
     assert_eq!(same.px, raw.px);
+}
+
+/// A frame of two halves with a little deterministic grain: skin tone on the left, a blue wall on the right.
+fn skin_and_wall(w: usize, h: usize) -> Image {
+    let skin = [0.80f32, 0.60, 0.50];
+    let wall = [0.15f32, 0.25, 0.70];
+    let mut img = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let g = (hash01(x as i64, y as i64, 7, 11) - 0.5) * 0.08;
+            let base = if x < w / 2 { skin } else { wall };
+            let l = dec([base[0] + g, base[1] + g, base[2] + g]);
+            img.px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[l[0], l[1], l[2], 1.0]);
+        }
+    }
+    img
+}
+
+fn grain(img: &Image, x0: usize, x1: usize) -> f32 {
+    // the spread of the encoded luma over the columns x0..x1
+    let (mut sum, mut sq, mut n) = (0.0f32, 0.0f32, 0.0f32);
+    for y in 0..img.h {
+        for x in x0..x1 {
+            let p = img.get(x, y);
+            let l = enc([p[0], p[1], p[2]]);
+            let y = 0.299 * l[0] + 0.587 * l[1] + 0.114 * l[2];
+            sum += y;
+            sq += y * y;
+            n += 1.0;
+        }
+    }
+    (sq / n - (sum / n) * (sum / n)).max(0.0).sqrt()
+}
+
+#[test]
+fn skin_smooth_softens_the_skin_and_leaves_the_rest_alone() {
+    let img = skin_and_wall(96, 64);
+    let mut e = inst("skin_smooth");
+    set(&mut e, "preserve_detail", ParamValue::Float(0.0));
+    let o = run("skin_smooth", &e, &img, &cx());
+    assert!(grain(&o, 8, 40) < grain(&img, 8, 40) * 0.5, "skin grain {} -> {}", grain(&img, 8, 40), grain(&o, 8, 40));
+    for y in 0..img.h {
+        for x in 60..96 {
+            assert_eq!(o.get(x, y), img.get(x, y), "the wall changed at {x},{y}");
+        }
+    }
+    // Preserve Detail puts texture back; Restore Noise puts the grain back
+    let mut d = e.clone();
+    set(&mut d, "preserve_detail", ParamValue::Float(100.0));
+    set(&mut d, "restore_noise", ParamValue::Float(100.0));
+    let o2 = run("skin_smooth", &d, &img, &cx());
+    assert!(grain(&o2, 8, 40) > grain(&o, 8, 40) * 1.5, "{} vs {}", grain(&o2, 8, 40), grain(&o, 8, 40));
+    // Strength 0 is the input
+    let mut z = e.clone();
+    set(&mut z, "strength", ParamValue::Float(0.0));
+    assert_eq!(run("skin_smooth", &z, &img, &cx()).px, img.px);
+}
+
+#[test]
+fn skin_smooth_keeps_a_hard_edge_and_shows_its_selection() {
+    // skin tone, dark on the left and light on the right of a hard edge
+    let mut img = Image::new(64, 32);
+    for y in 0..32 {
+        for x in 0..64 {
+            let l = dec(if x < 32 { [0.45, 0.30, 0.24] } else { [0.85, 0.65, 0.55] });
+            img.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[l[0], l[1], l[2], 1.0]);
+        }
+    }
+    let o = run("skin_smooth", &inst("skin_smooth"), &img, &cx());
+    let step = |im: &Image| im.get(34, 16)[0] - im.get(29, 16)[0];
+    assert!(step(&o) > step(&img) * 0.8, "edge {} -> {}", step(&img), step(&o));
+    // Show Selection: white on skin, black on the wall
+    let mut s = inst("skin_smooth");
+    set(&mut s, "output", ParamValue::Choice(1));
+    let m = run("skin_smooth", &s, &skin_and_wall(96, 64), &cx());
+    assert!(m.get(20, 30)[0] > 0.8, "{:?}", m.get(20, 30));
+    assert!(m.get(80, 30)[0] < 0.05, "{:?}", m.get(80, 30));
+    assert_eq!(m.get(20, 30)[3], 1.0);
+}
+
+#[test]
+fn skin_smooth_colour_controls_move_the_skin_only() {
+    let img = skin_and_wall(96, 64);
+    let mut base = inst("skin_smooth");
+    set(&mut base, "smooth", ParamValue::Float(0.0));
+    let chroma = |im: &Image, x: usize| {
+        let p = im.get(x, 30);
+        let l = enc([p[0], p[1], p[2]]);
+        let y = 0.299 * l[0] + 0.587 * l[1] + 0.114 * l[2];
+        ((l[2] - y) * 0.564, (l[0] - y) * 0.713)
+    };
+    let mut pink = base.clone();
+    set(&mut pink, "yellow_pink", ParamValue::Float(100.0));
+    let p = run("skin_smooth", &pink, &img, &cx());
+    let (cb0, cr0) = chroma(&img, 20);
+    let (cb1, cr1) = chroma(&p, 20);
+    assert!(((cb1 - cb0).powi(2) + (cr1 - cr0).powi(2)).sqrt() > 0.02, "pink moved the skin by too little");
+    assert_eq!(p.get(80, 30), img.get(80, 30), "the wall moved");
+    // the shift is the other way for yellow
+    let mut yellow = base.clone();
+    set(&mut yellow, "yellow_pink", ParamValue::Float(-100.0));
+    let (cb2, cr2) = chroma(&run("skin_smooth", &yellow, &img, &cx()), 20);
+    assert!((cb1 - cb0) * (cb2 - cb0) + (cr1 - cr0) * (cr2 - cr0) < 0.0, "yellow and pink are opposite");
+    // Automatic Color Correct caps the step
+    let mut capped = pink.clone();
+    set(&mut capped, "auto_color", ParamValue::Bool(true));
+    let (cb3, cr3) = chroma(&run("skin_smooth", &capped, &img, &cx()), 20);
+    assert!(((cb3 - cb0).powi(2) + (cr3 - cr0).powi(2)).sqrt() <= 0.045);
+}
+
+/// `cargo test -p filmcraft-render skin_smooth_cost -- --ignored --nocapture`: Skin Smooth on a 1920×1080 frame.
+#[test]
+#[ignore]
+fn skin_smooth_cost() {
+    let img = skin_and_wall(1920, 1080);
+    let e = inst("skin_smooth");
+    for size in [50.0, 100.0] {
+        let mut e = e.clone();
+        set(&mut e, "smooth_size", ParamValue::Float(size));
+        let t0 = std::time::Instant::now();
+        let _ = run("skin_smooth", &e, &img, &cx());
+        eprintln!("skin_smooth size {size}: {:?}", t0.elapsed());
+    }
 }

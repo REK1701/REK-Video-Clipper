@@ -391,6 +391,8 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
 /// light < 10 ms. Unknown ids count as medium.
 pub fn effect_cost_ms(id: &str) -> f64 {
     match id {
+        // colour matte + guided filter + three blurs on a full frame (measured: about 250 ms at 1080p)
+        "skin_smooth" => 250.0,
         "sharpen"
         | "unsharp_mask"
         | "posterize"

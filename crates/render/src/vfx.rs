@@ -19,6 +19,7 @@ pub(crate) use color::cdl;
 mod distort;
 mod immersive;
 mod lights;
+mod retouch;
 mod stylize;
 mod temporal;
 mod text;
@@ -514,6 +515,8 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "rounded_crop" => distort::rounded_crop(img, e, cx),
         "mosaic" | "mosaic_legacy" => distort::mosaic(img, e, cx),
         "twirl_legacy" => alias(img, "twirl"),
+        // Retouch
+        "skin_smooth" => retouch::skin_smooth(img, e, cx),
         // Lights & Glows
         "echo_glow" => lights::echo_glow(img, e, cx),
         "edge_glow" => lights::edge_glow(img, e, cx),

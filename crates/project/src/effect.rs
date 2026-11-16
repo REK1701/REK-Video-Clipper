@@ -257,6 +257,8 @@ const GENERATE: &[&str] = &["Video Effects", "Generate"];
 const IMAGE_CONTROL: &[&str] = &["Video Effects", "Image Control"];
 const KEYING: &[&str] = &["Video Effects", "Keying"];
 const NOISE: &[&str] = &["Video Effects", "Noise & Grain"];
+/// Our own folder (Premiere has none like it): retouching tools such as Skin Smooth.
+pub(crate) const RETOUCH: &[&str] = &["Video Effects", "Retouch"];
 const PERSPECTIVE: &[&str] = &["Video Effects", "Perspective"];
 const STYLIZE: &[&str] = &["Video Effects", "Stylize"];
 const TRANSFORM: &[&str] = &["Video Effects", "Transform"];
@@ -536,6 +538,28 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("amount", "Amount", 50.0, (0.0, 500.0), (0.0, 500.0), "", 0),
                 fs("radius", "Radius", 1.0, (0.1, 250.0), (0.1, 250.0), "", 1),
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
+            ],
+        ),
+        video(
+            "skin_smooth",
+            "Skin Smooth",
+            RETOUCH,
+            vec![
+                grp(col("skin_sample", "Skin Sample", [0.80, 0.60, 0.50, 1.0]), "Skin Selection"),
+                grp(f("tolerance", "Selection Tolerance", 50.0, 0.0, 100.0, ""), "Skin Selection"),
+                grp(f("offset", "Selection Offset", 0.0, -100.0, 100.0, ""), "Skin Selection"),
+                grp(f("softness", "Selection Softness", 50.0, 0.0, 100.0, ""), "Skin Selection"),
+                grp(f("matte_blur", "Selection Blur", 20.0, 0.0, 100.0, ""), "Skin Selection"),
+                grp(f("smooth", "Skin Smooth", 50.0, 0.0, 100.0, ""), "Skin Smoothing"),
+                grp(f("smooth_size", "Smoothing Size", 50.0, 0.0, 100.0, ""), "Skin Smoothing"),
+                grp(f("preserve_detail", "Preserve Detail", 40.0, 0.0, 100.0, ""), "Skin Smoothing"),
+                grp(f("sharpen_texture", "Sharpen Texture", 0.0, 0.0, 100.0, ""), "Skin Smoothing"),
+                grp(f("restore_noise", "Restore Noise", 0.0, 0.0, 100.0, ""), "Skin Smoothing"),
+                grp(b("auto_color", "Automatic Color Correct", false), "Skin Color"),
+                grp(f("yellow_pink", "Skin Yellow/Pink", 0.0, -100.0, 100.0, ""), "Skin Color"),
+                grp(f("color_unify", "Skin Color Unify", 0.0, 0.0, 100.0, ""), "Skin Color"),
+                ch("output", "Output", &["Result", "Show Selection", "Show Skin Overlay"], 0),
+                f("strength", "Strength", 100.0, 0.0, 100.0, "%"),
             ],
         ),
         video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 0.0, 0.0, 100.0, "")]),
