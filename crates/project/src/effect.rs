@@ -450,7 +450,7 @@ fn build_effects() -> Vec<EffectDef> {
                     ),
                     "Creative",
                 ),
-                grp(txt("look_lut", "Look LUT"), "Creative"),
+                grp(txt("look_lut", "Look"), "Creative"),
                 grp(fs("look_intensity", "Intensity", 100.0, (0.0, 200.0), (0.0, 200.0), "", 1), "Creative"),
                 grp(f("faded_film", "Faded Film", 0.0, 0.0, 100.0, ""), "Creative"),
                 grp(f("sharpen", "Sharpen", 0.0, -100.0, 100.0, ""), "Creative"),

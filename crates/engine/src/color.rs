@@ -57,7 +57,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec("lut.import", "Import LUT…", &[], r#"{"path":str,"name":str?}"#, always, import),
         query("lut.list", "List LUTs", "{}", list),
         spec("lut.remove", "Remove LUT", &[], r#"{"id":str}"#, always, remove),
-        query("lut.export", "Export LUT", r#"{"lut":"lib:<id>"|"builtin:<id>","path":str,"format":"cube"|"3dl"?}"#, export),
+        query("lut.export", "Export LUT", r#"{"lut":"lib:<id>"|"builtin:<id>","path":str,"format":"cube"|"3dl"|"itx"?}"#, export),
         spec("lumetri.setInputLut", "Set Input LUT", &[], r#"{"clip":id?,"lut":"lib:<id>"|"builtin:<id>"|""?,"path":str?}"#, has_seq, |s, p| {
             set_lut(s, p, "input_lut")
         }),
@@ -154,13 +154,14 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = match str_p(p, "format") {
         Some("3dl") => LutFormat::ThreeDl,
         Some("cube") => LutFormat::Cube,
+        Some("itx") => LutFormat::Itx,
         Some(o) => return Err(bad("lut.export", format!("unknown format `{o}`"))),
         None => LutFormat::from_path(path).unwrap_or(LutFormat::Cube),
     };
     let text = match fmt {
         LutFormat::Cube => lut.to_cube(),
         LutFormat::ThreeDl => lut.to_3dl().map_err(|e| bad("lut.export", e))?,
-        LutFormat::Itx => return Err(bad("lut.export", ".itx files can be read but not written; export as .cube or .3dl")),
+        LutFormat::Itx => lut.to_cube(),
     };
     std::fs::write(path, &text).map_err(|e| bad("lut.export", format!("{path}: {e}")))?;
     Ok(json!({"path": path, "bytes": text.len()}))
@@ -189,11 +190,17 @@ pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(Cli
 
 /// Set a Lumetri parameter (inserting it when an older project's instance lacks it).
 pub(crate) fn set_lumetri_param(s: &mut Session, clip: ClipId, idx: usize, param: &str, v: ParamValue, label: &str) -> Result<()> {
-    let param = param.to_string();
+    set_lumetri_params(s, clip, idx, vec![(param.to_string(), v)], label)
+}
+
+/// Set several Lumetri parameters as one undo step.
+pub(crate) fn set_lumetri_params(s: &mut Session, clip: ClipId, idx: usize, values: Vec<(String, ParamValue)>, label: &str) -> Result<()> {
     s.edit_sequence(label, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let e = it.effects.get_mut(idx).ok_or_else(|| bad("lumetri", "no Color Grading"))?;
-        e.params.entry(param.clone()).or_insert_with(|| filmcraft_project::Param::new(v.clone())).value = v.clone();
+        for (param, v) in &values {
+            e.params.entry(param.clone()).or_insert_with(|| filmcraft_project::Param::new(v.clone())).value = v.clone();
+        }
         Ok(())
     })?;
     Ok(())
@@ -213,7 +220,12 @@ fn set_lut(s: &mut Session, p: &Value, param: &str) -> Result<Value> {
         return Err(bad(cmd, format!("unknown LUT `{r}`")));
     }
     let (clip, idx) = lumetri_clip(s, p, cmd)?;
-    set_lumetri_param(s, clip, idx, param, ParamValue::Text(r.clone()), if param == "input_lut" { "Input LUT" } else { "Creative Look" })?;
+    // the Look menu is one list now: a Look chosen (or None) replaces the older built-in look choice
+    let mut values = vec![(param.to_string(), ParamValue::Text(r.clone()))];
+    if param == "look_lut" {
+        values.push(("look".to_string(), ParamValue::Choice(0)));
+    }
+    set_lumetri_params(s, clip, idx, values, if param == "input_lut" { "Input LUT" } else { "Creative Look" })?;
     Ok(json!({"clip": clip.0, "lut": r, "name": filmcraft_render::luts::label(Some(&s.project), &r)}))
 }
 

@@ -337,8 +337,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             _ => {}
                         }
                     }
+                    // Color Grading has one Look menu (Look LUT): the built-in look choice it replaced is not listed
+                    if e.effect == "lumetri" && local.id == "look" {
+                        continue;
+                    }
                     let pd = &local;
                     param_row(app, bui, body, clip, idx, e, None, pd, mt_now, &mut actions, &lane, &lx, it, &mut keys);
+                    if e.effect == "lumetri" {
+                        lumetri_widget_row(app, bui, body, clip, idx, e, pd, mt_now, &mut actions);
+                    }
                     if app.ui.expanded_fx.contains(&graph_key(clip, idx, pd.id))
                         && let Some(param) = e.params.get(pd.id)
                         && param.is_animated()
@@ -1900,4 +1907,51 @@ mod graph_drag_tests {
         assert_eq!(new.y, old.y);
         assert_eq!(changed.keyframes[1], before.keyframes[1]);
     }
+}
+
+/// Color Grading's curves and colour wheels in Effect Controls, drawn with the editors of the Color Grading panel (under the
+/// parameter's own row, which keeps its keyframe controls) instead of only naming them.
+#[allow(clippy::too_many_arguments)]
+fn lumetri_widget_row(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    body: Rect,
+    clip: ClipId,
+    idx: usize,
+    e: &EffectInstance,
+    pd: &filmcraft_project::ParamDef,
+    mt: Tick,
+    actions: &mut Vec<(String, Value)>,
+) {
+    use crate::panels::lumetri::{color_wheel, curve_editor};
+    let t = app.tokens;
+    let mut made: Vec<Value> = Vec::new();
+    match &pd.kind {
+        ParamKind::Curve { hue } => {
+            let col = match pd.id {
+                "curve_red" => egui::Color32::from_rgb(230, 70, 70),
+                "curve_green" => egui::Color32::from_rgb(80, 200, 90),
+                "curve_blue" => egui::Color32::from_rgb(80, 130, 250),
+                _ => egui::Color32::WHITE,
+            };
+            let w = (body.width() - 60.0).clamp(80.0, 240.0);
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(w);
+                    curve_editor(ui, e, pd.id, *hue, col, &t, &mut made, clip, idx);
+                });
+            });
+        }
+        ParamKind::Wheel => {
+            let lid = format!("{}_l", pd.id);
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                color_wheel(ui, e, mt, pd.id, &lid, 120.0, &t, &mut made, clip, idx);
+            });
+            ui.add_space(4.0);
+        }
+        _ => {}
+    }
+    actions.extend(made.into_iter().map(|v| ("effects.setParam".to_string(), v)));
 }

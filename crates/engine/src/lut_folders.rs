@@ -51,6 +51,48 @@ pub fn make_user_folders(data_dir: &Path) {
     }
 }
 
+/// A file name for a built-in's label (no characters Windows refuses).
+fn file_stem_of(label: &str) -> String {
+    let s: String = label.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { ' ' } else { c }).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Write the program's own looks (`Creative`) and camera conversions (`Technical`) as `.itx` files, so they sit in the LUT folders
+/// like any other LUT and can be used in other editors. Each goes in the first folder that can be written to (next to the program,
+/// else the data folder); a file that is already in either is left alone, so edits and replacements are kept.
+pub fn write_original_luts(roots: &[PathBuf]) {
+    let all = filmcraft_render::luts::builtins();
+    let looks = all.iter().filter(|b| b.id.starts_with("look-"));
+    let inputs = filmcraft_render::luts::input_builtins();
+    for (sub, items) in [("Creative", looks.collect::<Vec<_>>()), ("Technical", inputs.collect::<Vec<_>>())] {
+        for b in items {
+            let name = format!("{}.itx", file_stem_of(&b.label));
+            if roots.iter().any(|r| r.join(sub).join(&name).exists()) {
+                continue;
+            }
+            let text = b.generate().to_cube();
+            for r in roots {
+                let dir = r.join(sub);
+                if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join(&name), &text).is_ok() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// The first folder of a group (`Creative/Sub` → `Creative`).
+pub fn top_folder(group: &str) -> &str {
+    group.split('/').next().unwrap_or(group)
+}
+
+/// The files of one top folder (`Creative`, `Technical`), files directly in it first, then by sub-folder and name.
+pub fn files_in<'a>(files: &'a [LutFile], top: &str) -> Vec<&'a LutFile> {
+    let mut v: Vec<&LutFile> = files.iter().filter(|f| top_folder(&f.group).eq_ignore_ascii_case(top)).collect();
+    v.sort_by_cached_key(|f| (f.group.to_lowercase(), f.name.to_lowercase()));
+    v
+}
+
 fn is_lut(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["cube", "3dl", "itx"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
@@ -120,6 +162,14 @@ impl Session {
             self.lut_roots = roots(self.prefs_path.as_ref().and_then(|p| p.parent()));
         }
         self.lut_files = scan(&self.lut_roots);
+        self.lut_scanned = Some(web_time::Instant::now());
+    }
+
+    /// Look again when the last look is more than a few seconds old (a menu opened after files were added shows them).
+    pub fn refresh_lut_folders(&mut self) {
+        if self.lut_scanned.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
+            self.rescan_lut_folders();
+        }
     }
 }
 
@@ -140,7 +190,7 @@ mod tests {
             let _ = std::fs::create_dir_all(p.parent().unwrap());
             std::fs::write(&p, body).unwrap();
         }
-        let found = scan(&[luts.clone()]);
+        let found = scan(std::slice::from_ref(&luts));
         let by: Vec<(String, String)> = found.iter().map(|f| (f.group.clone(), f.name.clone())).collect();
         assert!(by.contains(&("Creative".into(), "Warm".into())));
         assert!(by.contains(&("Creative/Sub".into(), "Deep".into())));
@@ -150,6 +200,30 @@ mod tests {
         for s in SUBFOLDERS {
             assert!(luts.join(s).is_dir(), "{s}");
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_programs_own_looks_and_conversions_are_written_as_itx_and_listed_by_folder() {
+        let root = std::env::temp_dir().join(format!("fc-originals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let luts = root.join("Lumetri").join("LUTs");
+        write_original_luts(std::slice::from_ref(&luts));
+        let found = scan(std::slice::from_ref(&luts));
+        let creative = files_in(&found, "Creative");
+        let technical = files_in(&found, "technical");
+        assert!(creative.iter().any(|f| f.name == "Teal & Orange"), "{:?}", creative.iter().map(|f| &f.name).collect::<Vec<_>>());
+        assert!(creative.iter().all(|f| f.path.extension().is_some_and(|e| e == "itx")));
+        assert!(!technical.is_empty() && technical.iter().all(|f| f.name.contains("Rec. 709")));
+        assert_eq!(creative.len() + technical.len(), found.len(), "nothing else was written");
+        // a file already there is left alone (an edit is kept)
+        let p = luts.join("Creative").join("Teal & Orange.itx");
+        std::fs::write(&p, "LUT_3D_SIZE 2\n").unwrap();
+        write_original_luts(std::slice::from_ref(&luts));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "LUT_3D_SIZE 2\n");
+        // and a written one is a LUT that loads
+        let lut = filmcraft_color::Lut::parse(&std::fs::read_to_string(&technical[0].path).unwrap(), Some(filmcraft_color::LutFormat::Itx)).unwrap();
+        assert_eq!(lut.cube.map(|c| c.size), Some(33));
         let _ = std::fs::remove_dir_all(&root);
     }
 

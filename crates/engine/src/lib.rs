@@ -535,6 +535,7 @@ pub struct Session {
     /// LUT folders (`Lumetri/LUTs` next to the program and in the data folder) and the LUT files found in them.
     pub lut_roots: Vec<std::path::PathBuf>,
     pub lut_files: Vec<lut_folders::LutFile>,
+    pub lut_scanned: Option<web_time::Instant>,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
     /// Caption looks the user saved (the built-in ones come with the program), persisted in the data directory.
@@ -652,6 +653,7 @@ impl Session {
             transition_presets: Default::default(),
             lut_roots: Vec::new(),
             lut_files: Vec::new(),
+            lut_scanned: None,
             export_presets: Default::default(),
             caption_looks: Default::default(),
             export_queue: Default::default(),
@@ -711,7 +713,13 @@ impl Session {
         self.transition_presets.set_dir(&cfg.data_dir);
         lut_folders::make_user_folders(&cfg.data_dir);
         self.lut_roots = lut_folders::roots(Some(&cfg.data_dir));
+        let roots = self.lut_roots.clone();
+        // the program's own looks and camera conversions as .itx files in the LUT folders (a moment of work, off the start-up path)
+        let _ = std::thread::Builder::new().name("lut-originals".into()).spawn(move || {
+            let _ = std::panic::catch_unwind(|| lut_folders::write_original_luts(&roots));
+        });
         self.lut_files = lut_folders::scan(&self.lut_roots);
+        self.lut_scanned = Some(web_time::Instant::now());
         self.export_presets.set_dir(&cfg.data_dir);
         self.caption_looks.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);

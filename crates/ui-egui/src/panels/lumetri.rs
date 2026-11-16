@@ -113,29 +113,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
         if open_section(ui, app, &e, "Creative", "creative_on", "creative", &mut sections) {
-            let look = match e.param("look").map(|p| &p.value) {
-                Some(ParamValue::Choice(c)) => *c as usize,
-                _ => 0,
-            };
-            let opts = filmcraft_project::find_effect("lumetri")
-                .and_then(|d| d.param("look"))
-                .and_then(|p| if let filmcraft_project::ParamKind::Choice(o) = p.kind { Some(o) } else { None })
-                .unwrap_or(&[]);
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(tl!("Look")).color(t.text_dim)));
-                let mut sel = look;
-                craft_ui::ComboBox::from_id_salt("lumetri-look")
-                    .selected_text(opts.get(look).map_or(tl!("None"), |o| crate::i18n::t(o)))
-                    .width((ui.available_width() - 40.0).max(60.0))
-                    .show_ui(ui, |ui| {
-                        for (i, o) in opts.iter().enumerate() {
-                            if ui.selectable_value(&mut sel, i, crate::i18n::t(o)).changed() {
-                                set(&mut actions, "look", json!(i));
-                            }
-                        }
-                    });
-            });
-            lut_combo(ui, app, &e, "look_lut", tl!("Look LUT"), false, &mut lut_actions);
+            lut_combo(ui, app, &e, "look_lut", tl!("Look"), false, &mut lut_actions);
             slider(ui, &e, mt, "look_intensity", tl!("Intensity"), None, &t, &mut actions, clip, idx);
             sub(ui, &t, tl!("Adjustments"));
             for (id, label) in
@@ -287,9 +265,12 @@ pub(crate) fn run_lut_actions(app: &mut FilmcraftApp, ctx: &egui::Context, clip:
             continue;
         }
         if p.get("openFolder").is_some() {
-            // the folder for the user's own LUTs (the data folder's Lumetri/LUTs); the list is read again when it is opened
+            // the folder the menu lists (Creative or Technical) in the first LUT folder that has it (next to the program), else
+            // the data folder's; the list is read again when the menu is next opened
             app.session.rescan_lut_folders();
-            if let Some(dir) = app.session.lut_roots.last().cloned() {
+            let sub = p.get("sub").and_then(Value::as_str).unwrap_or("");
+            let found = app.session.lut_roots.iter().map(|r| r.join(sub)).find(|d| d.is_dir());
+            if let Some(dir) = found.or_else(|| app.session.lut_roots.last().map(|r| r.join(sub))) {
                 let _ = std::fs::create_dir_all(&dir);
                 if let Err(err) = crate::panels::menu_dialogs::open_path(app, ctx, &dir.to_string_lossy(), false) {
                     app.ui.status = err;
@@ -376,16 +357,30 @@ pub(crate) fn lut_menu(
         _ => String::new(),
     };
     let cmd: &'static str = if input { "lumetri.setInputLut" } else { "lumetri.setLook" };
-    let shown = filmcraft_render::luts::label(Some(&app.session.project), &cur);
-    let mut entries: Vec<(String, String)> = vec![(String::new(), tl!("None").into())];
-    let builtins: Vec<&filmcraft_render::luts::Builtin> = if input {
-        filmcraft_render::luts::input_builtins().collect()
-    } else {
-        filmcraft_render::luts::builtins().iter().filter(|b| b.id.starts_with("look-")).collect()
-    };
-    entries.extend(builtins.into_iter().map(|b| (format!("builtin:{}", b.id), b.label.clone())));
-    entries.extend(app.session.project.luts.iter().map(|l| (format!("lib:{}", l.id), l.name.clone())));
-    let files = app.session.lut_files.clone();
+    let mut shown = filmcraft_render::luts::label(Some(&app.session.project), &cur);
+    // a project from before the Look menu was one list: its built-in look is still applied, so it is still named
+    if !input && cur.is_empty() {
+        let n = match e.param("look").map(|p| &p.value) {
+            Some(ParamValue::Choice(c)) => *c as usize,
+            _ => 0,
+        };
+        let opts = filmcraft_project::find_effect("lumetri")
+            .and_then(|d| d.param("look"))
+            .and_then(|p| if let filmcraft_project::ParamKind::Choice(o) = p.kind { Some(o) } else { None })
+            .unwrap_or(&[]);
+        if n > 0
+            && let Some(o) = opts.get(n)
+        {
+            shown = crate::i18n::t(o).to_string();
+        }
+    }
+    // Input LUT lists the Technical folder, Look lists the Creative folder; a LUT chosen from somewhere else (Browse…) is listed
+    // under the project's own
+    let top = if input { "Technical" } else { "Creative" };
+    let sel_path: Option<std::path::PathBuf> = cur
+        .strip_prefix("lib:")
+        .and_then(|id| app.session.project.luts.iter().find(|l| l.id == id))
+        .and_then(|l| l.source_path.as_ref().map(std::path::PathBuf::from));
     let mut rect = Rect::NOTHING;
     ui.horizontal(|ui| {
         if let Some(label) = label {
@@ -396,33 +391,57 @@ pub(crate) fn lut_menu(
             .truncate()
             .width(if label.is_some() { (ui.available_width() - 40.0).max(60.0) } else { ui.available_width().clamp(60.0, 130.0) })
             .show_ui(ui, |ui| {
-                for (r, name) in &entries {
-                    if ui.selectable_label(*r == cur, name).clicked() && *r != cur {
-                        out.push((cmd, json!({"lut": r})));
-                    }
+                if ui.selectable_label(cur.is_empty(), tl!("None")).clicked() && !cur.is_empty() {
+                    out.push((cmd, json!({"lut": ""})));
                 }
-                // the files in the LUT folders (Creative, Technical, Legacy, My LUTs…), a heading per folder
-                if !files.is_empty() {
-                    egui::ScrollArea::vertical().max_height(320.0).id_salt(("lumetri-lut-files", param)).show(ui, |ui| {
-                        let mut last = "";
-                        for f in &files {
-                            if f.group != last {
-                                ui.separator();
-                                ui.label(egui::RichText::new(f.group.as_str()).color(t.text_dim));
-                                last = &f.group;
-                            }
-                            if ui.selectable_label(false, f.name.as_str()).clicked() {
-                                out.push((cmd, json!({"path": f.path.to_string_lossy()})));
+                // files added to the folders while the program runs show up the next time the menu is opened
+                app.session.refresh_lut_folders();
+                let files = app.session.lut_files.clone();
+                let mine = filmcraft_engine::lut_folders::files_in(&files, top);
+                let roots = app.session.lut_roots.clone();
+                // LUTs the project holds from elsewhere (Browse…), not copies of what the folders already list
+                let loose: Vec<(String, String)> = app
+                    .session
+                    .project
+                    .luts
+                    .iter()
+                    .filter(|l| !l.source_path.as_ref().is_some_and(|p| roots.iter().any(|r| std::path::Path::new(p).starts_with(r))))
+                    .map(|l| (format!("lib:{}", l.id), l.name.clone()))
+                    .collect();
+                egui::ScrollArea::vertical().max_height(320.0).id_salt(("lumetri-lut-files", param)).show(ui, |ui| {
+                    let mut last = top;
+                    for f in &mine {
+                        let group = filmcraft_engine::lut_folders::top_folder(&f.group);
+                        let heading = if f.group.len() > group.len() { f.group.as_str() } else { group };
+                        if heading != last {
+                            ui.separator();
+                            ui.label(egui::RichText::new(heading).color(t.text_dim));
+                            last = heading;
+                        }
+                        let on = sel_path.as_deref() == Some(f.path.as_path());
+                        if ui.selectable_label(on, f.name.as_str()).clicked() && !on {
+                            out.push((cmd, json!({"path": f.path.to_string_lossy()})));
+                        }
+                    }
+                    if mine.is_empty() {
+                        ui.label(egui::RichText::new(tlf!("No LUTs in the {folder} folder yet", folder = top)).color(t.text_faint));
+                    }
+                    if !loose.is_empty() {
+                        ui.separator();
+                        ui.label(egui::RichText::new(tl!("In this project")).color(t.text_dim));
+                        for (r, name) in &loose {
+                            if ui.selectable_label(*r == cur, name).clicked() && *r != cur {
+                                out.push((cmd, json!({"lut": r})));
                             }
                         }
-                    });
-                }
+                    }
+                });
                 ui.separator();
                 if ui.selectable_label(false, tl!("Browse…")).clicked() {
                     out.push((cmd, json!({"browse": true})));
                 }
                 if ui.selectable_label(false, tl!("Open LUTs Folder…")).clicked() {
-                    out.push((cmd, json!({"openFolder": true})));
+                    out.push((cmd, json!({"openFolder": true, "sub": top})));
                 }
             });
         rect = r.response.rect;
@@ -569,7 +588,17 @@ fn lerp_col(a: Color32, b: Color32, f: f32) -> Color32 {
 
 /// Curve editor: drag points, click the curve to add, double-click a point to remove.
 #[allow(clippy::too_many_arguments)]
-fn curve_editor(ui: &mut egui::Ui, e: &EffectInstance, id: &str, hue: bool, col: Color32, t: &Tokens, actions: &mut Actions, clip: ClipId, idx: usize) {
+pub(crate) fn curve_editor(
+    ui: &mut egui::Ui,
+    e: &EffectInstance,
+    id: &str,
+    hue: bool,
+    col: Color32,
+    t: &Tokens,
+    actions: &mut Actions,
+    clip: ClipId,
+    idx: usize,
+) {
     let pts: Vec<[f32; 2]> = e.param(id).and_then(|p| p.value.as_curve().map(|c| c.to_vec())).unwrap_or_default();
     let w = ui.available_width().min(260.0);
     let h = if hue { w * 0.45 } else { w };
@@ -679,7 +708,18 @@ fn curve_editor(ui: &mut egui::Ui, e: &EffectInstance, id: &str, hue: bool, col:
 
 /// Colour wheel: hue ring, draggable puck (offset), lightness slider on the left.
 #[allow(clippy::too_many_arguments)]
-fn color_wheel(ui: &mut egui::Ui, e: &EffectInstance, mt: Tick, id: &str, lid: &str, size: f32, t: &Tokens, actions: &mut Actions, clip: ClipId, idx: usize) {
+pub(crate) fn color_wheel(
+    ui: &mut egui::Ui,
+    e: &EffectInstance,
+    mt: Tick,
+    id: &str,
+    lid: &str,
+    size: f32,
+    t: &Tokens,
+    actions: &mut Actions,
+    clip: ClipId,
+    idx: usize,
+) {
     let v = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
     let (area, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
     let c = area.center() + vec2(6.0, 0.0);
