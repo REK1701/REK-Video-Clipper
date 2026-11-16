@@ -221,24 +221,25 @@ fn linear_wipe_reveals_from_the_trailing_side() {
 }
 
 #[test]
-fn designer_wipe_eases_blurs_and_glows_but_still_starts_and_ends_clean() {
+fn designer_wipe_combines_the_effects_but_still_starts_and_ends_clean() {
     let (a, b) = (frame_a(), frame_b());
     let def = filmcraft_project::find_effect("designer_wipe").unwrap();
     let mut e = def.instance();
-    for id in ["blur", "glow", "feather"] {
+    for id in ["streaks", "push", "leak_amount", "glow", "feather", "plateau_depth"] {
         e.params.get_mut(id).unwrap().value = ParamValue::Float(0.0);
     }
     e.params.get_mut("easing").unwrap().value = ParamValue::Choice(0); // linear
     let m = apply(&e, &a, &b, 0.5);
-    assert_eq!(m.get(2, 10), b.get(2, 10));
-    assert_eq!(m.get(W - 3, 10), a.get(W - 3, 10));
+    let near = |p: [f32; 4], q: [f32; 4]| p.iter().zip(q).all(|(u, v)| (u - v).abs() < 1e-4);
+    assert!(near(m.get(2, 10), b.get(2, 10)));
+    assert!(near(m.get(W - 3, 10), a.get(W - 3, 10)));
     // Ease In is behind linear at the same progress: less of B is showing
     let lin = e.clone();
     e.params.get_mut("easing").unwrap().value = ParamValue::Choice(1);
     let early = apply(&e, &a, &b, 0.3);
-    let b_cols = |img: &Image| (0..W).filter(|&x| img.get(x, 10) == b.get(x, 10)).count();
+    let b_cols = |img: &Image| (0..W).filter(|&x| near(img.get(x, 10), b.get(x, 10))).count();
     assert!(b_cols(&early) < b_cols(&apply(&lin, &a, &b, 0.3)));
-    // blur and glow change the picture near the edge and everything stays finite
+    // streaks, push, light leak and glow change the picture near the edge, and everything stays finite
     let styled = apply(&def.instance(), &a, &b, 0.5);
     assert!(styled.px.iter().all(|v| v.is_finite()));
     assert_ne!(styled.px, m.px);
@@ -443,6 +444,40 @@ fn contact_sheets() {
         }
         sheet.save(std::path::Path::new(&dir).join(format!("{f}.png"))).unwrap();
     }
+}
+
+/// Designer Wipe at a realistic size (640×360 standing in for 1920×1080, so pixel params scale by ⅓):
+/// `FILMCRAFT_TRANSITION_SHEETS=<dir> cargo test -p filmcraft-render designer_sheet -- --ignored`.
+#[test]
+#[ignore]
+fn designer_sheet() {
+    let Some(dir) = std::env::var_os("FILMCRAFT_TRANSITION_SHEETS") else { return };
+    let (cw, chh) = (640usize, 360usize);
+    let a = paint(cw, chh, |x, y| {
+        let cell = cw as f32 / 16.0;
+        let chk = if ((x / cell).floor() as i32 + (y / cell).floor() as i32) % 2 == 0 { 0.1 } else { 0.0 };
+        [0.25 + 0.6 * x / cw as f32 + chk, 0.12 + 0.3 * y / chh as f32, 0.08 + chk, 1.0]
+    });
+    let b = paint(cw, chh, |x, y| {
+        let d = ((x - cw as f32 * 0.62).powi(2) + (y - chh as f32 * 0.4).powi(2)).sqrt();
+        let disc = if d < chh as f32 * 0.22 { 0.6 } else { 0.0 };
+        [0.05 + disc, 0.2 + 0.2 * y / chh as f32 + disc, 0.4 + 0.5 * y / chh as f32, 1.0]
+    });
+    let ps = [0.2f32, 0.4, 0.5, 0.6, 0.8];
+    let e = filmcraft_project::find_effect("designer_wipe").unwrap().instance();
+    let mut sheet = ::image::RgbaImage::new((cw * 3) as u32, (chh * 2) as u32);
+    for (i, &p) in ps.iter().enumerate() {
+        let m = apply_scaled(&e, &a, &b, p, cw as f32 / 1920.0);
+        let px = m.over_black_rgba8();
+        let (ox, oy) = ((i % 3) * cw, (i / 3) * chh);
+        for y in 0..chh {
+            for x in 0..cw {
+                let k = (y * cw + x) * 4;
+                sheet.put_pixel((ox + x) as u32, (oy + y) as u32, ::image::Rgba([px[k], px[k + 1], px[k + 2], 255]));
+            }
+        }
+    }
+    sheet.save(std::path::Path::new(&dir).join("designer_wipe.png")).unwrap();
 }
 
 /// The disc blur as it was before #1871: offsets worked out for every pixel.

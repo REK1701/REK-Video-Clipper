@@ -4,7 +4,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use super::{Tx, add_light, blurred, ease_in, ease_in_out, ease_out, mix, paint, smoothstep};
+use super::{Tx, add_light, blurred, ease_in, ease_in_out, ease_out, line_blur, mix, paint, smoothstep, taps, vnoise};
 use crate::image::Image;
 
 /// Edge styling read from the common wipe params (missing params = 0 / off).
@@ -214,9 +214,16 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "designer_wipe" => {
+            // Plateau Wipe (stepped edge) + Soft Wipe (wide feather) + Directional Blur (streaks along the wipe) + a slight
+            // push of both images + Light Leak (streaky colour) + Glow (bloom around the edge), all riding one moving edge.
             let (dx, dy) = angle_dir(t.num("angle"));
-            let (blur, glow) = (t.px("blur"), t.px("glow"));
-            let (col, amt) = (t.color("glow_color"), t.frac("glow_amount"));
+            let (ux, uy) = (-dy, dx);
+            let n = t.num("plateaus").round().clamp(1.0, 64.0);
+            let (streak, push, glow) = (t.px("streaks"), t.px("push"), t.px("glow"));
+            let (lamt, gamt) = (t.frac("leak_amount"), t.frac("glow_amount"));
+            let col = t.color("light_color");
+            let col2 = [col[0], col[1] * 0.65, col[2] * 0.35, 1.0];
+            let seed = t.seed();
             let p = match t.choice("easing") {
                 1 => ease_in(t.p),
                 2 => ease_out(t.p),
@@ -224,26 +231,53 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 4 => smoothstep(0.0, 1.0, t.p),
                 _ => t.p,
             };
-            let soft = blur > 0.3;
-            let (ba, bb) = if soft { (Some(blurred(t.a, blur * 0.4)), Some(blurred(t.b, blur * 0.4))) } else { (None, None) };
+            let (alo, ahi) = field_range(w, h, &|x: f32, y: f32| x * ux + y * uy);
+            let span = (ahi - alo).max(1.0);
+            let step = w.max(h) * 0.35 / n * t.frac("plateau_depth");
+            let field = move |x: f32, y: f32| {
+                let idx = (((x * ux + y * uy - alo) / span) * n).floor().clamp(0.0, n - 1.0);
+                x * dx + y * dy + (idx - (n - 1.0) / 2.0).abs() * step
+            };
             let st = WipeStyle { border: 0.0, ..st };
-            let field = move |x: f32, y: f32| x * dx + y * dy;
             let (lo, hi) = field_range(w, h, &field);
-            // the whole edge (feather, blur, glow halo) starts and ends outside the frame
-            let m = st.margin() + blur * 1.5 + glow * 3.0 + (hi - lo) * 0.01;
+            // the whole edge (feather, streaks, push, glow halo) starts and ends outside the frame
+            let m = st.margin() + streak + push + glow * 3.0 + (hi - lo) * 0.01;
             let thr = lo - m + p * (hi - lo + 2.0 * m);
-            paint(t.w, t.h, |x, y| {
+            let band = (st.feather * 0.5 + streak * 0.5).max(8.0);
+            let cell = (t.hf * 0.05).max(1.0);
+            let scene = paint(t.w, t.h, |x, y| {
                 let d = field(x, y) - thr;
-                let (mut pa, mut pb) = (t.pa(x, y), t.pb(x, y));
-                if let (Some(ba), Some(bb)) = (&ba, &bb) {
-                    // both clips go soft toward the edge and sharpen away from it
-                    let k = (-(d / (blur * 0.75)).powi(2)).exp();
-                    pa = mix(pa, ba.get_clamped(x as isize, y as isize), k);
-                    pb = mix(pb, bb.get_clamped(x as isize, y as isize), k);
+                let kb = coverage(&st, d).0;
+                let bw = (-(d / band).powi(2)).exp();
+                let c = (x * ux + y * uy) / cell;
+                let nz = vnoise(c, p * 3.0, seed);
+                // streaks: blur both clips along the wipe's direction, longest where the edge is
+                let len = streak * bw * (0.3 + 0.7 * nz);
+                let taps = taps(len * 2.0);
+                let (oa, ob) = (push * kb, push * (1.0 - kb));
+                let a = line_blur(t.a, x - dx * oa, y - dy * oa, dx * len, dy * len, taps);
+                let b = line_blur(t.b, x - dx * ob, y - dy * ob, dx * len, dy * len, taps);
+                let px = mix(a, b, kb);
+                if lamt > 0.0 {
+                    // light leak: warm streaks that drift along the edge
+                    let halo = (-d.abs() / (band * 0.8)).exp();
+                    let lk = vnoise(c * 2.3 + 11.0, p * 5.0, seed.wrapping_add(7)).powf(1.5) * halo * lamt * 1.2;
+                    add_light(px, mix(col, col2, nz), lk)
+                } else {
+                    px
                 }
-                let base = wipe_px(&st, pa, pb, d);
-                if glow > 0.0 && amt > 0.0 { add_light(base, col, (-d.abs() / (glow * 0.5)).exp() * amt) } else { base }
-            })
+            });
+            if glow > 0.0 && gamt > 0.0 {
+                let g = blurred(&scene, glow * 0.5);
+                paint(t.w, t.h, |x, y| {
+                    let d = field(x, y) - thr;
+                    let k = (-d.abs() / (glow * 2.0)).exp() * gamt * 1.5;
+                    let (c, gl) = (scene.get_clamped(x as isize, y as isize), g.get_clamped(x as isize, y as isize));
+                    [c[0] + gl[0] * k, c[1] + gl[1] * k, c[2] + gl[2] * k, c[3].max(gl[3] * k.min(1.0))]
+                })
+            } else {
+                scene
+            }
         }
         "neon_wipe" => {
             let (dx, dy) = angle_dir(t.num("angle"));
