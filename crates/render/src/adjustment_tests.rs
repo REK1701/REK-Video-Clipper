@@ -417,6 +417,36 @@ fn adjustment_layers_the_gpu_does_not_run_keep_the_whole_frame_on_the_cpu() {
     assert!(matches!(planned(&s), FramePlan::Image(_)), "an effect without a GPU implementation stays on the CPU");
 }
 
+/// An adjustment layer from the bin, made for a sequence of another size (a 4096×2160 layer used in a 3840×2160
+/// sequence): bigger than the frame, it covers all of it and plans for the GPU like a matching one; smaller, it
+/// covers only part of the frame and stays on the CPU.
+#[test]
+fn an_adjustment_layer_made_for_another_sequence_size_still_plans_for_the_gpu() {
+    use crate::plan::FramePlan;
+    for (w, h, on_gpu) in [(320, 180, true), (360, 180, true), (400, 220, true), (320, 200, true), (300, 180, false), (320, 160, false), (160, 90, false)] {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        place(&mut s.p, s.seq, 0, red);
+        let a = s.p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: w, height: h, rate: R, duration: R.tick_of(48) }, None);
+        let adj = place(&mut s.p, s.seq, 1, a);
+        fx(&mut s, adj, "invert");
+        // placed like the editor does: its own centre on the sequence's centre
+        let motion = clip(&mut s, adj).effect_mut("motion").unwrap();
+        motion.params.get_mut("anchor").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(w as f64 / 2.0, h as f64 / 2.0));
+        motion.params.get_mut("position").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(160.0, 90.0));
+        clip(&mut s, adj).scale_to_frame = false;
+        let plan = planned(&s);
+        assert_eq!(matches!(plan, FramePlan::Composite { .. }), on_gpu, "layer {w}x{h} in a 320x180 sequence");
+        if on_gpu {
+            // and it draws exactly what the CPU render draws
+            let (got, want) = (crate::plan::execute_cpu(&plan), render(&s));
+            let worst = got.px.iter().zip(&want.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-4, "layer {w}x{h}: the plan differs from the render by {worst}");
+            assert!(near(got.get(10, 10), [0.0, 1.0, 1.0], 1e-3), "layer {w}x{h} inverts the whole frame");
+        }
+    }
+}
+
 /// The Source monitor's plan for a clip draws what \`render_item\` renders.
 #[test]
 fn a_source_clip_is_planned_for_the_gpu_and_matches_render_item() {

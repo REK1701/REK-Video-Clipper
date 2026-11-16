@@ -408,10 +408,23 @@ pub(crate) fn adjustment_region(seq: &Sequence, item: &TrackItem, project: &Proj
         && m.c.abs() < 1e-12
         && m.e.abs() < 1e-9
         && m.f.abs() < 1e-9;
-    if full {
+    if full || covers_output(&m, fw, fh, w, h) {
         return None;
     }
     Some(Image::filled(fw, fh, [1.0; 4]).transformed(w, h, &m))
+}
+
+/// Whether a `fw`×`fh` layer placed by `m` (moved and scaled, not turned or skewed) reaches past every edge of the
+/// `w`×`h` output. An adjustment layer made for a bigger sequence (a 4096×2160 layer in a 3840×2160 one) is bigger
+/// than the frame it sits in and covers it all, so it needs no coverage mask: the GPU can run it, and the CPU skips
+/// drawing the mask.
+fn covers_output(m: &Affine, fw: usize, fh: usize, w: usize, h: usize) -> bool {
+    const EPS: f64 = 1e-6;
+    if m.b.abs() > 1e-12 || m.c.abs() > 1e-12 || !m.a.is_finite() || !m.d.is_finite() || m.a <= 0.0 || m.d <= 0.0 {
+        return false;
+    }
+    let (x1, y1) = (m.a * fw as f64 + m.e, m.d * fh as f64 + m.f);
+    m.e <= EPS && m.f <= EPS && x1 >= w as f64 - EPS && y1 >= h as f64 - EPS
 }
 
 /// Rendered captions of the visible caption tracks (not the scene label tracks) at `t` for a `w`×`h` output.
