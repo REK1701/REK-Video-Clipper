@@ -57,6 +57,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_GRAIN: u32 = 37;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -217,6 +218,11 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 }
             }
         }
+        FxOp::FilmGrain(g) => out.push(step(
+            OP_GRAIN,
+            [g.frame, g.seed, g.grey_only as u32, 0],
+            &[g.amount, g.cell, g.cell2, g.w1, g.w2, g.norm, g.color, 0.0, g.resp[0], g.resp[1], g.resp[2]],
+        )),
         FxOp::Unsharp { rx, ry, amount, threshold } => {
             boxes(rx, false, true, &mut out);
             boxes(ry, true, true, &mut out);

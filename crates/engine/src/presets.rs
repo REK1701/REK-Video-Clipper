@@ -756,6 +756,25 @@ pub fn builtin_presets() -> Vec<EffectPreset> {
     spotlight.masks.push(m);
     let warm =
         effect("tint", &[("black", ParamValue::Color([0.08, 0.04, 0.02, 1.0])), ("white", ParamValue::Color([1.0, 0.93, 0.8, 1.0])), ("amount", f(35.0))]);
+    // film grain stocks: how coarse, how strong, how much colour, how fast it changes
+    let grain_fine = effect("film_grain", &[("amount", f(22.0)), ("size", f(15.0)), ("roughness", f(35.0)), ("color", f(12.0))]);
+    let grain_35 = effect("film_grain", &[("amount", f(40.0)), ("size", f(35.0)), ("roughness", f(55.0)), ("color", f(22.0))]);
+    let grain_16 = effect(
+        "film_grain",
+        &[("amount", f(62.0)), ("size", f(58.0)), ("roughness", f(70.0)), ("color", f(30.0)), ("shadows", f(85.0)), ("highlights", f(60.0))],
+    );
+    let grain_super8 = effect(
+        "film_grain",
+        &[
+            ("amount", f(85.0)),
+            ("size", f(82.0)),
+            ("roughness", f(85.0)),
+            ("color", f(40.0)),
+            ("shadows", f(100.0)),
+            ("highlights", f(75.0)),
+            ("rate", ParamValue::Choice(2)),
+        ],
+    );
     let mut pip = effect("motion", &[("scale", f(35.0)), ("position", ParamValue::Vec2(Vec2::new(1530.0, 270.0)))]);
     pip.enabled = true;
     vec![
@@ -767,6 +786,10 @@ pub fn builtin_presets() -> Vec<EffectPreset> {
         preset("Soft Vignette", "Darkens outside a feathered oval mask", KeyframeMode::Scale, 10.0, vec![vignette]),
         preset("Spotlight", "Brightens inside a feathered circular mask", KeyframeMode::Scale, 10.0, vec![spotlight]),
         preset("Warm Tint", "Warm highlights, brown shadows", KeyframeMode::Scale, 10.0, vec![warm]),
+        preset("Film Grain Fine 35mm", "Fine, low-contrast grain like a slow 35mm stock", KeyframeMode::Scale, 10.0, vec![grain_fine]),
+        preset("Film Grain 35mm", "Medium 35mm grain", KeyframeMode::Scale, 10.0, vec![grain_35]),
+        preset("Film Grain 16mm", "Coarser, livelier 16mm grain with more in the shadows", KeyframeMode::Scale, 10.0, vec![grain_16]),
+        preset("Film Grain Super 8", "Heavy, clumpy grain that changes 12 times a second", KeyframeMode::Scale, 10.0, vec![grain_super8]),
         preset("PiP 35% Upper Right", "Picture-in-picture: 35 % scale in the upper right", KeyframeMode::Scale, 10.0, vec![pip]),
     ]
 }

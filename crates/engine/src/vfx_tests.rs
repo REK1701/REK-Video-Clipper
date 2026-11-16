@@ -68,7 +68,12 @@ fn effects_list_reports_folders_and_badges() {
     let n = arr
         .iter()
         .filter(|e| {
-            e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != "Retouch" && e["folder"] != Value::Null
+            e["kind"] == "Video"
+                && e["category"][0] == "Video Effects"
+                && e["folder"] != "Obsolete"
+                && e["folder"] != "Retouch"
+                && e["folder"] != "Film Look"
+                && e["folder"] != Value::Null
         })
         .count();
     assert_eq!(n, 94, "Premiere 26's current Video Effects (our own Retouch folder is not counted)");

@@ -55,6 +55,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_GRAIN: u32 = 37u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -646,6 +647,67 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
 }
 
 // One output pixel of every op but the running-sum box blur.
+// ---- Film Grain (`gpufx::grain_*`): lattice noise from an integer hash, so the CPU and the GPU draw the same grain.
+
+fn lowbias32(x_in: u32) -> u32 {
+    var x = x_in;
+    x = x ^ (x >> 16u);
+    x = x * 0x7feb352du;
+    x = x ^ (x >> 15u);
+    x = x * 0x846ca68bu;
+    x = x ^ (x >> 16u);
+    return x;
+}
+
+fn grain_value(ix: i32, iy: i32, frame: u32, seed: u32, k: u32) -> f32 {
+    let a = lowbias32((bitcast<u32>(ix) * 0x9E3779B1u) ^ (seed * 0x27D4EB2Fu));
+    let b = lowbias32(a ^ (bitcast<u32>(iy) * 0x85EBCA6Bu));
+    let h = lowbias32(b ^ (frame * 0xC2B2AE35u) ^ (k * 0x165667B1u));
+    return (f32(h & 0xFFFFu) + f32(h >> 16u)) / 65535.0 * 2.4494897 - 2.4494897;
+}
+
+fn grain_lattice(x: f32, y: f32, cell: f32, frame: u32, seed: u32, k: u32) -> f32 {
+    let qx = x / cell;
+    let qy = y / cell;
+    let fx = floor(qx);
+    let fy = floor(qy);
+    let tx = qx - fx;
+    let ty = qy - fy;
+    let sx = tx * tx * (3.0 - 2.0 * tx);
+    let sy = ty * ty * (3.0 - 2.0 * ty);
+    let ix = i32(fx);
+    let iy = i32(fy);
+    let v00 = grain_value(ix, iy, frame, seed, k);
+    let v10 = grain_value(ix + 1, iy, frame, seed, k);
+    let v01 = grain_value(ix, iy + 1, frame, seed, k);
+    let v11 = grain_value(ix + 1, iy + 1, frame, seed, k);
+    let top = v00 + (v10 - v00) * sx;
+    let bot = v01 + (v11 - v01) * sx;
+    return top + (bot - top) * sy;
+}
+
+fn grain_amp(uu: f32, resp: vec3<f32>) -> f32 {
+    let ws = 1.0 - smoothstep_fx(0.0, 0.5, uu);
+    let wh = smoothstep_fx(0.5, 1.0, uu);
+    let wm = 1.0 - ws - wh;
+    return (resp.x * ws + resp.y * wm + resp.z * wh) * smoothstep_fx(0.0, 0.03, uu) * (1.0 - smoothstep_fx(0.97, 1.0, uu));
+}
+
+fn grain_field(pc: vec2<f32>, k: u32) -> f32 {
+    let cell = u.p0.y;
+    let cell2 = u.p0.z;
+    let w1 = u.p0.w;
+    let w2 = u.p1.x;
+    let norm = u.p1.y;
+    let frame = u.i1.x;
+    let seed = u.i1.y;
+    var n = w1 * grain_lattice(pc.x, pc.y, cell, frame, seed, k);
+    if w2 > 0.0 {
+        n += w2 * grain_lattice(pc.x, pc.y, cell2, frame, seed, 4u + k);
+    }
+    return n * norm;
+}
+
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
     let pc = vec2<f32>(p) + 0.5;
@@ -768,6 +830,38 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let q = sample_clamped(uu, vv);
             let o = ld(p);
             return q + (o - q) * u.p0.z;
+        }
+        case OP_GRAIN: {
+            let o = ld(p);
+            let a = o.a;
+            if a <= 1e-6 {
+                return o;
+            }
+            let amount = u.p0.x;
+            let color = u.p1.z;
+            let grey_only = u.i1.z != 0u;
+            let ec = enc(o.rgb / a);
+            let uu = clamp(luma709(ec), 0.0, 1.0);
+            var amp = u.p2.y;
+            if !grey_only {
+                amp = grain_amp(uu, u.p2.xyz);
+            }
+            let k = amount * amp;
+            let nl = grain_field(pc, 0u);
+            var n3 = vec3(nl);
+            if color > 0.0 {
+                n3 = vec3(
+                    (1.0 - color) * nl + color * grain_field(pc, 1u),
+                    (1.0 - color) * nl + color * grain_field(pc, 2u),
+                    (1.0 - color) * nl + color * grain_field(pc, 3u),
+                );
+            }
+            var base = ec;
+            if grey_only {
+                base = vec3(0.5);
+            }
+            let res = dec(base + n3 * k);
+            return vec4(res * a, a);
         }
         case OP_VIGNETTE: {
             let o = ld(p);

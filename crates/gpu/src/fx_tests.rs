@@ -197,6 +197,14 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("alpha_adjust", vec![("ignore", ParamValue::Bool(true)), ("invert", ParamValue::Bool(true))], false),
         ("alpha_adjust", vec![("invert", ParamValue::Bool(true)), ("mask_only", ParamValue::Bool(true)), ("opacity", fl(150.0))], false),
         ("vignette", vec![], false),
+        ("film_grain", vec![], false),
+        ("film_grain", vec![("amount", fl(100.0)), ("size", fl(100.0)), ("roughness", fl(0.0)), ("color", fl(0.0)), ("seed", fl(77.0))], false),
+        (
+            "film_grain",
+            vec![("amount", fl(80.0)), ("size", fl(0.0)), ("roughness", fl(100.0)), ("color", fl(100.0)), ("shadows", fl(100.0)), ("highlights", fl(100.0))],
+            false,
+        ),
+        ("film_grain", vec![("output", ParamValue::Choice(1)), ("amount", fl(60.0)), ("rate", ParamValue::Choice(3))], false),
         ("vignette", vec![("amount", fl(-100.0)), ("midpoint", fl(50.0)), ("roundness", fl(0.0)), ("feather", fl(50.0))], false),
         (
             "vignette",

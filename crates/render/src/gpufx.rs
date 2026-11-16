@@ -224,6 +224,83 @@ pub enum FxOp {
         sharpen_rx: Vec<u32>,
         sharpen_ry: Vec<u32>,
     },
+    /// Film Grain: lattice noise at the grain size (two scales, a luma field and three colour fields), its strength following
+    /// the picture's brightness ([`grain_amp`]), added to the encoded picture. See [`grain_lattice`] for the noise, which the
+    /// GPU shader (`OP_GRAIN`) reproduces.
+    FilmGrain(Grain),
+}
+
+/// An evaluated Film Grain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grain {
+    /// Grain strength: the standard deviation of the added noise on the encoded picture.
+    pub amount: f32,
+    /// Grain cell size (the coarse scale) and the finer scale's, in working pixels.
+    pub cell: f32,
+    pub cell2: f32,
+    /// Weights of the two scales, and the factor that makes the sum unit variance.
+    pub w1: f32,
+    pub w2: f32,
+    pub norm: f32,
+    /// Share of the noise that is per colour channel (0 = luma noise only).
+    pub color: f32,
+    /// Strength in the shadows, midtones and highlights (0–1).
+    pub resp: [f32; 3],
+    /// Which noise: the frame the grain is held for, and the seed.
+    pub frame: u32,
+    pub seed: u32,
+    /// Output the grain on mid grey (for an Overlay blend) instead of on the footage.
+    pub grey_only: bool,
+}
+
+/// A 32-bit integer hash (Chris Wellons' "lowbias32"): the same integer arithmetic runs on the GPU.
+#[inline]
+fn lowbias32(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    x
+}
+
+/// The noise value of one lattice point: the sum of two uniform numbers from the hash (triangular, scaled to unit variance).
+#[inline]
+fn grain_value(ix: i32, iy: i32, frame: u32, seed: u32, k: u32) -> f32 {
+    let a = lowbias32((ix as u32).wrapping_mul(0x9E37_79B1) ^ seed.wrapping_mul(0x27D4_EB2F));
+    let b = lowbias32(a ^ (iy as u32).wrapping_mul(0x85EB_CA6B));
+    let h = lowbias32(b ^ frame.wrapping_mul(0xC2B2_AE35) ^ k.wrapping_mul(0x1656_67B1));
+    ((h & 0xFFFF) as f32 + (h >> 16) as f32) / 65535.0 * 2.449_489_7 - 2.449_489_7
+}
+
+/// Smooth value noise at `(x, y)` pixels for a lattice cell of `cell` pixels (noise `k`): the four lattice values blended with a
+/// smoothstep. (Its standard deviation is about 0.743 whatever the cell size; [`Grain::norm`] makes up for it.)
+#[inline]
+pub fn grain_lattice(x: f32, y: f32, cell: f32, frame: u32, seed: u32, k: u32) -> f32 {
+    let (qx, qy) = (x / cell, y / cell);
+    let (fx, fy) = (qx.floor(), qy.floor());
+    let (tx, ty) = (qx - fx, qy - fy);
+    let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+    let (ix, iy) = (fx as i32, fy as i32);
+    let v00 = grain_value(ix, iy, frame, seed, k);
+    let v10 = grain_value(ix.wrapping_add(1), iy, frame, seed, k);
+    let v01 = grain_value(ix, iy.wrapping_add(1), frame, seed, k);
+    let v11 = grain_value(ix.wrapping_add(1), iy.wrapping_add(1), frame, seed, k);
+    let top = v00 + (v10 - v00) * sx;
+    let bot = v01 + (v11 - v01) * sx;
+    top + (bot - top) * sy
+}
+
+/// How strong the grain is at encoded brightness `u`: the shadow, midtone and highlight strengths blended by brightness, and none
+/// at pure black or white (a film's grain is the scatter of exposed silver: nothing to scatter where there is no exposure or the
+/// emulsion is saturated).
+#[inline]
+pub fn grain_amp(u: f32, resp: [f32; 3]) -> f32 {
+    use crate::vfx::smoothstep;
+    let ws = 1.0 - smoothstep(0.0, 0.5, u);
+    let wh = smoothstep(0.5, 1.0, u);
+    let wm = 1.0 - ws - wh;
+    (resp[0] * ws + resp[1] * wm + resp[2] * wh) * smoothstep(0.0, 0.03, u) * (1.0 - smoothstep(0.97, 1.0, u))
 }
 
 /// Effect ids [`FxOp::eval`] understands (the GPU-capable standard effects).
@@ -264,6 +341,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "vignette",
     "video_limiter",
     "lumetri",
+    "film_grain",
 ];
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
@@ -590,6 +668,37 @@ impl FxOp {
                 let wc = dec([c[0], c[1], c[2]]);
                 FxOp::VideoLimiter { max: 1.0 + clip_level / 100.0, comp: comp_val, axis, warn, warning_color: wc }
             }
+            "film_grain" => {
+                use crate::vfx::{chv, fv};
+                let rough = (fv(e, "roughness", cx) / 100.0).clamp(0.0, 1.0);
+                let size = (fv(e, "size", cx) / 100.0).clamp(0.0, 1.0);
+                let scale = (h as f32 / 1080.0).clamp(0.1, 8.0);
+                let cell = ((0.6 + 4.4 * size) * scale).max(0.5);
+                let (w1, w2) = (1.0 - 0.5 * rough, 0.5 * rough);
+                // the lattice noise has a standard deviation of about 0.743 (see `grain_lattice`)
+                let norm = 1.0 / (0.743 * (w1 * w1 + w2 * w2).sqrt());
+                let fps = match chv(e, "rate") {
+                    0 => cx.frame_rate.max(1.0),
+                    1 => 24.0,
+                    2 => 12.0,
+                    _ => 0.0,
+                };
+                let frame = if fps > 0.0 && cx.seconds.is_finite() { (cx.seconds * fps + 1e-4).floor().max(0.0) as u32 } else { 0 };
+                let r = |id: &str| (fv(e, id, cx) / 100.0).clamp(0.0, 1.0);
+                FxOp::FilmGrain(Grain {
+                    amount: fv(e, "amount", cx).clamp(0.0, 100.0) / 100.0 * 0.12,
+                    cell,
+                    cell2: (cell * 0.45).max(0.5),
+                    w1,
+                    w2,
+                    norm,
+                    color: r("color"),
+                    resp: [r("shadows"), r("midtones"), r("highlights")],
+                    frame,
+                    seed: fv(e, "seed", cx).clamp(0.0, 9999.0) as u32,
+                    grey_only: chv(e, "output") == 1,
+                })
+            }
             "lumetri" => {
                 use crate::effects::{curve_param, is_identity_curve, wheel_rgb};
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
@@ -724,6 +833,7 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
+            FxOp::FilmGrain(g) => fin(&[g.amount, g.cell, g.cell2, g.w1, g.w2, g.norm, g.color]) && fin(&g.resp) && g.cell > 0.0 && g.cell2 > 0.0,
             FxOp::Lumetri {
                 gains,
                 exposure,
@@ -1068,6 +1178,34 @@ impl FxOp {
                     dec(crate::vfx::lerp3(enc(c), target, edge * amt.abs()))
                 });
             }
+            FxOp::FilmGrain(g) => {
+                if !self.gpu_ok() {
+                    return;
+                }
+                let g = g.clone();
+                img.map_rgb(|c, x, y| {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let field = |k: u32| {
+                        let mut n = g.w1 * grain_lattice(px, py, g.cell, g.frame, g.seed, k);
+                        if g.w2 > 0.0 {
+                            n += g.w2 * grain_lattice(px, py, g.cell2, g.frame, g.seed, 4 + k);
+                        }
+                        n * g.norm
+                    };
+                    let ec = enc(c);
+                    let u = luma709(ec[0], ec[1], ec[2]).clamp(0.0, 1.0);
+                    // Grain Only: the strength a midtone has, on grey
+                    let amp = if g.grey_only { g.resp[1] } else { grain_amp(u, g.resp) };
+                    let k = g.amount * amp;
+                    let nl = field(0);
+                    let mut o = [0.0f32; 3];
+                    for (i, v) in o.iter_mut().enumerate() {
+                        let n = if g.color > 0.0 { (1.0 - g.color) * nl + g.color * field(1 + i as u32) } else { nl };
+                        *v = if g.grey_only { 0.5 + k * n } else { ec[i] + k * n };
+                    }
+                    dec(o)
+                });
+            }
             FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {
                 let (max, comp, axis, warn, wc) = (*max, *comp, *axis, *warn, *warning_color);
                 if !max.is_finite() || !comp.is_finite() || !wc.iter().all(|c| c.is_finite()) {
@@ -1343,5 +1481,111 @@ mod tests {
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
         assert!(on_gpu(&e), "the angle counts only with the override");
+    }
+
+    fn grain_cx(seconds: f64) -> FxCtx<'static> {
+        FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            seconds,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        }
+    }
+
+    fn grained(level: f32, set: &[(&str, ParamValue)], seconds: f64) -> Image {
+        grained_sized(96, 96, level, set, seconds)
+    }
+
+    fn grained_sized(w: usize, h: usize, level: f32, set: &[(&str, ParamValue)], seconds: f64) -> Image {
+        let mut e = find_effect("film_grain").unwrap().instance();
+        for (k, v) in set {
+            e.params.get_mut(*k).unwrap().value = v.clone();
+        }
+        let lin = dec([level; 3]);
+        let mut img = Image::filled(w, h, [lin[0], lin[1], lin[2], 1.0]);
+        FxOp::eval(&e, &grain_cx(seconds), w, h).unwrap().apply(&mut img);
+        img
+    }
+
+    /// Mean and standard deviation of the encoded luma of an image.
+    fn luma_stats(img: &Image) -> (f32, f32) {
+        let v: Vec<f32> = img.px.as_chunks::<4>().0.iter().map(|p| enc([p[0], p[1], p[2]])[1]).collect();
+        let m = v.iter().sum::<f32>() / v.len() as f32;
+        (m, (v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32).sqrt())
+    }
+
+    fn fl(v: f64) -> ParamValue {
+        ParamValue::Float(v)
+    }
+
+    #[test]
+    fn film_grain_is_zero_mean_and_scales_with_amount_and_the_response_curve() {
+        let (m0, s0) = luma_stats(&grained(0.5, &[("amount", fl(0.0))], 0.0));
+        assert!((m0 - 0.5).abs() < 1e-4 && s0 < 1e-4, "no amount, no grain: {m0} {s0}");
+        let (m1, s1) = luma_stats(&grained(0.5, &[("amount", fl(50.0)), ("color", fl(0.0))], 0.0));
+        let (_, s2) = luma_stats(&grained(0.5, &[("amount", fl(100.0)), ("color", fl(0.0))], 0.0));
+        assert!((m1 - 0.5).abs() < 0.01, "the grain adds no brightness: {m1}");
+        assert!(s2 > s1 * 1.7 && s2 < s1 * 2.3, "twice the amount, about twice the grain: {s1} -> {s2}");
+        // about amount × 0.12 (the lattice noise is normalised to unit variance, give or take the sample)
+        assert!(s2 > 0.07 && s2 < 0.17, "{s2}");
+        // none at pure black or white, the midtones strongest
+        let (_, black) = luma_stats(&grained(0.0, &[("amount", fl(100.0))], 0.0));
+        let (_, white) = luma_stats(&grained(1.0, &[("amount", fl(100.0))], 0.0));
+        let (_, mid) = luma_stats(&grained(0.5, &[("amount", fl(100.0))], 0.0));
+        assert!(black < 1e-3 && white < 1e-3 && mid > 0.05, "{black} {white} {mid}");
+        // the shadow strength only matters in the shadows
+        let (_, dark_on) = luma_stats(&grained(0.15, &[("amount", fl(100.0)), ("shadows", fl(100.0))], 0.0));
+        let (_, dark_off) = luma_stats(&grained(0.15, &[("amount", fl(100.0)), ("shadows", fl(0.0))], 0.0));
+        let (_, mid_off) = luma_stats(&grained(0.5, &[("amount", fl(100.0)), ("shadows", fl(0.0))], 0.0));
+        assert!(dark_on > 0.04 && dark_off < dark_on * 0.35 && (mid_off - mid).abs() < 0.01, "{dark_on} {dark_off} {mid_off} {mid}");
+    }
+
+    #[test]
+    fn film_grain_moves_with_the_frame_the_seed_and_the_rate_and_is_coarser_when_the_size_is_larger() {
+        let a = grained(0.5, &[], 0.0);
+        assert_eq!(a.px, grained(0.5, &[], 0.0).px, "deterministic");
+        assert_ne!(a.px, grained(0.5, &[], 1.0 / 24.0).px, "a new grain each frame");
+        assert_ne!(a.px, grained(0.5, &[("seed", fl(2.0))], 0.0).px, "a new seed, a new grain");
+        // Static and the 12 fps rate hold the grain
+        assert_eq!(grained(0.5, &[("rate", ParamValue::Choice(3))], 0.0).px, grained(0.5, &[("rate", ParamValue::Choice(3))], 5.0).px);
+        assert_eq!(grained(0.5, &[("rate", ParamValue::Choice(2))], 0.0).px, grained(0.5, &[("rate", ParamValue::Choice(2))], 1.0 / 24.0).px);
+        // the neighbouring pixels agree more with a bigger grain
+        let corr = |img: &Image| {
+            let v: Vec<f32> = img.px.as_chunks::<4>().0.iter().map(|p| p[1]).collect();
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            let var: f32 = v.iter().map(|x| (x - m) * (x - m)).sum();
+            let cov: f32 = (0..v.len() - 1).filter(|i| (i + 1) % 48 != 0).map(|i| (v[i] - m) * (v[i + 1] - m)).sum();
+            cov / var
+        };
+        let fine = grained_sized(48, 540, 0.5, &[("size", fl(0.0)), ("roughness", fl(0.0)), ("color", fl(0.0))], 0.0);
+        let coarse = grained_sized(48, 540, 0.5, &[("size", fl(100.0)), ("roughness", fl(0.0)), ("color", fl(0.0))], 0.0);
+        assert!(corr(&coarse) > corr(&fine) + 0.2, "{} vs {}", corr(&fine), corr(&coarse));
+    }
+
+    #[test]
+    fn film_grain_only_is_grey_with_grain_and_keeps_alpha() {
+        let g = grained(0.9, &[("output", ParamValue::Choice(1)), ("amount", fl(60.0))], 0.0);
+        let (m, s) = luma_stats(&g);
+        assert!((m - 0.5).abs() < 0.01 && s > 0.02, "{m} {s}");
+        let mut e = find_effect("film_grain").unwrap().instance();
+        e.params.get_mut("amount").unwrap().value = fl(100.0);
+        let mut half = Image::filled(8, 8, [0.2, 0.2, 0.2, 0.5]);
+        FxOp::eval(&e, &grain_cx(0.0), 8, 8).unwrap().apply(&mut half);
+        assert!(half.px.as_chunks::<4>().0.iter().all(|p| (p[3] - 0.5).abs() < 1e-6 && p[..3].iter().all(|v| v.is_finite() && *v >= 0.0)));
+        // a disabled effect is not evaluated; hostile values never leave the GPU-capable range
+        e.enabled = false;
+        assert!(FxOp::eval(&e, &grain_cx(0.0), 8, 8).is_none());
+        let mut hostile = find_effect("film_grain").unwrap().instance();
+        hostile.params.get_mut("seed").unwrap().value = fl(f64::NAN);
+        hostile.params.get_mut("size").unwrap().value = fl(f64::INFINITY);
+        let op = FxOp::eval(&hostile, &grain_cx(f64::NAN), 8, 8).unwrap();
+        let mut img = Image::filled(8, 8, [0.3, 0.3, 0.3, 1.0]);
+        op.apply(&mut img);
+        assert!(img.px.iter().all(|v| v.is_finite()));
     }
 }

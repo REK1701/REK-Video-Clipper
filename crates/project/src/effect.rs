@@ -259,6 +259,8 @@ const KEYING: &[&str] = &["Video Effects", "Keying"];
 const NOISE: &[&str] = &["Video Effects", "Noise & Grain"];
 /// Our own folder (Premiere has none like it): retouching tools such as Skin Smooth.
 pub(crate) const RETOUCH: &[&str] = &["Video Effects", "Retouch"];
+/// Our own folder for film-look tools such as Film Grain.
+pub(crate) const FILM_LOOK: &[&str] = &["Video Effects", "Film Look"];
 const PERSPECTIVE: &[&str] = &["Video Effects", "Perspective"];
 const STYLIZE: &[&str] = &["Video Effects", "Stylize"];
 const TRANSFORM: &[&str] = &["Video Effects", "Transform"];
@@ -538,6 +540,23 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("amount", "Amount", 50.0, (0.0, 500.0), (0.0, 500.0), "", 0),
                 fs("radius", "Radius", 1.0, (0.1, 250.0), (0.1, 250.0), "", 1),
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
+            ],
+        ),
+        video(
+            "film_grain",
+            "Film Grain",
+            FILM_LOOK,
+            vec![
+                f("amount", "Amount", 35.0, 0.0, 100.0, ""),
+                f("size", "Grain Size", 30.0, 0.0, 100.0, ""),
+                f("roughness", "Roughness", 50.0, 0.0, 100.0, ""),
+                f("color", "Color Grain", 20.0, 0.0, 100.0, ""),
+                grp(f("shadows", "Shadows", 70.0, 0.0, 100.0, ""), "Response"),
+                grp(f("midtones", "Midtones", 100.0, 0.0, 100.0, ""), "Response"),
+                grp(f("highlights", "Highlights", 50.0, 0.0, 100.0, ""), "Response"),
+                ch("rate", "Grain Rate", &["Every Frame", "24 fps", "12 fps", "Static"], 0),
+                fs("seed", "Seed", 1.0, (0.0, 9999.0), (0.0, 100.0), "", 0),
+                ch("output", "Output", &["On Footage", "Grain Only (for Overlay blend)"], 0),
             ],
         ),
         video(
