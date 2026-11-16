@@ -879,7 +879,7 @@ pub(crate) fn param_row(
             // Input LUT / Look LUT: the same menu as in the Lumetri Color panel (None, built-ins, the project's LUTs, the LUT folders)
             fit_to_row(&mut vui);
             let mut lut_actions: Vec<(&'static str, Value)> = Vec::new();
-            crate::panels::lumetri::lut_menu(&mut vui, app, e, pd.id, None, pd.id == "input_lut", &mut lut_actions);
+            crate::panels::lumetri::lut_menu(&mut vui, app, e, pd.id, None, if pd.id == "input_lut" { "Technical" } else { "Creative" }, &mut lut_actions);
             crate::panels::lumetri::run_lut_actions(app, ui.ctx(), clip, lut_actions);
         }
         _ => {
@@ -1950,6 +1950,16 @@ fn lumetri_widget_row(
                 color_wheel(ui, e, mt, pd.id, &lid, 120.0, &t, &mut made, clip, idx);
             });
             ui.add_space(4.0);
+        }
+        _ if pd.id == "look_lut" => {
+            // the Legacy folder's looks: a second menu under Look, setting the same Look LUT
+            let mut lut_actions: Vec<(&'static str, Value)> = Vec::new();
+            ui.horizontal(|ui| {
+                ui.add_space(26.0);
+                ui.add_sized(vec2(110.0, ROW_H), egui::Label::new(egui::RichText::new(tl!("Legacy")).color(t.text_dim)));
+                crate::panels::lumetri::lut_menu(ui, app, e, "look_lut", None, "Legacy", &mut lut_actions);
+            });
+            crate::panels::lumetri::run_lut_actions(app, ui.ctx(), clip, lut_actions);
         }
         _ => {}
     }

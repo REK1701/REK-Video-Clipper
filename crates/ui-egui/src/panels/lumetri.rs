@@ -88,7 +88,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut lut_actions: Vec<(&'static str, Value)> = Vec::new();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut bui, |ui| {
         if open_section(ui, app, &e, "Basic Correction", "basic_on", "basic", &mut sections) {
-            lut_combo(ui, app, &e, "input_lut", tl!("Input LUT"), true, &mut lut_actions);
+            lut_combo(ui, app, &e, "input_lut", tl!("Input LUT"), "Technical", &mut lut_actions);
             sub(ui, &t, tl!("Color"));
             slider(ui, &e, mt, "temperature", tl!("Temperature"), Some(Gradient::Temp), &t, &mut actions, clip, idx);
             slider(ui, &e, mt, "tint", tl!("Tint"), Some(Gradient::Tint), &t, &mut actions, clip, idx);
@@ -113,7 +113,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
         if open_section(ui, app, &e, "Creative", "creative_on", "creative", &mut sections) {
-            lut_combo(ui, app, &e, "look_lut", tl!("Look"), false, &mut lut_actions);
+            lut_combo(ui, app, &e, "look_lut", tl!("Look"), "Creative", &mut lut_actions);
+            lut_combo(ui, app, &e, "look_lut", tl!("Legacy"), "Legacy", &mut lut_actions);
             slider(ui, &e, mt, "look_intensity", tl!("Intensity"), None, &t, &mut actions, clip, idx);
             sub(ui, &t, tl!("Adjustments"));
             for (id, label) in
@@ -337,8 +338,8 @@ fn open_section(
 }
 
 /// LUT menu: None, built-ins, the project's LUT library, Browse… (file dialog → `lut.import`).
-fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, param: &str, label: &str, input: bool, out: &mut Vec<(&'static str, Value)>) {
-    lut_menu(ui, app, e, param, Some(label), input, out);
+fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, param: &str, label: &str, top: &'static str, out: &mut Vec<(&'static str, Value)>) {
+    lut_menu(ui, app, e, param, Some(label), top, out);
 }
 
 /// The LUT menu itself; `label` is `None` where the row already has its own name (Effect Controls).
@@ -348,11 +349,12 @@ pub(crate) fn lut_menu(
     e: &EffectInstance,
     param: &str,
     label: Option<&str>,
-    input: bool,
+    top: &'static str,
     out: &mut Vec<(&'static str, Value)>,
 ) {
     let t = app.tokens;
-    let cur = match e.param(param).map(|p| &p.value) {
+    let input = top == "Technical";
+    let mut cur = match e.param(param).map(|p| &p.value) {
         Some(ParamValue::Text(s)) => s.clone(),
         _ => String::new(),
     };
@@ -374,19 +376,30 @@ pub(crate) fn lut_menu(
             shown = crate::i18n::t(o).to_string();
         }
     }
-    // Input LUT lists the Technical folder, Look lists the Creative folder; a LUT chosen from somewhere else (Browse…) is listed
-    // under the project's own
-    let top = if input { "Technical" } else { "Creative" };
+    // Input LUT lists the Technical folder, Look the Creative folder, Legacy the Legacy folder (Look and Legacy set the same Look
+    // LUT: one is in use at a time, so each shows None while the other holds the LUT); a LUT chosen from somewhere else (Browse…)
+    // is listed under the project's own
     let sel_path: Option<std::path::PathBuf> = cur
         .strip_prefix("lib:")
         .and_then(|id| app.session.project.luts.iter().find(|l| l.id == id))
         .and_then(|l| l.source_path.as_ref().map(std::path::PathBuf::from));
+    if !input {
+        let owner = sel_path
+            .as_ref()
+            .and_then(|p| app.session.lut_files.iter().find(|f| f.path == *p))
+            .map(|f| filmcraft_engine::lut_folders::top_folder(&f.group).to_string());
+        let in_legacy = owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case("Legacy"));
+        if in_legacy != (top == "Legacy") {
+            cur.clear();
+            shown = tl!("None").to_string();
+        }
+    }
     let mut rect = Rect::NOTHING;
     ui.horizontal(|ui| {
         if let Some(label) = label {
             ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(label).color(t.text_dim)));
         }
-        let r = craft_ui::ComboBox::from_id_salt(("lumetri-lut", param, label.is_some()))
+        let r = craft_ui::ComboBox::from_id_salt(("lumetri-lut", param, label.is_some(), top))
             .selected_text(shown)
             .truncate()
             .width(if label.is_some() { (ui.available_width() - 40.0).max(60.0) } else { ui.available_width().clamp(60.0, 130.0) })
@@ -426,7 +439,7 @@ pub(crate) fn lut_menu(
                     if mine.is_empty() {
                         ui.label(egui::RichText::new(tlf!("No LUTs in the {folder} folder yet", folder = top)).color(t.text_faint));
                     }
-                    if !loose.is_empty() {
+                    if !loose.is_empty() && top != "Legacy" {
                         ui.separator();
                         ui.label(egui::RichText::new(tl!("In this project")).color(t.text_dim));
                         for (r, name) in &loose {
