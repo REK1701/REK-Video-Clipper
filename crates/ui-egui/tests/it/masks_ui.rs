@@ -560,3 +560,51 @@ fn presets_bins_and_multi_effect_presets_in_the_effects_panel() {
     let fx: Vec<String> = both["effects"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect();
     assert_eq!(fx.len(), 2, "{both}");
 }
+
+/// Effect Controls: Delete removes the effect picked by clicking its name and the duplicate key copies it (right after the original),
+/// whatever the panel holds; with nothing picked the keys leave the clip alone.
+#[test]
+fn delete_and_duplicate_keys_act_on_the_selected_effect() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("effects.apply", json!({"clips": [id], "effect": "gaussian_blur"}));
+    d.frames(3);
+    // fold the intrinsic effects open by default, so the added effect's name is on screen
+    for fx in ["motion", "opacity", "time_remap"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+        d.frames(2);
+    }
+    let names = |d: &mut Driver| -> Vec<String> {
+        let seq = d.exec("sequence.inspect", json!({}));
+        seq["video"][0]["items"][0]["effects"].as_array().unwrap().iter().map(|e| e["effect"].as_str().unwrap().to_string()).collect()
+    };
+    let blurs = |d: &mut Driver| names(d).iter().filter(|n| *n == "gaussian_blur").count();
+    assert_eq!(blurs(&mut d), 1);
+    d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur"}));
+    d.frames(2);
+    assert!(!d.exec("state.inspect", json!({}))["selected_effect"].is_null(), "clicking the name selects the effect");
+    assert_eq!(d.exec("state.inspect", json!({}))["focused_panel"], "EffectControls");
+    d.ok("ui.key", json!({"key": "Cmd+Alt+D"}));
+    d.frames(3);
+    assert_eq!(blurs(&mut d), 2, "the duplicate key copied the effect");
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert_eq!(blurs(&mut d), 1, "Delete removed the selected copy");
+    // nothing is picked now: Delete must not take the clip away
+    let clips_before = d.exec("sequence.inspect", json!({}))["video"][0]["items"].as_array().unwrap().len();
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(3);
+    assert_eq!(d.exec("sequence.inspect", json!({}))["video"][0]["items"].as_array().unwrap().len(), clips_before);
+    assert_eq!(blurs(&mut d), 1);
+    // the right-click menu has Duplicate too
+    d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effectControls.effect.gaussian_blur.duplicate"}));
+    d.frames(3);
+    assert_eq!(blurs(&mut d), 2);
+}

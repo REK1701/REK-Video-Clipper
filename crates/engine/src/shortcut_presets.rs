@@ -18,6 +18,8 @@ pub const FILMCRAFT_PANEL: &[Entry] = &[
     ("edit.undo", "Left", "History"),
     ("edit.redo", "Right", "History"),
     ("sequence.close", "Cmd+W", "Timeline"),
+    // Effect Controls: duplicate the selected effect (the copy goes right after it)
+    ("effects.duplicate", "Cmd+Alt+D", "Effect Controls"),
 ];
 
 /// Premiere Pro's default keyboard (macOS) mapped onto FilmCraft commands. FilmCraft Default takes
@@ -309,6 +311,9 @@ pub const PREMIERE_PANEL: &[Entry] = &[
     ("graphics.nudgeUp5", "Cmd+Shift+Up", "Properties"),
     ("graphics.nudgeDown5", "Cmd+Shift+Down", "Properties"),
     ("edit.clear", "Backspace", "Properties"),
+    // Effect Controls: Delete or Backspace removes the selected effect (the one picked by clicking its name)
+    ("effects.remove", "Delete", "Effect Controls"),
+    ("effects.remove", "Backspace", "Effect Controls"),
     ("view.showRulers", "Cmd+R", "Program"),
     ("view.showGuides", "Cmd+;", "Program"),
     ("view.snapInProgramMonitor", "Cmd+Shift+;", "Program"),

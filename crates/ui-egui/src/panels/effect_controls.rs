@@ -301,6 +301,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         save_preset = true;
                         ui.close();
                     }
+                    if !def.intrinsic && e.layer.is_none() {
+                        let d = ui.button(tl!("Duplicate"));
+                        app.auto.add(&format!("effectControls.effect.{fx_id}.duplicate"), d.rect, "Duplicate");
+                        if d.clicked() {
+                            actions.push(("effects.duplicate".into(), json!({"clip": clip.0, "index": idx})));
+                            ui.close();
+                        }
+                    }
                     if !def.intrinsic && ui.button(tl!("Clear")).clicked() {
                         actions.push(("effects.remove".into(), json!({"clip": clip.0, "index": idx})));
                         ui.close();
@@ -1964,4 +1972,16 @@ fn lumetri_widget_row(
         _ => {}
     }
     actions.extend(made.into_iter().map(|v| ("effects.setParam".to_string(), v)));
+}
+
+/// What the Delete and duplicate keys of Effect Controls act on: the effects picked together (Ctrl / Shift-click), else (no
+/// parameters) the selected effect. The picked list is cleared, as removing or copying shifts the effects' places.
+pub(crate) fn effect_keys_params(app: &mut FilmcraftApp) -> Value {
+    let Some(sel) = app.session.state.selected_effect.clone() else { return json!({}) };
+    let prefix = format!("{}:", sel.clip.0);
+    let mut picked: Vec<usize> = app.ui.fx_multi.iter().filter_map(|k| k.strip_prefix(&prefix)?.parse().ok()).collect();
+    picked.sort_unstable();
+    picked.dedup();
+    app.ui.fx_multi.clear();
+    if picked.len() > 1 { json!({"clip": sel.clip.0, "indices": picked}) } else { json!({}) }
 }
