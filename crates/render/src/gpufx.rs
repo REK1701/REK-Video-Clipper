@@ -228,6 +228,8 @@ pub enum FxOp {
     /// the picture's brightness ([`grain_amp`]), added to the encoded picture. See [`grain_lattice`] for the noise, which the
     /// GPU shader (`OP_GRAIN`) reproduces.
     FilmGrain(Grain),
+    /// Skin Smooth ([`crate::vfx::retouch`]).
+    SkinSmooth(Box<crate::vfx::retouch::Skin>),
 }
 
 /// An evaluated Film Grain.
@@ -342,6 +344,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "video_limiter",
     "lumetri",
     "film_grain",
+    "skin_smooth",
 ];
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
@@ -668,6 +671,7 @@ impl FxOp {
                 let wc = dec([c[0], c[1], c[2]]);
                 FxOp::VideoLimiter { max: 1.0 + clip_level / 100.0, comp: comp_val, axis, warn, warning_color: wc }
             }
+            "skin_smooth" => FxOp::SkinSmooth(Box::new(crate::vfx::retouch::Skin::eval(e, cx, h))),
             "film_grain" => {
                 use crate::vfx::{chv, fv};
                 let rough = (fv(e, "roughness", cx) / 100.0).clamp(0.0, 1.0);
@@ -833,6 +837,7 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
+            FxOp::SkinSmooth(s) => s.gpu_ok(),
             FxOp::FilmGrain(g) => fin(&[g.amount, g.cell, g.cell2, g.w1, g.w2, g.norm, g.color]) && fin(&g.resp) && g.cell > 0.0 && g.cell2 > 0.0,
             FxOp::Lumetri {
                 gains,
@@ -1178,6 +1183,7 @@ impl FxOp {
                     dec(crate::vfx::lerp3(enc(c), target, edge * amt.abs()))
                 });
             }
+            FxOp::SkinSmooth(s) => crate::vfx::retouch::skin_smooth_apply(img, s),
             FxOp::FilmGrain(g) => {
                 if !self.gpu_ok() {
                     return;

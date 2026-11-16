@@ -58,6 +58,13 @@ const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
 const OP_GRAIN: u32 = 37;
+const OP_SKIN_PREP_A: u32 = 38;
+const OP_SKIN_PREP_B: u32 = 39;
+const OP_SKIN_COEF: u32 = 40;
+const OP_SKIN_BOX: u32 = 42;
+const OP_SKIN_MATTE: u32 = 43;
+const OP_SKIN_COMPOSE: u32 = 44;
+const OP_SKIN_FINAL: u32 = 45;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -104,6 +111,21 @@ struct Step {
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
+    /// Explicit texture routing (Skin Smooth); `None`: the ping-pong of the other passes.
+    route: Option<Route>,
+}
+
+/// Where a routed pass reads and writes: slots of the op, slot 0 being the image the op starts from and the others scratch
+/// textures (mapped to pool textures by [`FxStage::job`]).
+#[derive(Clone, Copy)]
+struct Route {
+    /// The textures bound as `src`, `aux`, `aux2`, `aux3`.
+    ins: [usize; 4],
+    dst: usize,
+    /// The first pass of its op: the slots are mapped here.
+    first: bool,
+    /// The last pass: this slot holds the op's result.
+    result: Option<usize>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -111,7 +133,68 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), route: None }
+}
+
+/// A pass of Skin Smooth: `ins` are the slots read (`src`, `aux`, `aux2`, `aux3`), `dst` the slot written.
+fn routed(code: u32, i1: [u32; 4], p: &[f32], ins: [usize; 4], dst: usize) -> Step {
+    let mut s = step(code, i1, p);
+    s.route = Some(Route { ins, dst, first: false, result: None });
+    s
+}
+
+/// The passes of Skin Smooth (`filmcraft_render::vfx::retouch::skin_smooth_apply` pass by pass). Slots: 0 the picture, 1 and 2 the
+/// guided filter's sums (then scratch), 3 and 4 its coefficients, 5 the matte.
+fn skin_steps(sk: &filmcraft_render::vfx::retouch::Skin) -> Vec<Step> {
+    let mut v: Vec<Step> = Vec::new();
+    let boxed = |v: &mut Vec<Step>, r: u32, from: usize, tmp: usize, to: usize| {
+        v.push(routed(OP_SKIN_BOX, [r, 0, 0, 0], &[], [from, 0, 0, 0], tmp));
+        v.push(routed(OP_SKIN_BOX, [r, 1, 0, 0], &[], [tmp, 0, 0, 0], to));
+    };
+    let matte_p = [sk.cb0, sk.cr0, sk.inner, sk.outer];
+    let final_p = [sk.strength, sk.texture, sk.yellow_pink, sk.unify, sk.cb0, sk.cr0, sk.pink[0], sk.pink[1]];
+    let final_i = [sk.output, sk.limit as u32, 0, 0];
+    let result = if sk.output != 0 {
+        v.push(routed(OP_SKIN_MATTE, [0; 4], &matte_p, [0; 4], 1));
+        let mut m = 1;
+        if sk.matte_r > 0 {
+            boxed(&mut v, sk.matte_r, 1, 2, 3);
+            m = 3;
+        }
+        v.push(routed(OP_SKIN_FINAL, final_i, &final_p, [0, 0, 0, m], 2));
+        2
+    } else {
+        let r = sk.radius;
+        v.push(routed(OP_SKIN_PREP_A, [0; 4], &[], [0; 4], 1));
+        v.push(routed(OP_SKIN_PREP_B, [0; 4], &[], [0; 4], 2));
+        boxed(&mut v, r, 1, 3, 1);
+        boxed(&mut v, r, 2, 3, 2);
+        v.push(routed(OP_SKIN_COEF, [0; 4], &[sk.eps], [1, 2, 0, 0], 3));
+        v.push(routed(OP_SKIN_COEF, [1, 0, 0, 0], &[sk.eps], [1, 2, 0, 0], 4));
+        boxed(&mut v, r, 3, 2, 3);
+        boxed(&mut v, r, 4, 2, 4);
+        v.push(routed(OP_SKIN_MATTE, [0; 4], &matte_p, [0; 4], 5));
+        let mut m = 5;
+        if sk.matte_r > 0 {
+            boxed(&mut v, sk.matte_r, 5, 2, 1);
+            m = 1;
+        }
+        v.push(routed(OP_SKIN_COMPOSE, [0; 4], &[sk.mix, sk.detail, sk.noise], [0, 3, 4, 0], 2));
+        let mut soft = 2;
+        if sk.texture > 0.0 {
+            boxed(&mut v, sk.tex_r, 2, 3, 4);
+            soft = 4;
+        }
+        v.push(routed(OP_SKIN_FINAL, final_i, &final_p, [0, 2, soft, m], 3));
+        3
+    };
+    if let Some(Route { first, .. }) = v.first_mut().and_then(|s| s.route.as_mut()) {
+        *first = true;
+    }
+    if let Some(r) = v.last_mut().and_then(|s| s.route.as_mut()) {
+        r.result = Some(result);
+    }
+    v
 }
 
 /// Texels a row of a kernel texture holds.
@@ -223,6 +306,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             [g.frame, g.seed, g.grey_only as u32, 0],
             &[g.amount, g.cell, g.cell2, g.w1, g.w2, g.norm, g.color, 0.0, g.resp[0], g.resp[1], g.resp[2]],
         )),
+        FxOp::SkinSmooth(sk) => out.extend(skin_steps(sk)),
         FxOp::Unsharp { rx, ry, amount, threshold } => {
             boxes(rx, false, true, &mut out);
             boxes(ry, true, true, &mut out);
@@ -384,6 +468,8 @@ impl FxStage {
                     count: None,
                 },
                 tex(3),
+                tex(4),
+                tex(5),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fx"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
@@ -500,13 +586,54 @@ impl FxStage {
         }
         let all: Vec<Step> = fx.ops.iter().flat_map(|op| steps(op, w, h)).collect();
         let n = if all.iter().any(|s| s.combine) { 3 } else { 2 };
+        // routed passes (Skin Smooth) need a scratch texture for every slot they use
+        let n = all.iter().filter_map(|s| s.route).map(|r| 1 + r.dst.max(r.ins.into_iter().max().unwrap_or(0))).max().map_or(n, |m| m.max(n));
         let targets = self.targets(device, (w, h), n);
         let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.1.clone()).collect();
         let mut dispatches = Vec::with_capacity(all.len());
         let mut cur = 0usize;
         // Unsharp: the image its blur started from (kept while its blur passes run)
         let mut orig: Option<usize> = None;
+        // the pool textures of the slots of the routed op being recorded (slot 0 is where it began)
+        let mut phys: Vec<usize> = Vec::new();
         for s in &all {
+            if let Some(rt) = s.route {
+                if rt.first {
+                    phys = std::iter::once(cur).chain((0..n).filter(|k| *k != cur)).collect();
+                }
+                let view = |slot: usize| -> Option<&wgpu::TextureView> { views.get(*phys.get(slot)?) };
+                let mut bytes = Vec::with_capacity(128);
+                for v in [s.code, w, h, 0].iter().chain(&s.i1) {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                for v in &s.p {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+                let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("fx-u"),
+                    size: bytes.len() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&buf, 0, &bytes);
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("fx"),
+                    layout: &self.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view(rt.ins[0])?) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view(rt.dst)?) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(view(rt.ins[1])?) },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(view(rt.ins[2])?) },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(view(rt.ins[3])?) },
+                    ],
+                });
+                dispatches.push(Dispatch { run: false, bg, groups: (w.div_ceil(16), h.div_ceil(16)) });
+                if let Some(res) = rt.result {
+                    cur = *phys.get(res)?;
+                }
+                continue;
+            }
             // (an Unsharp without blur passes, radius 0, combines the original with itself)
             if (s.unsharp_blur || s.combine) && orig.is_none() {
                 orig = Some(cur);
@@ -541,6 +668,8 @@ impl FxStage {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(cur)?) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views.get(dst)?) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(aux) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(dummy) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(dummy) },
                 ],
             });
             let groups = if s.run {

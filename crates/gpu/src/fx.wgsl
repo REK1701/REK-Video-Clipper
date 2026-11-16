@@ -19,6 +19,9 @@ struct U {
 @group(0) @binding(2) var dst: texture_storage_2d<rgba32float, write>;
 // Unsharp Mask: the image before blurring.
 @group(0) @binding(3) var aux: texture_2d<f32>;
+// Skin Smooth: two more images a pass reads.
+@group(0) @binding(4) var aux2: texture_2d<f32>;
+@group(0) @binding(5) var aux3: texture_2d<f32>;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1u;
 const OP_PROC_AMP: u32 = 2u;
@@ -56,6 +59,13 @@ const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
 const OP_GRAIN: u32 = 37u;
+const OP_SKIN_PREP_A: u32 = 38u;
+const OP_SKIN_PREP_B: u32 = 39u;
+const OP_SKIN_COEF: u32 = 40u;
+const OP_SKIN_BOX: u32 = 42u;
+const OP_SKIN_MATTE: u32 = 43u;
+const OP_SKIN_COMPOSE: u32 = 44u;
+const OP_SKIN_FINAL: u32 = 45u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -708,6 +718,32 @@ fn grain_field(pc: vec2<f32>, k: u32) -> f32 {
     return n * norm;
 }
 
+// ---- Skin Smooth (`vfx::retouch::skin_smooth_apply`, pass by pass).
+
+// The straight sRGB colour of a pixel, zeros where there is no picture.
+fn skin_enc_px(o: vec4<f32>) -> vec3<f32> {
+    if o.a <= 1e-6 {
+        return vec3(0.0);
+    }
+    return enc(clamp(o.rgb / o.a, vec3(0.0), vec3(1.0)));
+}
+
+fn skin_y(e: vec3<f32>) -> f32 {
+    return 0.299 * e.x + 0.587 * e.y + 0.114 * e.z;
+}
+
+fn skin_ycc(e: vec3<f32>) -> vec3<f32> {
+    let y = skin_y(e);
+    return vec3(y, (e.z - y) * 0.564, (e.x - y) * 0.713);
+}
+
+fn skin_from_ycc(c: vec3<f32>) -> vec3<f32> {
+    let r = c.x + c.z / 0.713;
+    let b = c.x + c.y / 0.564;
+    let g = (c.x - 0.299 * r - 0.114 * b) / 0.587;
+    return vec3(r, g, b);
+}
+
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
     let pc = vec2<f32>(p) + 0.5;
@@ -830,6 +866,125 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let q = sample_clamped(uu, vv);
             let o = ld(p);
             return q + (o - q) * u.p0.z;
+        }
+        case OP_SKIN_PREP_A: {
+            let e = skin_enc_px(ld(p));
+            let y = skin_y(e);
+            return vec4(y, y * y, e.x, e.y);
+        }
+        case OP_SKIN_PREP_B: {
+            let e = skin_enc_px(ld(p));
+            let y = skin_y(e);
+            return vec4(e.z, y * e.x, y * e.y, y * e.z);
+        }
+        case OP_SKIN_BOX: {
+            // the mean over a window that shrinks at the edge of the frame (`retouch::box_mean`)
+            let vertical = u.i1.y != 0u;
+            let r = i32(u.i1.x);
+            let n = select(s.x, s.y, vertical);
+            let pos = select(p.x, p.y, vertical);
+            let lo = max(0, pos - r);
+            let hi = min(n - 1, pos + r);
+            var acc = vec4(0.0);
+            for (var i = lo; i <= hi; i++) {
+                acc += ld(select(vec2(i, p.y), vec2(p.x, i), vertical));
+            }
+            return acc / f32(hi - lo + 1);
+        }
+        case OP_SKIN_COEF: {
+            // src: the sums (I, I², R, G), aux: (B, I·R, I·G, I·B), each box-averaged
+            let a4 = ld(p);
+            let b4 = textureLoad(aux, p, 0);
+            let mI = a4.x;
+            let v = max(a4.y - mI * mI, 0.0) + u.p0.x;
+            let ac = vec3((b4.y - mI * a4.z) / v, (b4.z - mI * a4.w) / v, (b4.w - mI * b4.x) / v);
+            if u.i1.x == 0u {
+                return vec4(ac, 0.0);
+            }
+            let bc = vec3(a4.z, a4.w, b4.x) - ac * mI;
+            return vec4(bc, mI);
+        }
+        case OP_SKIN_MATTE: {
+            let o = ld(p);
+            if o.a <= 1e-6 {
+                return vec4(0.0);
+            }
+            let c = skin_ycc(skin_enc_px(o));
+            let gate = smoothstep_fx(0.03, 0.12, c.x) * (1.0 - smoothstep_fx(0.93, 1.0, c.x));
+            let dcb = c.y - u.p0.x;
+            let dcr = c.z - u.p0.y;
+            let m = (1.0 - smoothstep_fx(u.p0.z, u.p0.w, sqrt(dcb * dcb + dcr * dcr))) * gate;
+            return vec4(m, 0.0, 0.0, 0.0);
+        }
+        case OP_SKIN_COMPOSE: {
+            // src: the picture, aux: the coefficients' means a, aux2: those of b (w: the luma's mean at the filter's scale)
+            let o = ld(p);
+            if o.a <= 1e-6 {
+                return vec4(0.0);
+            }
+            let e = skin_enc_px(o);
+            let y = skin_y(e);
+            let ma = textureLoad(aux, p, 0).xyz;
+            let mb = textureLoad(aux2, p, 0);
+            let q = clamp(ma * y + mb.xyz, vec3(0.0), vec3(1.0));
+            var acc = 0.0;
+            var cnt = 0.0;
+            for (var dy = -1; dy <= 1; dy++) {
+                for (var dx = -1; dx <= 1; dx++) {
+                    let pp = p + vec2(dx, dy);
+                    if pp.x >= 0 && pp.y >= 0 && pp.x < s.x && pp.y < s.y {
+                        acc += skin_y(skin_enc_px(ld(pp)));
+                        cnt += 1.0;
+                    }
+                }
+            }
+            let fine = acc / cnt;
+            let mixv = u.p0.x;
+            let add = ((fine - mb.w) * u.p0.y * 0.9 + (y - fine) * u.p0.z) * mixv;
+            return vec4(e + (q - e) * mixv + vec3(add), 0.0);
+        }
+        case OP_SKIN_FINAL: {
+            // src: the picture, aux: the smoothed result, aux2: its box mean (Sharpen Texture), aux3: the matte
+            let o = ld(p);
+            let a = o.a;
+            if a <= 1e-6 {
+                return o;
+            }
+            let m = clamp(textureLoad(aux3, p, 0).x, 0.0, 1.0);
+            let e = skin_enc_px(o);
+            let output = u.i1.x;
+            if output == 1u {
+                let g = dec(vec3(m)).x * a;
+                return vec4(g, g, g, a);
+            }
+            if output == 2u {
+                let c = dec(e + (vec3(1.0, 0.25, 0.65) - e) * (0.6 * m));
+                return vec4(c * a, a);
+            }
+            let k = clamp(m * u.p0.x, 0.0, 1.0);
+            if k <= 1e-4 {
+                return o;
+            }
+            var r = textureLoad(aux, p, 0).xyz;
+            let texture = u.p0.y;
+            if texture > 0.0 {
+                let sm = textureLoad(aux2, p, 0).xyz;
+                let add = (skin_y(r) - skin_y(sm)) * texture * 1.2;
+                r = r + vec3(add);
+            }
+            let yp = u.p0.z;
+            let unify = u.p0.w;
+            if yp != 0.0 || unify > 0.0 {
+                let c = skin_ycc(r);
+                var d = vec2((u.p1.x - c.y) * unify * 0.85 + u.p1.z * yp * 0.05, (u.p1.y - c.z) * unify * 0.85 + u.p1.w * yp * 0.05);
+                let len = sqrt(d.x * d.x + d.y * d.y);
+                if u.i1.y != 0u && len > 0.04 {
+                    d = d / len * 0.04;
+                }
+                r = skin_from_ycc(vec3(c.x, c.y + d.x, c.z + d.y));
+            }
+            let c = clamp(e + (clamp(r, vec3(0.0), vec3(1.0)) - e) * k, vec3(0.0), vec3(1.0));
+            return vec4(dec(c) * a, a);
         }
         case OP_GRAIN: {
             let o = ld(p);
