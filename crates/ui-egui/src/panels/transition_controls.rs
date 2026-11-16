@@ -102,6 +102,7 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id
     let name = def.map_or(x.effect.effect.as_str(), |d| d.name).to_string();
     let one_sided = x.from.is_none() || x.to.is_none();
     let mut changes: Vec<Value> = Vec::new();
+    let mut preset_action: Option<PresetAction> = None;
     let mut elems: Elems = Vec::new();
     // the settings on the left, the transition's timeline right of the divider (the clip view's
     // divider and width, #643); a panel too narrow for both shows the settings only
@@ -183,6 +184,9 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id
         if r.clicked() {
             changes.push(json!({"reset": true}));
         }
+        if let Some(a) = presets_section(app, ui, &mut elems, &x.effect.effect) {
+            preset_action = Some(a);
+        }
     });
     if has_lane {
         if let Some(c) = timeline(app, ui, lane, id, &x, &mut elems) {
@@ -204,6 +208,21 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id
         c["transition"] = json!(id.0);
         if let Err(e) = app.session.execute("sequence.setTransition", c) {
             app.ui.status = e.to_string();
+        }
+    }
+    if let Some(a) = preset_action {
+        let (cmd, params) = match &a {
+            PresetAction::Apply(n) => ("transitionPresets.apply", json!({"transition": id.0, "preset": n})),
+            PresetAction::Save(n) => ("transitionPresets.save", json!({"transition": id.0, "name": n})),
+            PresetAction::Delete(n) => ("transitionPresets.delete", json!({"effect": x.effect.effect, "name": n})),
+        };
+        match app.session.execute(cmd, params) {
+            Ok(_) => {
+                if matches!(a, PresetAction::Save(_)) {
+                    app.ui.transition_preset_name.clear();
+                }
+            }
+            Err(e) => app.ui.status = e.to_string(),
         }
     }
 }
@@ -620,6 +639,100 @@ pub fn duration_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     }
     app.ui.transition_duration = d;
     keep
+}
+
+/// What the Presets section asks for.
+enum PresetAction {
+    Apply(String),
+    Save(String),
+    Delete(String),
+}
+
+/// Thumbnail steps along a transition: the cell shows the middle until the pointer moves over it, then scrubs it.
+const PRESET_STEPS: usize = 12;
+
+/// The Presets section of a transition's Effect Controls: a grid of thumbnails per group (hover one and move the pointer
+/// across it to scrub the transition), click to apply, right-click a saved one to delete, and a field to save the current
+/// settings as a new preset.
+fn presets_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, elems: &mut Elems, effect: &str) -> Option<PresetAction> {
+    let t = app.tokens;
+    let ctx = ui.ctx().clone();
+    let all = app.session.transition_presets.all(Some(effect));
+    let revision = app.session.transition_presets.revision;
+    let mut action = None;
+    ui.add_space(10.0);
+    ui.separator();
+    ui.label(RichText::new(tl!("Presets")).strong());
+    let mut groups: Vec<String> = Vec::new();
+    for p in &all {
+        if !groups.contains(&p.group) {
+            groups.push(p.group.clone());
+        }
+    }
+    let (cw, ch, lh) = (150.0f32, 84.0f32, 18.0f32);
+    for g in &groups {
+        ui.add_space(4.0);
+        ui.label(RichText::new(g.as_str()).color(t.text_dim));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for p in all.iter().filter(|p| &p.group == g) {
+                let (cell, resp) = ui.allocate_exact_size(vec2(cw, ch + lh), Sense::click());
+                let thumb = Rect::from_min_size(cell.min, vec2(cw, ch));
+                let step = match resp.hover_pos().filter(|_| resp.hovered()) {
+                    Some(pos) => (((pos.x - thumb.min.x) / cw).clamp(0.0, 1.0) * PRESET_STEPS as f32).round() as usize,
+                    None => PRESET_STEPS / 2,
+                };
+                let name = format!("tr-preset-{revision}-{effect}-{}-{step}", p.name);
+                let tex = match app.texture_existing(&name) {
+                    Some((id, _)) => Some(id),
+                    None => filmcraft_engine::transition_presets::instance_of(p).map(|e| {
+                        let img = filmcraft_render::transitions::preview_thumbnail(&e, 160, 90, step as f32 / PRESET_STEPS as f32);
+                        let rgba = crate::frames::Rgba { w: img.w, h: img.h, px: img.over_black_rgba8() };
+                        let key = crate::frames::FrameKey {
+                            target: crate::frames::Target::Item(filmcraft_project::ItemId(u64::MAX)),
+                            frame: 0,
+                            size: 160,
+                            revision: 0,
+                            draft: false,
+                        };
+                        app.texture_for(&ctx, &name, key, &rgba)
+                    }),
+                };
+                let painter = ui.painter();
+                painter.rect_filled(thumb, 3.0, t.panel_bg);
+                if let Some(tex) = tex {
+                    painter.image(tex, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                }
+                let outline = if resp.hovered() { t.accent } else { t.separator };
+                painter.rect_stroke(thumb, 3.0, Stroke::new(1.0, outline), egui::StrokeKind::Inside);
+                painter.text(pos2(cell.min.x + 2.0, thumb.max.y + 2.0), Align2::LEFT_TOP, &p.name, egui::FontId::proportional(12.0), t.text);
+                elems.push((format!("effectControls.transition.preset.{}", p.name), cell, p.name.clone()));
+                if resp.clicked() {
+                    action = Some(PresetAction::Apply(p.name.clone()));
+                }
+                if !p.builtin {
+                    resp.context_menu(|ui| {
+                        if ui.button(tl!("Delete Preset")).clicked() {
+                            action = Some(PresetAction::Delete(p.name.clone()));
+                            ui.close();
+                        }
+                    });
+                }
+            }
+        });
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut app.ui.transition_preset_name).hint_text(tl!("Preset name")).desired_width(150.0));
+        elems.push(("effectControls.transition.presetName".into(), r.rect, app.ui.transition_preset_name.clone()));
+        let name = app.ui.transition_preset_name.trim().to_string();
+        let b = ui.add_enabled(!name.is_empty(), egui::Button::new(tl!("Save as Preset")));
+        elems.push(("effectControls.transition.savePreset".into(), b.rect, "Save as Preset".into()));
+        if b.clicked() {
+            action = Some(PresetAction::Save(name));
+        }
+    });
+    action
 }
 
 #[cfg(test)]

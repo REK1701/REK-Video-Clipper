@@ -67,6 +67,7 @@ pub mod title_cards;
 pub mod transcript;
 mod transcript_doc;
 mod transcript_text;
+pub mod transition_presets;
 pub mod trim;
 pub mod voiceover;
 
@@ -528,6 +529,8 @@ pub struct Session {
     pub transcript_jobs: Vec<transcript::PendingTranscripts>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
+    /// Transition presets (built-in + the user's, persisted in the data directory).
+    pub transition_presets: transition_presets::TransitionPresetLibrary,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
     /// Caption looks the user saved (the built-in ones come with the program), persisted in the data directory.
@@ -642,6 +645,7 @@ impl Session {
             scene_jobs: Vec::new(),
             transcript_jobs: Vec::new(),
             presets: Default::default(),
+            transition_presets: Default::default(),
             export_presets: Default::default(),
             caption_looks: Default::default(),
             export_queue: Default::default(),
@@ -698,6 +702,7 @@ impl Session {
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
+        self.transition_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
         self.caption_looks.set_dir(&cfg.data_dir);
         self.prefs_path = Some(prefs_path);
@@ -1484,6 +1489,8 @@ mod timeline_move_tests;
 mod track_params_tests;
 #[cfg(test)]
 mod transcript_tests;
+#[cfg(test)]
+mod transition_presets_tests;
 #[cfg(test)]
 mod trim_preview_tests;
 #[cfg(test)]

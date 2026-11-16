@@ -425,3 +425,38 @@ pub(crate) fn shutter(t: &Tx, max: f32) -> (f32, usize) {
     let mb = t.frac("motion_blur").clamp(0.0, 1.0);
     if mb <= 0.0 { (0.0, 1) } else { (max * mb, ((mb * 12.0).ceil() as usize).clamp(2, 12)) }
 }
+
+/// Two stand-in pictures (a sunset, a night sky) for showing what a transition does without the user's footage.
+fn preview_scenes(w: usize, h: usize) -> (Image, Image) {
+    let (wf, hf) = (w as f32, h as f32);
+    let hills = |x: f32, k: f32, ph: f32| hf * (0.72 + 0.08 * (x / wf * k * std::f32::consts::TAU + ph).sin());
+    let sunset = paint(w, h, |x, y| {
+        let v = y / hf;
+        let sun = ((x - wf * 0.3).powi(2) + (y - hf * 0.5).powi(2)).sqrt() / (hf * 0.16);
+        let mut c = [0.95 - 0.35 * v, 0.45 + 0.1 * v, 0.25 + 0.45 * v, 1.0];
+        let s = (1.0 - sun).clamp(0.0, 1.0);
+        for k in 0..3 {
+            c[k] = c[k] + (1.0 - c[k]) * s * 0.9;
+        }
+        if y > hills(x, 1.5, 0.4) { [0.12, 0.07, 0.1, 1.0] } else { c }
+    });
+    let night = paint(w, h, |x, y| {
+        let v = y / hf;
+        let moon = ((x - wf * 0.7).powi(2) + (y - hf * 0.32).powi(2)).sqrt() / (hf * 0.1);
+        let star = if hash((x * 0.5) as i32, (y * 0.5) as i32, 3) > 0.995 { 0.9 } else { 0.0 };
+        let mut c = [0.03 + star, 0.08 + 0.18 * v + star, 0.22 + 0.4 * v + star, 1.0];
+        if moon < 1.0 {
+            c = [0.92, 0.95, 0.9, 1.0];
+        }
+        if y > hills(x, 2.5, 2.0) { [0.02, 0.05, 0.08, 1.0] } else { c }
+    });
+    (sunset, night)
+}
+
+/// A `w`×`h` picture of transition `e` at progress `p` on stand-in scenes. Pixel settings are scaled as if the picture were
+/// a 1920-wide frame, so a preset looks in the thumbnail as it does on a 1080p timeline.
+pub fn preview_thumbnail(e: &EffectInstance, w: usize, h: usize, p: f32) -> Image {
+    let (w, h) = (w.clamp(16, 1920), h.clamp(9, 1080));
+    let (a, b) = preview_scenes(w, h);
+    apply_scaled(e, &a, &b, p, w as f32 / 1920.0)
+}
