@@ -327,7 +327,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             m,
             vec![
                 angle("angle", "Wipe Angle", 90.0),
-                ch("easing", "Easing", EASING_OPTS, 3),
+                ch("easing", "Easing", EASING_OPTS, 4),
                 range("plateaus", "Plateaus", 5.0, 1.0, 64.0, ""),
                 num("plateau_depth", "Plateau Depth", 100.0, 100.0, "%"),
                 feather(150.0),

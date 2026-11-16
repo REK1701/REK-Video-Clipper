@@ -240,9 +240,12 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             };
             let st = WipeStyle { border: 0.0, ..st };
             let (lo, hi) = field_range(w, h, &field);
-            // the whole edge (feather, streaks, push, glow halo) starts and ends outside the frame
-            let m = st.margin() + streak + push + glow * 3.0 + (hi - lo) * 0.01;
-            let thr = lo - m + p * (hi - lo + 2.0 * m);
+            // the edge sweeps from just off one side of the frame to just off the other, so the whole duration is spent crossing it;
+            // the streaks, push, leak and glow fade in and out at the ends instead of needing room outside the frame
+            let pad = (st.feather + st.aa) * 0.5 + 1.0;
+            let thr = lo - pad + p * (hi - lo + 2.0 * pad);
+            let env = smoothstep(0.0, 0.12, t.p) * smoothstep(0.0, 0.12, 1.0 - t.p);
+            let (streak, push, glow, lamt, gamt) = (streak * env, push * env, glow * env, lamt * env, gamt * env);
             let band = (st.feather * 0.5 + streak * 0.5).max(8.0);
             let cell = (t.hf * 0.05).max(1.0);
             let scene = paint(t.w, t.h, |x, y| {
