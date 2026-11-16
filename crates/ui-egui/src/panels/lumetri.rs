@@ -272,6 +272,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             app.ui.status = err.to_string();
         }
     }
+    run_lut_actions(app, ui.ctx(), clip, lut_actions);
+}
+
+/// Carry out what the LUT menus and Match controls asked for (a LUT chosen, Browse…, Open LUTs Folder…, Comparison View).
+pub(crate) fn run_lut_actions(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, lut_actions: Vec<(&'static str, Value)>) {
     for (cmd, mut p) in lut_actions {
         if cmd == "view.display" {
             // Comparison View on / off (a Program monitor display mode)
@@ -286,7 +291,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             app.session.rescan_lut_folders();
             if let Some(dir) = app.session.lut_roots.last().cloned() {
                 let _ = std::fs::create_dir_all(&dir);
-                if let Err(err) = crate::panels::menu_dialogs::open_path(app, &ui.ctx().clone(), &dir.to_string_lossy(), false) {
+                if let Err(err) = crate::panels::menu_dialogs::open_path(app, ctx, &dir.to_string_lossy(), false) {
                     app.ui.status = err;
                 }
             }
@@ -352,6 +357,19 @@ fn open_section(
 
 /// LUT menu: None, built-ins, the project's LUT library, Browse… (file dialog → `lut.import`).
 fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, param: &str, label: &str, input: bool, out: &mut Vec<(&'static str, Value)>) {
+    lut_menu(ui, app, e, param, Some(label), input, out);
+}
+
+/// The LUT menu itself; `label` is `None` where the row already has its own name (Effect Controls).
+pub(crate) fn lut_menu(
+    ui: &mut egui::Ui,
+    app: &mut FilmcraftApp,
+    e: &EffectInstance,
+    param: &str,
+    label: Option<&str>,
+    input: bool,
+    out: &mut Vec<(&'static str, Value)>,
+) {
     let t = app.tokens;
     let cur = match e.param(param).map(|p| &p.value) {
         Some(ParamValue::Text(s)) => s.clone(),
@@ -370,11 +388,13 @@ fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, para
     let files = app.session.lut_files.clone();
     let mut rect = Rect::NOTHING;
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(label).color(t.text_dim)));
-        let r = craft_ui::ComboBox::from_id_salt(("lumetri-lut", param))
+        if let Some(label) = label {
+            ui.add_sized(vec2(110.0, 20.0), egui::Label::new(egui::RichText::new(label).color(t.text_dim)));
+        }
+        let r = craft_ui::ComboBox::from_id_salt(("lumetri-lut", param, label.is_some()))
             .selected_text(shown)
             .truncate()
-            .width((ui.available_width() - 40.0).max(60.0))
+            .width(if label.is_some() { (ui.available_width() - 40.0).max(60.0) } else { ui.available_width().clamp(60.0, 130.0) })
             .show_ui(ui, |ui| {
                 for (r, name) in &entries {
                     if ui.selectable_label(*r == cur, name).clicked() && *r != cur {
@@ -407,7 +427,11 @@ fn lut_combo(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, para
             });
         rect = r.response.rect;
     });
-    app.auto.add(&format!("lumetri.{param}"), rect, label);
+    if label.is_some() {
+        app.auto.add(&format!("lumetri.{param}"), rect, label.unwrap_or_default());
+    } else {
+        app.auto.add(&format!("effectControls.lumetri.{param}"), rect, param);
+    }
 }
 
 /// A section header; returns (expanded, switch clicked). `on` is the section's enable switch.

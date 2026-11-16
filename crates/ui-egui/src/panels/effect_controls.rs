@@ -868,6 +868,13 @@ pub(crate) fn param_row(
                 vui.data_mut(|d| d.remove::<String>(id));
             }
         }
+        (ParamKind::Text, ParamValue::Text(_)) if mask.is_none() && e.effect == "lumetri" && matches!(pd.id, "input_lut" | "look_lut") => {
+            // Input LUT / Look LUT: the same menu as in the Lumetri Color panel (None, built-ins, the project's LUTs, the LUT folders)
+            fit_to_row(&mut vui);
+            let mut lut_actions: Vec<(&'static str, Value)> = Vec::new();
+            crate::panels::lumetri::lut_menu(&mut vui, app, e, pd.id, None, pd.id == "input_lut", &mut lut_actions);
+            crate::panels::lumetri::run_lut_actions(app, ui.ctx(), clip, lut_actions);
+        }
         _ => {
             vui.label(param_text(&app.session.project, pd.id, &value));
         }
