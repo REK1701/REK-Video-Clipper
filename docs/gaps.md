@@ -292,7 +292,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   1/2 and full resolution, render 2–5 ms. The frame workers went from at most 6 to half the logical processors (at
   most 12). Export with GPU rendering on: a 12 s stretch of the 4K edit took 170 s (2.1 fps) and now takes 45 s
   (8 fps) on a machine with other load. Still on the CPU: adjustment layers with other blend modes, masks, Motion,
-  or Lumetri curves, wheels, HSL, LUTs, Tint Balance; transitions next to an adjustment layer; adjustment layers in
+  or a Lumetri in an HDR working space, with HSL Denoise or with a LUT that has a 1D shaper; transitions next to an adjustment layer; adjustment layers in
   a nested sequence that has something under it in the sequence it is nested in. (A nest with nothing under it, or one that
   covers its frame, plans them for the GPU too: the 4K Scene 8 edit nested alone played at 6 ms a frame instead of 83 ms,
   3.3 % dropped frames instead of 0.4 %, 2026-11-01.) The two large-radius Gaussian blur parity tests in `filmcraft-gpu` fail on this machine (RTX
@@ -318,7 +318,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Missing (Lumetri Color panel, against Premiere's):** the White Balance Selector (an eyedropper on
   the Program monitor), Basic Correction's Auto button, HSL Secondary's Set Color eyedropper (add /
   remove colour) and its Correction group's Contrast and Sharpen, a maximum for the Saturation key (only
-  a minimum exists). Lumetri curves, wheels, HSL, LUTs, Tint Balance and Sharpen run on the CPU; the GPU
+  a minimum exists). HSL Secondary's Denoise, and a Color Grading in an HDR working space or with a LUT that has a 1D shaper (or more than 128 nodes a side), run on the CPU; the GPU
   path falls back to it for those (correct, slower on heavy grades).
 - **Missing (effects workflow):** effects on a whole track in Effect Controls (#623: an audio track's
   effects show only in the Audio Track Mixer; video tracks have none, as in Premiere, which uses adjustment

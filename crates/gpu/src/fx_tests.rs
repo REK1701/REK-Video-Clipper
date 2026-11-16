@@ -575,65 +575,214 @@ fn hostile_parameters_are_bounded() {
     assert!(c.effect_image(&frame, &LayerFx { size: (1 << 20, 4), decimation: 1, ops: vec![FxOp::BlackWhite] }).is_none());
 }
 
+/// What a Color Grading leaves to the CPU: an HDR working space, HSL Denoise (a median filter), a LUT the stage cannot hold.
+/// Everything else (LUTs, Look, Wheels, Curves, HSL, Tint Balance, Sharpen) runs on the GPU.
 #[test]
-fn lumetri_unsupported_sections_fall_back() {
+fn lumetri_sections_the_gpu_does_not_run_fall_back() {
     let (w, h) = (40usize, 24usize);
-    // sharpen > 0 and input LUT (explicitly required by brief)
-    let e = effect("lumetri", &[("sharpen", fl(10.0)), ("input_lut", ParamValue::Text("custom.cube".into()))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()), "sharpen > 0 and input_lut must fall back to CPU");
-
-    // sharpen alone runs on the GPU (an unsharp mask after the grade)
-    let e = effect("lumetri", &[("sharpen", fl(20.0))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| o.gpu_ok()));
-
-    // input_lut alone
-    let e = effect("lumetri", &[("input_lut", ParamValue::Text("test.cube".into()))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // look_lut
-    let e = effect("lumetri", &[("look_lut", ParamValue::Text("look.cube".into()))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // look > 0
-    let e = effect("lumetri", &[("look", ch(1))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // curve_luma modified
-    let e = effect("lumetri", &[("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // hue_vs_sat non-empty
-    let e = effect("lumetri", &[("hue_vs_sat", ParamValue::Curve(vec![[0.5, 0.5]]))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // wheel offset
-    let e = effect("lumetri", &[("wheel_shadows", pt(0.5, 0.0))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // wheel lightness
-    let e = effect("lumetri", &[("wheel_midtones_l", fl(20.0))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // HSL secondary on
-    let e = effect("lumetri", &[("hsl_on", ParamValue::Bool(true))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
+    let ok = |e: &EffectInstance| FxOp::eval(e, &cx(Tick::ZERO, 1.0), w, h).is_some_and(|o| o.gpu_ok());
+    // a reference that resolves to nothing grades as no LUT, so there is nothing to fall back for
+    assert!(ok(&effect("lumetri", &[("sharpen", fl(10.0)), ("input_lut", ParamValue::Text("custom.cube".into()))])));
+    assert!(ok(&effect("lumetri", &[("look_lut", ParamValue::Text("look.cube".into()))])));
+    // Look, Wheels, Curves, HSL Secondary, Tint Balance
+    assert!(ok(&effect("lumetri", &[("look", ch(1))])));
+    assert!(ok(&effect("lumetri", &[("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))])));
+    assert!(ok(&effect("lumetri", &[("hue_vs_sat", ParamValue::Curve(vec![[0.5, 0.5]]))])));
+    assert!(ok(&effect("lumetri", &[("wheel_shadows", pt(0.5, 0.0))])));
+    assert!(ok(&effect("lumetri", &[("wheel_midtones_l", fl(20.0))])));
+    assert!(ok(&effect("lumetri", &[("hsl_on", ParamValue::Bool(true)), ("hsl_blur", fl(50.0))])));
+    assert!(ok(&effect("lumetri", &[("tint_balance", fl(40.0))])));
+    // HSL Denoise
+    assert!(!ok(&effect("lumetri", &[("hsl_on", ParamValue::Bool(true)), ("hsl_denoise", fl(30.0))])));
     // HDR working space
-    let e = effect("lumetri", &[]);
     let mut cx_hdr = cx(Tick::ZERO, 1.0);
     cx_hdr.working = filmcraft_color::WorkingSpace::Rec2100Pq;
-    let op = FxOp::eval(&e, &cx_hdr, w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+    assert!(FxOp::eval(&effect("lumetri", &[]), &cx_hdr, w, h).is_some_and(|o| !o.gpu_ok()));
+    // LUTs: a 3D table of 2…128 nodes runs; a 1D shaper or a bigger table does not
+    use filmcraft_color::{Lut, Lut1d, Lut3d};
+    use filmcraft_render::gpufx::{LUT_GPU_MAX, lut_gpu_ok};
+    assert!(lut_gpu_ok(&Lut::from_cube(Lut3d::identity(33))));
+    assert!(lut_gpu_ok(&Lut::from_cube(Lut3d::identity(LUT_GPU_MAX))));
+    assert!(!lut_gpu_ok(&Lut::from_cube(Lut3d::identity(LUT_GPU_MAX + 1))));
+    assert!(!lut_gpu_ok(&Lut { title: String::new(), shaper: Some(Lut1d::identity(16)), cube: Some(Lut3d::identity(9)) }));
+    assert!(!lut_gpu_ok(&Lut { title: String::new(), shaper: Some(Lut1d::identity(16)), cube: None }));
+}
+
+/// A project with one LUT in its library (`lib:lut1`): a non-linear cube of `n` nodes whose channels cross.
+fn project_with_lut(n: usize) -> filmcraft_project::Project {
+    let cube = filmcraft_color::Lut3d::from_fn(n, |c| {
+        let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        [c[0] * c[0] * 0.9 + 0.1 * l, (c[1] * 0.8 + 0.1 * c[2]).powf(0.9), 1.0 - (1.0 - c[2]) * (1.0 - 0.3 * c[0])]
+    });
+    let mut p = filmcraft_project::Project::new("t");
+    p.luts.push(filmcraft_project::ProjectLut { id: "lut1".into(), name: "T".into(), source_path: None, format: "cube".into(), text: cube.to_cube().into() });
+    p
+}
+
+/// Color Grading's Input LUT, Look, Wheels, Curves, hue curves, Tint Balance and HSL Secondary on the GPU against the CPU grade
+/// (`effects::apply`), on a picture with hue sweeps, ramps, super-whites and partial alpha.
+#[test]
+fn gpu_color_grading_sections_match_the_cpu_grade() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (67u32, 41u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let curve = |pts: &[[f32; 2]]| ParamValue::Curve(pts.to_vec());
+    let lib = || ParamValue::Text("lib:lut1".into());
+    let mut cases: Vec<(String, Vec<(&str, ParamValue)>)> = vec![
+        ("input lut".into(), vec![("input_lut", lib())]),
+        ("input lut + basic + sharpen".into(), vec![("input_lut", lib()), ("exposure", fl(0.4)), ("contrast", fl(18.0)), ("sharpen", fl(30.0))]),
+        ("look lut".into(), vec![("look_lut", lib()), ("look_intensity", fl(70.0))]),
+        ("look lut at 180".into(), vec![("look_lut", lib()), ("look_intensity", fl(180.0))]),
+        ("builtin look lut".into(), vec![("look_lut", ParamValue::Text("builtin:look-teal-orange".into()))]),
+        ("wheels".into(), vec![("wheel_shadows", pt(0.6, 0.2)), ("wheel_midtones", pt(-0.3, 0.5)), ("wheel_highlights", pt(0.2, -0.7))]),
+        ("wheel lightness".into(), vec![("wheel_shadows_l", fl(30.0)), ("wheel_midtones_l", fl(-20.0)), ("wheel_highlights_l", fl(15.0))]),
+        ("luma curve".into(), vec![("curve_luma", curve(&[[0.0, 0.05], [0.3, 0.2], [0.7, 0.8], [1.0, 0.95]]))]),
+        (
+            "rgb curves".into(),
+            vec![
+                ("curve_red", curve(&[[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]])),
+                ("curve_green", curve(&[[0.0, 0.1], [1.0, 0.9]])),
+                ("curve_blue", curve(&[[0.0, 0.0], [0.4, 0.3], [1.0, 1.0]])),
+            ],
+        ),
+        ("hue vs sat".into(), vec![("hue_vs_sat", curve(&[[0.0, 0.5], [0.33, 0.9], [0.66, 0.2]]))]),
+        ("hue vs hue".into(), vec![("hue_vs_hue", curve(&[[0.1, 0.6], [0.5, 0.4]]))]),
+        ("hue vs luma".into(), vec![("hue_vs_luma", curve(&[[0.3, 0.8], [0.8, 0.3]]))]),
+        ("luma vs sat".into(), vec![("luma_vs_sat", curve(&[[0.1, 0.8], [0.9, 0.2]]))]),
+        ("sat vs sat".into(), vec![("sat_vs_sat", curve(&[[0.2, 0.7], [0.8, 0.3]]))]),
+        ("tint balance".into(), vec![("shadow_tint", col(0.4, 0.45, 0.6)), ("highlight_tint", col(0.6, 0.55, 0.4)), ("tint_balance", fl(60.0))]),
+        ("tint balance negative".into(), vec![("shadow_tint", col(0.4, 0.45, 0.6)), ("highlight_tint", col(0.6, 0.55, 0.4)), ("tint_balance", fl(-80.0))]),
+        (
+            "hsl secondary".into(),
+            vec![
+                ("hsl_on", ParamValue::Bool(true)),
+                ("hsl_hue", fl(120.0)),
+                ("hsl_hue_range", fl(90.0)),
+                ("hsl_sat", fl(160.0)),
+                ("hsl_hue_shift", fl(30.0)),
+                ("hsl_temp", fl(40.0)),
+            ],
+        ),
+        (
+            "hsl secondary blurred".into(),
+            vec![
+                ("hsl_on", ParamValue::Bool(true)),
+                ("hsl_hue", fl(30.0)),
+                ("hsl_hue_range", fl(120.0)),
+                ("hsl_sat", fl(40.0)),
+                ("hsl_blur", fl(35.0)),
+                ("hsl_tint", fl(-50.0)),
+            ],
+        ),
+        (
+            "hsl secondary, a wide blur".into(),
+            vec![("hsl_on", ParamValue::Bool(true)), ("hsl_hue", fl(200.0)), ("hsl_hue_range", fl(200.0)), ("hsl_sat", fl(0.0)), ("hsl_blur", fl(100.0))],
+        ),
+        (
+            "everything".into(),
+            vec![
+                ("input_lut", lib()),
+                ("look_lut", lib()),
+                ("look_intensity", fl(50.0)),
+                ("exposure", fl(0.2)),
+                ("saturation", fl(110.0)),
+                ("tint_balance", fl(25.0)),
+                ("wheel_midtones", pt(0.4, -0.2)),
+                ("curve_luma", curve(&[[0.0, 0.03], [1.0, 0.97]])),
+                ("hue_vs_sat", curve(&[[0.5, 0.7]])),
+                ("hsl_on", ParamValue::Bool(true)),
+                ("hsl_hue", fl(200.0)),
+                ("hsl_hue_range", fl(100.0)),
+                ("hsl_sat", fl(150.0)),
+                ("hsl_blur", fl(20.0)),
+                ("sharpen", fl(30.0)),
+                ("vignette_amount", fl(-2.0)),
+            ],
+        ),
+    ];
+    for n in 1..=8 {
+        cases.push((format!("procedural look {n}"), vec![("look", ch(n)), ("look_intensity", fl(85.0))]));
+    }
+    for m in 1..=3 {
+        cases.push((format!("hsl show mask {m}"), vec![("hsl_on", ParamValue::Bool(true)), ("hsl_hue", fl(200.0)), ("hsl_show_mask", ch(m))]));
+    }
+    // LUTs of other sizes (the texture lays its slabs out in rows: 65 nodes need two) and a LUT that is the identity
+    let (p17, p65) = (project_with_lut(17), project_with_lut(65));
+    let mut failures = Vec::new();
+    for (name, params) in &cases {
+        for (tag, p) in [("17", &p17), ("65", &p65)] {
+            if tag == "65" && !name.contains("lut") && name != "everything" {
+                continue;
+            }
+            let cxp = FxCtx { project: Some(p), ..cx(Tick::ZERO, 1.0) };
+            let e = effect("lumetri", params);
+            let op = FxOp::eval(&e, &cxp, w as usize, h as usize).unwrap_or_else(|| panic!("{name}: no GPU op"));
+            assert!(op.gpu_ok(), "{name}: not GPU-capable");
+            let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+            filmcraft_render::effects::apply(&mut cpu, &e, &cxp);
+            // the grade does something (a pass that did nothing would match a CPU grade that did nothing)
+            let moved = cpu.px.iter().zip(&px).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
+            assert!(moved > px.len() / 50, "{name}: the grade barely changes the picture ({moved} values)");
+            let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op] }).expect("effect image");
+            let (worst, flips) = compare(&cpu.px, &gpu);
+            eprintln!("{name} [{tag}]: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
+            // a hue key or a hue / saturation curve is steep at a colourless pixel: a handful of values may land the other side
+            if worst > EXACT || flips > FLIPS {
+                failures.push(format!("{name} [{tag}]: {worst:.2e}, flips {flips:.4}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the GPU grade differs from the CPU:\n{}", failures.join("\n"));
+}
+
+/// Cost of a heavy Color Grading (LUTs, look, wheels, curves, HSL with blur, sharpen) on a 4K picture: the GPU stage against
+/// the CPU grade. Run with `cargo test -p filmcraft-gpu --release gpu_color_grading_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing"]
+fn gpu_color_grading_cost() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (3840u32, 2160u32);
+    let frame = VideoFrame::rgba_f32(w, h, vec![0.4; (w * h * 4) as usize]);
+    let p = project_with_lut(33);
+    let cxp = FxCtx { project: Some(&p), ..cx(Tick::ZERO, 1.0) };
+    let curve = |pts: &[[f32; 2]]| ParamValue::Curve(pts.to_vec());
+    let e = effect(
+        "lumetri",
+        &[
+            ("input_lut", ParamValue::Text("lib:lut1".into())),
+            ("look_lut", ParamValue::Text("lib:lut1".into())),
+            ("wheel_midtones", pt(0.4, -0.2)),
+            ("curve_luma", curve(&[[0.0, 0.03], [1.0, 0.97]])),
+            ("hue_vs_sat", curve(&[[0.5, 0.7]])),
+            ("hsl_on", ParamValue::Bool(true)),
+            ("hsl_hue", fl(200.0)),
+            ("hsl_blur", fl(20.0)),
+            ("sharpen", fl(30.0)),
+        ],
+    );
+    let op = FxOp::eval(&e, &cxp, w as usize, h as usize).expect("op");
+    assert!(op.gpu_ok());
+    let fx = LayerFx { size: (w, h), decimation: 1, ops: vec![op] };
+    c.effect_image(&frame, &fx).expect("warm up");
+    let t0 = std::time::Instant::now();
+    let n = 5;
+    for _ in 0..n {
+        c.effect_image(&frame, &fx).expect("effect image");
+    }
+    eprintln!("GPU grade incl. upload and read-back of a 4K frame: {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0 / n as f64);
+    let mut img = filmcraft_render::Image { w: w as usize, h: h as usize, px: vec![0.4; (w * h * 4) as usize] };
+    let t0 = std::time::Instant::now();
+    filmcraft_render::effects::apply(&mut img, &e, &cxp);
+    eprintln!("CPU grade of a 4K frame: {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
 }
 
 /// Layers with effect chains in a composited plan — YUV and RGBA sources, a decimated working

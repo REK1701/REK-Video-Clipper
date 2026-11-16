@@ -12,6 +12,8 @@ struct U {
     p3: vec4<f32>,
     p4: vec4<f32>,
     p5: vec4<f32>,
+    p6: vec4<f32>,
+    p7: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -19,7 +21,7 @@ struct U {
 @group(0) @binding(2) var dst: texture_storage_2d<rgba32float, write>;
 // Unsharp Mask: the image before blurring.
 @group(0) @binding(3) var aux: texture_2d<f32>;
-// Skin Smooth: two more images a pass reads.
+// Skin Smooth: two more images a pass reads. Color Grading: aux is its curve table, aux2 a 3D LUT.
 @group(0) @binding(4) var aux2: texture_2d<f32>;
 @group(0) @binding(5) var aux3: texture_2d<f32>;
 
@@ -66,6 +68,9 @@ const OP_SKIN_BOX: u32 = 42u;
 const OP_SKIN_MATTE: u32 = 43u;
 const OP_SKIN_COMPOSE: u32 = 44u;
 const OP_SKIN_FINAL: u32 = 45u;
+const OP_LUMETRI_ADV: u32 = 46u;
+const OP_HSL_KEY: u32 = 47u;
+const OP_HSL_APPLY: u32 = 48u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -563,10 +568,181 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
     }
 }
 
-fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
+// ---- Color Grading's LUTs, curves, wheels and HSL Secondary (`effects::Advanced`, `effects::Hsl`)
+
+// One node of the LUT texture (`fx.rs` lut_texture): (r, g, b) at x = r + (b % cols) * size, y = g + (b / cols) * size.
+fn lut_at(r: i32, g: i32, b: i32, n: i32, cols: i32) -> vec3<f32> {
+    return textureLoad(aux2, vec2<i32>(r + (b % cols) * n, g + (b / cols) * n), 0).xyz;
+}
+
+// `Lut3d::apply`: tetrahedral interpolation over the LUT's domain. `size_u` nodes per side, `cols_u` slabs per row.
+fn lut_apply(c: vec3<f32>, size_u: u32, cols_u: u32, dmin: vec3<f32>, dmax: vec3<f32>) -> vec3<f32> {
+    let n = i32(size_u);
+    let cols = i32(cols_u);
+    let t = clamp((c - dmin) / (dmax - dmin), vec3(0.0), vec3(1.0)) * f32(n - 1);
+    let i = min(vec3<i32>(t), vec3(n - 2));
+    let f = t - vec3<f32>(i);
+    let fr = f.x;
+    let fg = f.y;
+    let fb = f.z;
+    let c000 = lut_at(i.x, i.y, i.z, n, cols);
+    let c111 = lut_at(i.x + 1, i.y + 1, i.z + 1, n, cols);
+    var ca: vec3<f32>;
+    var cb: vec3<f32>;
+    var w: vec4<f32>;
+    if fr > fg {
+        if fg > fb {
+            ca = lut_at(i.x + 1, i.y, i.z, n, cols); cb = lut_at(i.x + 1, i.y + 1, i.z, n, cols); w = vec4(1.0 - fr, fr - fg, fg - fb, fb);
+        } else if fr > fb {
+            ca = lut_at(i.x + 1, i.y, i.z, n, cols); cb = lut_at(i.x + 1, i.y, i.z + 1, n, cols); w = vec4(1.0 - fr, fr - fb, fb - fg, fg);
+        } else {
+            ca = lut_at(i.x, i.y, i.z + 1, n, cols); cb = lut_at(i.x + 1, i.y, i.z + 1, n, cols); w = vec4(1.0 - fb, fb - fr, fr - fg, fg);
+        }
+    } else if fb > fg {
+        ca = lut_at(i.x, i.y, i.z + 1, n, cols); cb = lut_at(i.x, i.y + 1, i.z + 1, n, cols); w = vec4(1.0 - fb, fb - fg, fg - fr, fr);
+    } else if fb > fr {
+        ca = lut_at(i.x, i.y + 1, i.z, n, cols); cb = lut_at(i.x, i.y + 1, i.z + 1, n, cols); w = vec4(1.0 - fg, fg - fb, fb - fr, fr);
+    } else {
+        ca = lut_at(i.x, i.y + 1, i.z, n, cols); cb = lut_at(i.x + 1, i.y + 1, i.z, n, cols); w = vec4(1.0 - fg, fg - fr, fr - fb, fb);
+    }
+    return w.x * c000 + w.y * ca + w.z * cb + w.w * c111;
+}
+
+// A curve of the table in `aux` (1024 entries per row), `Advanced::apply`'s `sample` for SDR.
+fn curve_at(row: i32, x: f32) -> f32 {
+    let q = clamp(x, 0.0, 1.0) * 1023.0;
+    let i = i32(q);
+    let j = min(i + 1, 1023);
+    let a = textureLoad(aux, vec2<i32>(i, row), 0).x;
+    let b = textureLoad(aux, vec2<i32>(j, row), 0).x;
+    return a + (b - a) * (q - f32(i));
+}
+
+fn s_curve3(c: vec3<f32>, k: f32) -> vec3<f32> {
+    let x = clamp(c, vec3(0.0), vec3(1.0));
+    return x + (x * x * (vec3(3.0) - 2.0 * x) - x) * k;
+}
+
+// `effects::apply_look`: the procedural Looks, on display-encoded colour.
+fn apply_look(look: u32, c: vec3<f32>) -> vec3<f32> {
+    let l = luma709(c);
+    switch look {
+        case 1u: {
+            return s_curve3(c + vec3(0.0, 0.08, 0.1) * (1.0 - l) + vec3(0.1, 0.04, -0.06) * l, 0.35);
+        }
+        case 2u: {
+            let m = vec3(c.x * 1.06 + 0.02, c.y * 1.0 + 0.01, c.z * 0.9);
+            return (m + (vec3(l) - m) * 0.15) * 0.94 + vec3(0.04);
+        }
+        case 3u: {
+            return s_curve3(vec3(c.x * 0.9, c.y * 0.98, c.z * 1.1 + 0.02), 0.2);
+        }
+        case 4u: {
+            return s_curve3(c + (vec3(l) - c) * 0.55, 0.6);
+        }
+        case 5u: {
+            return vec3(0.08) + (c + (vec3(l) - c) * 0.25) * 0.84;
+        }
+        case 6u: {
+            return s_curve3(vec3(l), 0.3);
+        }
+        case 7u: {
+            return s_curve3(vec3(c.x * 1.1 + 0.03, c.y * 1.02 + 0.01, c.z * 0.82), 0.15);
+        }
+        case 8u: {
+            return vec3(c.x * 0.75, c.y * 0.85, c.z * 1.15) * 0.8;
+        }
+        default: {
+            return c;
+        }
+    }
+}
+
+// The stage after the basic pass: Look, Wheels, Curves, then the hue / saturation curves (`Advanced::apply`, SDR). i1: the
+// curves present (bit i of the table's row i), the procedural Look, the Look LUT's size and slabs per row; p0.x the Look
+// intensity, p0.y 1 with Wheels, p1..p3 the wheels (rgb, lightness), p6 / p7 the Look LUT's domain.
+fn adv_op(c: vec3<f32>) -> vec3<f32> {
+    var v = enc(c);
+    let mask = u.i1.x;
+    let look_k = u.p0.x;
+    if u.i1.z != 0u {
+        let lk = lut_apply(clamp(v, vec3(0.0), vec3(1.0)), u.i1.z, u.i1.w, u.p6.xyz, u.p7.xyz);
+        v = v + (lk - v) * look_k;
+    } else if u.i1.y > 0u {
+        let lk = apply_look(u.i1.y, v);
+        v = v + (lk - v) * look_k;
+    }
+    if u.p0.y > 0.5 {
+        let l = clamp(luma709(v), 0.0, 1.0);
+        let wsh = (1.0 - l) * (1.0 - l);
+        let whi = l * l;
+        let wmid = max(1.0 - wsh - whi, 0.0);
+        v = v + (u.p1.xyz * 0.3 + vec3(u.p1.w * 0.3)) * wsh;
+        v = v + (u.p2.xyz * 0.3 + vec3(u.p2.w * 0.3)) * wmid;
+        v = v * (vec3(1.0) + (u.p3.xyz * 0.5 + vec3(u.p3.w * 0.5)) * whi);
+    }
+    if (mask & 1u) != 0u {
+        v = vec3(curve_at(0, v.x), curve_at(0, v.y), curve_at(0, v.z));
+    }
+    if (mask & 2u) != 0u {
+        v.x = curve_at(1, v.x);
+    }
+    if (mask & 4u) != 0u {
+        v.y = curve_at(2, v.y);
+    }
+    if (mask & 8u) != 0u {
+        v.z = curve_at(3, v.z);
+    }
+    if (mask & 0x1F0u) != 0u {
+        let uu = clamp(v, vec3(0.0), vec3(1.0));
+        var h = rgb_to_hsl(uu);
+        let h0 = h.x;
+        let s0 = h.y;
+        let l0 = h.z;
+        if (mask & 32u) != 0u {
+            let t = h.x + (curve_at(5, h0) - 0.5);
+            h.x = t - floor(t);
+        }
+        var sm = 1.0;
+        if (mask & 16u) != 0u {
+            sm = sm * (curve_at(4, h0) * 2.0);
+        }
+        if (mask & 128u) != 0u {
+            sm = sm * (curve_at(7, l0) * 2.0);
+        }
+        if (mask & 256u) != 0u {
+            sm = sm * (curve_at(8, s0) * 2.0);
+        }
+        h.y = clamp(h.y * sm, 0.0, 1.0);
+        if (mask & 64u) != 0u {
+            h.z = clamp(h.z + (curve_at(6, h0) - 0.5) * 0.5, 0.0, 1.0);
+        }
+        v = hsl_to_rgb(h.x, h.y, h.z);
+    }
+    return dec(v);
+}
+
+// HSL Secondary's key of one pixel's encoded colour (`effects::hsl_key`).
+fn hsl_key(v: vec3<f32>, hc: f32, hr: f32, smin: f32, lmin: f32, lmax: f32, soft: f32) -> f32 {
+    let h = rgb_to_hsl(v);
+    let d = abs(h.x - hc);
+    let dh = min(d, 1.0 - d);
+    let mh = 1.0 - clamp((dh - hr / 2.0) / soft, 0.0, 1.0);
+    let ms = clamp((h.y - smin) / soft, 0.0, 1.0);
+    let ml = min(clamp((h.z - lmin) / soft, 0.0, 1.0), clamp((lmax - h.z) / soft, 0.0, 1.0));
+    return mh * ms * ml;
+}
+
+fn lumetri_op(c0: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     let s = size();
     let creative_on = u.i1.x != 0u;
     let vignette_on = u.i1.y != 0u;
+
+    // Input LUT, on the encoded picture, before the white balance (i1.zw: its size and slabs per row, 0: none)
+    var c = c0;
+    if u.i1.z != 0u {
+        c = dec(lut_apply(clamp(enc(c0), vec3(0.0), vec3(1.0)), u.i1.z, u.i1.w, u.p6.xyz, u.p7.xyz));
+    }
 
     // white balance + exposure in linear light
     let ge = u.p0.xyz;
@@ -620,7 +796,8 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     if creative_on {
         let st_k = u.p4.xyz;
         let ht_k = u.p5.xyz;
-        let l2 = clamp(luma709(v), 0.0, 1.0);
+        // Tint Balance (p3.w) moves the luma the two tints are weighed by
+        let l2 = clamp(clamp(luma709(v), 0.0, 1.0) + 0.5 * u.p3.w, 0.0, 1.0);
         v = v + st_k * (1.0 - l2) + ht_k * l2;
     }
 
@@ -1080,6 +1257,59 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let c = o.rgb / a;
             let res = lumetri_op(c, p);
             return vec4(res * a, a);
+        }
+        case OP_LUMETRI_ADV: {
+            let o = ld(p);
+            let a = o.a;
+            if a <= 1e-6 {
+                return o;
+            }
+            return vec4(adv_op(o.rgb / a) * a, a);
+        }
+        case OP_HSL_KEY: {
+            // the key of the picture, in the red channel
+            let o = ld(p);
+            var m = 0.0;
+            if o.a > 1e-6 {
+                let uu = clamp(enc(o.rgb / o.a), vec3(0.0), vec3(1.0));
+                m = hsl_key(uu, u.p0.x, u.p0.y, u.p0.z, u.p0.w, u.p1.x, u.p1.y);
+            }
+            return vec4(m, 0.0, 0.0, 0.0);
+        }
+        case OP_HSL_APPLY: {
+            // src: the (refined) key; aux: the picture the key was made from
+            let m = ld(p).x;
+            let o = textureLoad(aux, p, 0);
+            let a = o.a;
+            if a <= 1e-6 {
+                return o;
+            }
+            let uu = clamp(enc(o.rgb / a), vec3(0.0), vec3(1.0));
+            var res: vec3<f32>;
+            switch u.i1.x {
+                case 1u: {
+                    let g = rgb_to_hsl(uu).z;
+                    res = vec3(g) + (uu - vec3(g)) * m;
+                }
+                case 2u: {
+                    res = uu * m;
+                }
+                case 3u: {
+                    res = vec3(m);
+                }
+                default: {
+                    var hh = rgb_to_hsl(uu);
+                    let t = hh.x + u.p0.x;
+                    hh.x = t - floor(t);
+                    hh.y = clamp(hh.y * u.p0.y, 0.0, 1.0);
+                    var c2 = hsl_to_rgb(hh.x, hh.y, hh.z);
+                    c2.x = c2.x * (1.0 + 0.25 * u.p0.z);
+                    c2.z = c2.z * (1.0 - 0.25 * u.p0.z);
+                    c2.y = c2.y * (1.0 - 0.2 * u.p0.w);
+                    res = uu + (c2 - uu) * m;
+                }
+            }
+            return vec4(dec(res) * a, a);
         }
         default: {
             let o = ld(p);

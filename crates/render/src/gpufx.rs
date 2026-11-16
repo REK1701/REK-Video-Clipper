@@ -9,12 +9,29 @@
 //! op to the GPU when [`FxOp::gpu_ok`] says the shader covers it (finite numbers, no minifying
 //! resample), otherwise the clip is rendered on the CPU as before.
 
-use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
+use std::sync::Arc;
+
+use filmcraft_color::{GradeSpace, Lut, hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
+use crate::effects::{Advanced, FxCtx, Hsl, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
+
+/// The largest 3D LUT (nodes per side) the GPU stage takes; bigger ones, and LUTs with a 1D shaper, grade on the CPU.
+pub const LUT_GPU_MAX: usize = 128;
+
+/// Whether the GPU stage can run `lut`: a 3D table alone (no shaper), a sane size and domain.
+pub fn lut_gpu_ok(lut: &Lut) -> bool {
+    lut.shaper.is_none()
+        && lut.cube.as_ref().is_some_and(|c| {
+            (2..=LUT_GPU_MAX).contains(&c.size)
+                && c.data.len() == c.size * c.size * c.size
+                && c.domain_min.iter().chain(&c.domain_max).all(|v| v.is_finite())
+                && c.domain_min.iter().zip(&c.domain_max).all(|(lo, hi)| hi > lo)
+                && c.data.iter().all(|v| v.iter().all(|x| x.is_finite()))
+        })
+}
 use crate::image::Image;
 
 /// A bilinear resample of the working image through an affine map (`Image::transformed` at a
@@ -217,7 +234,17 @@ pub enum FxOp {
         vround: f32,
         vfeather: f32,
         aspect: f32,
+        /// Whether this op reproduces the whole grade (and so the GPU may run it): false for an HDR working space and for
+        /// a section the shader does not cover (a LUT with a shaper or past [`LUT_GPU_MAX`], HSL Denoise).
         gpu_capable: bool,
+        /// Tint Balance (−1 … 1): moves the luma the split tone weighs by.
+        tint_balance: f32,
+        /// Basic Correction ▸ Input LUT, applied before the white balance.
+        input_lut: Option<Arc<Lut>>,
+        /// Look, Wheels and Curves, after the basic pass.
+        adv: Option<Box<Advanced>>,
+        /// HSL Secondary, after those.
+        hsl: Option<Box<Hsl>>,
         /// Sharpen (−1 … 1; 0: none): an unsharp mask over a repeat-edge Gaussian of the box radii `sharpen_rx` /
         /// `sharpen_ry`, the last step of the grade (after the vignette), as on the CPU.
         sharpen: f32,
@@ -704,37 +731,22 @@ impl FxOp {
                 })
             }
             "lumetri" => {
-                use crate::effects::{curve_param, is_identity_curve, wheel_rgb};
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
                 let gs = grade_space(e, cx, "hdr_white");
                 let is_hdr = gs.is_hdr();
-                let has_input_lut = basic_on && !text(e, "input_lut").is_empty();
-                let has_look_lut = creative_on && !text(e, "look_lut").is_empty();
-                let look = if creative_on && !has_look_lut { choice(e, "look") } else { 0 };
+                // an unresolved reference grades as no LUT, as on the CPU
+                let input_lut = if basic_on { crate::luts::resolve(cx.project, text(e, "input_lut")) } else { None };
                 let sharpen = if creative_on { f(e, "sharpen", cx) / 100.0 } else { 0.0 };
 
-                let curves_on = on(e, "curves_on");
-                let has_curves = curves_on && {
-                    ["curve_luma", "curve_red", "curve_green", "curve_blue"].iter().any(|id| curve_param(e, id).is_some_and(|c| !is_identity_curve(&c)))
-                        || ["hue_vs_sat", "hue_vs_hue", "hue_vs_luma", "luma_vs_sat", "sat_vs_sat"]
-                            .iter()
-                            .any(|id| curve_param(e, id).is_some_and(|c| !c.is_empty()))
-                };
-
-                let wheels_on = on(e, "wheels_on");
-                let has_wheels = wheels_on && {
-                    let v2 = |id: &str| e.param(id).map(|p| p.vec2_at(cx.t)).unwrap_or_default();
-                    let (ws, wm, wh) = (wheel_rgb(v2("wheel_shadows")), wheel_rgb(v2("wheel_midtones")), wheel_rgb(v2("wheel_highlights")));
-                    let (ls, lm, lh) = (f(e, "wheel_shadows_l", cx) / 100.0, f(e, "wheel_midtones_l", cx) / 100.0, f(e, "wheel_highlights_l", cx) / 100.0);
-                    ws.iter().chain(&wm).chain(&wh).any(|v| v.abs() > 1e-5) || (ls.abs() + lm.abs() + lh.abs() > 1e-5)
-                };
-
-                let hsl_on = b(e, "hsl_on");
-
-                // Tint Balance is applied by the CPU grade only
-                let tint_balance = if creative_on { f(e, "tint_balance", cx) } else { 0.0 };
-                let gpu_capable =
-                    !is_hdr && !has_input_lut && !has_look_lut && look == 0 && !has_curves && !has_wheels && !hsl_on && tint_balance.abs() <= 1e-3;
+                // Look, Wheels, Curves and HSL Secondary: evaluated once, for the CPU reference and the shader alike
+                let adv = Advanced::eval(e, cx).map(Box::new);
+                let hsl = Hsl::eval(e, cx).map(Box::new);
+                let tint_balance = if creative_on { f(e, "tint_balance", cx) / 100.0 } else { 0.0 };
+                let gpu_capable = !is_hdr
+                    && input_lut.as_deref().is_none_or(lut_gpu_ok)
+                    && adv.as_ref().is_none_or(|a| a.look_lut.as_deref().is_none_or(lut_gpu_ok))
+                    // the key's median filter (Denoise) stays on the CPU
+                    && hsl.as_ref().is_none_or(|h| h.denoise <= 0.0);
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
@@ -785,6 +797,10 @@ impl FxOp {
                     vfeather,
                     aspect,
                     gpu_capable,
+                    tint_balance,
+                    input_lut,
+                    adv,
+                    hsl,
                     sharpen,
                     sharpen_rx,
                     sharpen_ry,
@@ -858,11 +874,21 @@ impl FxOp {
                 vfeather,
                 aspect,
                 gpu_capable,
+                tint_balance,
+                adv,
+                hsl,
                 sharpen,
                 ..
             } => {
                 *gpu_capable
                     && sharpen.is_finite()
+                    && tint_balance.is_finite()
+                    && adv.as_ref().is_none_or(|a| {
+                        a.look_k.is_finite()
+                            && a.wheels.as_ref().is_none_or(|w| fin(&w.ws) && fin(&w.wm) && fin(&w.wh) && fin(&[w.ls, w.lm, w.lh]))
+                            && a.curves.iter().chain(&a.hue).flatten().all(|t| t.len() == crate::effects::CURVE_N && fin(t))
+                    })
+                    && hsl.as_ref().is_none_or(|h| fin(&[h.hc, h.hr, h.smin, h.lmin, h.lmax, h.soft, h.htemp, h.htint, h.hsat, h.hshift, h.blur, h.px_scale]))
                     && fin(gains)
                     && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
                     && fin(st)
@@ -1246,6 +1272,10 @@ impl FxOp {
                 vround,
                 vfeather,
                 aspect,
+                tint_balance,
+                input_lut,
+                adv,
+                hsl,
                 sharpen,
                 sharpen_rx,
                 sharpen_ry,
@@ -1255,8 +1285,14 @@ impl FxOp {
                 let (exposure, contrast, hl, sh, wh, bl, sat) = (*exposure, *contrast, *hl, *sh, *wh, *bl, *sat);
                 let (creative_on, faded, vib, st, ht) = (*creative_on, *faded, *vib, *st, *ht);
                 let (vignette_on, va, vmid, vround, vfeather, aspect) = (*vignette_on, *va, *vmid, *vround, *vfeather, *aspect);
+                let tint_balance = *tint_balance;
                 let (w, h) = (img.w as f32, img.h as f32);
                 img.map_rgb(|c, x, y| {
+                    // Input LUT, on the encoded picture (SDR: clamped to 0…1)
+                    let c = match input_lut {
+                        Some(l) => dec(l.apply(enc(c).map(|q| q.clamp(0.0, 1.0)))),
+                        None => c,
+                    };
                     // white balance + exposure in linear light
                     let lin = [c[0] * gains[0] * exposure, c[1] * gains[1] * exposure, c[2] * gains[2] * exposure];
                     let mut v = enc(lin);
@@ -1288,6 +1324,7 @@ impl FxOp {
                     // split tone
                     if creative_on {
                         let l2 = (0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]).clamp(0.0, 1.0);
+                        let l2 = (l2 + 0.5 * tint_balance).clamp(0.0, 1.0);
                         for k in 0..3 {
                             v[k] += (st[k] - 0.5) * 0.3 * (1.0 - l2) + (ht[k] - 0.5) * 0.3 * l2;
                         }
@@ -1309,6 +1346,12 @@ impl FxOp {
                     }
                     dec(v)
                 });
+                if let Some(a) = adv {
+                    a.apply(img, &GradeSpace::Sdr);
+                }
+                if let Some(s) = hsl {
+                    s.apply(img, &GradeSpace::Sdr);
+                }
                 if sharpen.abs() > 1e-3 {
                     crate::effects::unsharp_boxes(img, sharpen_rx, sharpen_ry, *sharpen, 0.0);
                 }

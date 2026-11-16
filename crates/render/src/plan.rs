@@ -315,8 +315,8 @@ pub(crate) fn layered_at_in(project: &Project, seq: &Sequence, t: Tick, adjust: 
 /// Whether the GPU can run adjustment layer `item` at `t` on the canvas so far: it blends Normal, has no
 /// opacity masks, is not moved or scaled (it covers the whole frame), and every enabled effect is unmasked and in
 /// [`crate::gpufx::GPU_EFFECTS`]. (Whether each effect's current parameters run on the GPU is decided when the
-/// layer is planned: a Lumetri with curves, wheels, HSL, a LUT or Tint Balance does not, and then the frame is
-/// rendered on the CPU.)
+/// layer is planned: a Lumetri in an HDR working space, with HSL Denoise or with a LUT the GPU stage cannot hold
+/// (a 1D shaper, more than 128 nodes a side) does not, and then the frame is rendered on the CPU.)
 fn adjust_plannable(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick) -> bool {
     let mt = item.effect_time_at(t);
     let (w, h) = output_size(seq, 1.0);

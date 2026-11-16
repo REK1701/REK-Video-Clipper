@@ -1334,109 +1334,145 @@ pub fn apply_look(look: u32, c: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    const N: usize = 1024;
-    let (creative_on, curves_on, wheels_on) = (on(e, "creative_on"), on(e, "curves_on"), on(e, "wheels_on"));
-    let lut = |id: &str| curve_param(e, id).filter(|c| curves_on && !is_identity_curve(c)).map(|c| curve_lut(&c, N));
-    let (luma_c, red_c, green_c, blue_c) = (lut("curve_luma"), lut("curve_red"), lut("curve_green"), lut("curve_blue"));
-    let hue = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| hue_lut(&c, N));
-    let vs_sat = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| vs_sat_lut(&c, N));
-    let (hvs, hvh, hvl, lvs, svs) = (hue("hue_vs_sat"), hue("hue_vs_hue"), hue("hue_vs_luma"), vs_sat("luma_vs_sat"), vs_sat("sat_vs_sat"));
-    // Creative ▸ Look: a LUT ("Browse…" / built-in) takes precedence over the procedural menu
-    let look_lut = if creative_on { crate::luts::resolve(cx.project, text(e, "look_lut")) } else { None };
-    let look = if creative_on && look_lut.is_none() { choice(e, "look") } else { 0 };
-    let look_k = f(e, "look_intensity", cx) / 100.0;
-    let v2 = |id: &str| e.param(id).map(|p| p.vec2_at(cx.t)).unwrap_or_default();
-    let (ws, wm, wh) = (wheel_rgb(v2("wheel_shadows")), wheel_rgb(v2("wheel_midtones")), wheel_rgb(v2("wheel_highlights")));
-    let (ls, lm, lh) = (f(e, "wheel_shadows_l", cx) / 100.0, f(e, "wheel_midtones_l", cx) / 100.0, f(e, "wheel_highlights_l", cx) / 100.0);
-    let wheels = wheels_on && (ws.iter().chain(&wm).chain(&wh).any(|v| v.abs() > 1e-5) || ls.abs() + lm.abs() + lh.abs() > 1e-5);
-    let any = luma_c.is_some()
-        || red_c.is_some()
-        || green_c.is_some()
-        || blue_c.is_some()
-        || hvs.is_some()
-        || hvh.is_some()
-        || hvl.is_some()
-        || lvs.is_some()
-        || svs.is_some()
-        || look > 0
-        || look_lut.is_some()
-        || wheels;
-    if !any {
-        return;
+/// Entries of every curve table of [`Advanced`].
+pub const CURVE_N: usize = 1024;
+
+/// Colour Grading ▸ Wheels, evaluated: the zero-mean RGB direction of each wheel and its lightness.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wheels {
+    pub ws: [f32; 3],
+    pub wm: [f32; 3],
+    pub wh: [f32; 3],
+    pub ls: f32,
+    pub lm: f32,
+    pub lh: f32,
+}
+
+/// The stage of a Color Grading after the basic pass, evaluated at a time: Creative ▸ Look (a LUT or one of the
+/// procedural looks), Wheels, Curves (luma and RGB, then the hue / saturation curves). `None` from
+/// [`Advanced::eval`] when none of it is on. The GPU stage (`OP_LUMETRI_ADV`) reads the same tables.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Advanced {
+    /// Luma, Red, Green, Blue curves ([`CURVE_N`] entries each), `None` for an identity curve.
+    pub curves: [Option<Vec<f32>>; 4],
+    /// Hue vs Sat, Hue vs Hue, Hue vs Luma, Luma vs Sat, Sat vs Sat.
+    pub hue: [Option<Vec<f32>>; 5],
+    /// Creative ▸ Look: a LUT ("Browse…" / built-in) takes precedence over the procedural menu.
+    pub look_lut: Option<std::sync::Arc<filmcraft_color::Lut>>,
+    pub look: u32,
+    pub look_k: f32,
+    pub wheels: Option<Wheels>,
+}
+
+impl Advanced {
+    pub fn eval(e: &EffectInstance, cx: &FxCtx) -> Option<Advanced> {
+        let (creative_on, curves_on, wheels_on) = (on(e, "creative_on"), on(e, "curves_on"), on(e, "wheels_on"));
+        let lut = |id: &str| curve_param(e, id).filter(|c| curves_on && !is_identity_curve(c)).map(|c| curve_lut(&c, CURVE_N));
+        let curves = [lut("curve_luma"), lut("curve_red"), lut("curve_green"), lut("curve_blue")];
+        let hue = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| hue_lut(&c, CURVE_N));
+        let vs_sat = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| vs_sat_lut(&c, CURVE_N));
+        let hue = [hue("hue_vs_sat"), hue("hue_vs_hue"), hue("hue_vs_luma"), vs_sat("luma_vs_sat"), vs_sat("sat_vs_sat")];
+        let look_lut = if creative_on { crate::luts::resolve(cx.project, text(e, "look_lut")) } else { None };
+        let look = if creative_on && look_lut.is_none() { choice(e, "look") } else { 0 };
+        let look_k = f(e, "look_intensity", cx) / 100.0;
+        let v2 = |id: &str| e.param(id).map(|p| p.vec2_at(cx.t)).unwrap_or_default();
+        let (ws, wm, wh) = (wheel_rgb(v2("wheel_shadows")), wheel_rgb(v2("wheel_midtones")), wheel_rgb(v2("wheel_highlights")));
+        let (ls, lm, lh) = (f(e, "wheel_shadows_l", cx) / 100.0, f(e, "wheel_midtones_l", cx) / 100.0, f(e, "wheel_highlights_l", cx) / 100.0);
+        let wheels = (wheels_on && (ws.iter().chain(&wm).chain(&wh).any(|v| v.abs() > 1e-5) || ls.abs() + lm.abs() + lh.abs() > 1e-5)).then_some(Wheels {
+            ws,
+            wm,
+            wh,
+            ls,
+            lm,
+            lh,
+        });
+        let any = curves.iter().chain(&hue).any(Option::is_some) || look > 0 || look_lut.is_some() || wheels.is_some();
+        any.then_some(Advanced { curves, hue, look_lut, look, look_k, wheels })
     }
-    // HDR: curves, wheels and looks span 0 … the curves' HDR Range (cd/m²)
-    let gs = grade_space(e, cx, "curves_hdr_range");
-    let hdr = gs.is_hdr();
-    let sample = |l: &Vec<f32>, x: f32| {
-        // above HDR White a curve continues with slope 1 from its end point
-        if hdr && x > 1.0 {
-            return l[N - 1] + (x - 1.0);
-        }
-        let p = x.clamp(0.0, 1.0) * (N - 1) as f32;
-        let i = p as usize;
-        let j = (i + 1).min(N - 1);
-        l[i] + (l[j] - l[i]) * (p - i as f32)
-    };
-    img.map_rgb(|c, _, _| {
-        let mut v = gs.encode(c);
-        if let Some(l) = &look_lut {
-            let lk = within_unit(v, hdr, |u| l.apply(u));
-            v = [v[0] + (lk[0] - v[0]) * look_k, v[1] + (lk[1] - v[1]) * look_k, v[2] + (lk[2] - v[2]) * look_k];
-        } else if look > 0 {
-            let lk = if hdr { within_unit(v, true, |u| apply_look(look, u)) } else { apply_look(look, v) };
-            v = [v[0] + (lk[0] - v[0]) * look_k, v[1] + (lk[1] - v[1]) * look_k, v[2] + (lk[2] - v[2]) * look_k];
-        }
-        if wheels {
-            let l = (0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]).clamp(0.0, 1.0);
-            let wsh = (1.0 - l).powi(2);
-            let whi = l * l;
-            let wmid = (1.0 - wsh - whi).max(0.0);
-            for k in 0..3 {
-                // lift (shadows), gamma-ish (midtones), gain (highlights)
-                v[k] += (ws[k] * 0.3 + ls * 0.3) * wsh;
-                v[k] += (wm[k] * 0.3 + lm * 0.3) * wmid;
-                v[k] *= 1.0 + (wh[k] * 0.5 + lh * 0.5) * whi;
+
+    /// Run the stage on `img` in grading space `gs` (HDR: curves, wheels and looks span 0 … the curves' HDR Range).
+    pub fn apply(&self, img: &mut Image, gs: &GradeSpace) {
+        const N: usize = CURVE_N;
+        let hdr = gs.is_hdr();
+        let [luma_c, red_c, green_c, blue_c] = &self.curves;
+        let [hvs, hvh, hvl, lvs, svs] = &self.hue;
+        let (look_lut, look, look_k) = (&self.look_lut, self.look, self.look_k);
+        let sample = |l: &Vec<f32>, x: f32| {
+            // above HDR White a curve continues with slope 1 from its end point
+            if hdr && x > 1.0 {
+                return l[N - 1] + (x - 1.0);
             }
-        }
-        if let Some(l) = &luma_c {
-            v = v.map(|q| sample(l, q));
-        }
-        if let Some(l) = &red_c {
-            v[0] = sample(l, v[0]);
-        }
-        if let Some(l) = &green_c {
-            v[1] = sample(l, v[1]);
-        }
-        if let Some(l) = &blue_c {
-            v[2] = sample(l, v[2]);
-        }
-        if hvs.is_some() || hvh.is_some() || hvl.is_some() || lvs.is_some() || svs.is_some() {
-            v = within_unit(v, hdr, |u| {
-                let mut h = rgb_to_hsl(u[0], u[1], u[2]);
-                let (h0, s0, l0) = (h[0], h[1], h[2]);
-                if let Some(t) = &hvh {
-                    h[0] = (h[0] + (sample(t, h0) - 0.5)).rem_euclid(1.0);
+            let p = x.clamp(0.0, 1.0) * (N - 1) as f32;
+            let i = p as usize;
+            let j = (i + 1).min(N - 1);
+            l[i] + (l[j] - l[i]) * (p - i as f32)
+        };
+        img.map_rgb(|c, _, _| {
+            let mut v = gs.encode(c);
+            if let Some(l) = look_lut {
+                let lk = within_unit(v, hdr, |u| l.apply(u));
+                v = [v[0] + (lk[0] - v[0]) * look_k, v[1] + (lk[1] - v[1]) * look_k, v[2] + (lk[2] - v[2]) * look_k];
+            } else if look > 0 {
+                let lk = if hdr { within_unit(v, true, |u| apply_look(look, u)) } else { apply_look(look, v) };
+                v = [v[0] + (lk[0] - v[0]) * look_k, v[1] + (lk[1] - v[1]) * look_k, v[2] + (lk[2] - v[2]) * look_k];
+            }
+            if let Some(Wheels { ws, wm, wh, ls, lm, lh }) = &self.wheels {
+                let l = (0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]).clamp(0.0, 1.0);
+                let wsh = (1.0 - l).powi(2);
+                let whi = l * l;
+                let wmid = (1.0 - wsh - whi).max(0.0);
+                for k in 0..3 {
+                    // lift (shadows), gamma-ish (midtones), gain (highlights)
+                    v[k] += (ws[k] * 0.3 + ls * 0.3) * wsh;
+                    v[k] += (wm[k] * 0.3 + lm * 0.3) * wmid;
+                    v[k] *= 1.0 + (wh[k] * 0.5 + lh * 0.5) * whi;
                 }
-                let mut sm = 1.0;
-                if let Some(t) = &hvs {
-                    sm *= sample(t, h0) * 2.0;
-                }
-                if let Some(t) = &lvs {
-                    sm *= sample(t, l0) * 2.0;
-                }
-                if let Some(t) = &svs {
-                    sm *= sample(t, s0) * 2.0;
-                }
-                h[1] = (h[1] * sm).clamp(0.0, 1.0);
-                if let Some(t) = &hvl {
-                    h[2] = (h[2] + (sample(t, h0) - 0.5) * 0.5).clamp(0.0, 1.0);
-                }
-                hsl_to_rgb(h[0], h[1], h[2])
-            });
-        }
-        gs.decode(v)
-    });
+            }
+            if let Some(l) = luma_c {
+                v = v.map(|q| sample(l, q));
+            }
+            if let Some(l) = red_c {
+                v[0] = sample(l, v[0]);
+            }
+            if let Some(l) = green_c {
+                v[1] = sample(l, v[1]);
+            }
+            if let Some(l) = blue_c {
+                v[2] = sample(l, v[2]);
+            }
+            if hvs.is_some() || hvh.is_some() || hvl.is_some() || lvs.is_some() || svs.is_some() {
+                v = within_unit(v, hdr, |u| {
+                    let mut h = rgb_to_hsl(u[0], u[1], u[2]);
+                    let (h0, s0, l0) = (h[0], h[1], h[2]);
+                    if let Some(t) = hvh {
+                        h[0] = (h[0] + (sample(t, h0) - 0.5)).rem_euclid(1.0);
+                    }
+                    let mut sm = 1.0;
+                    if let Some(t) = hvs {
+                        sm *= sample(t, h0) * 2.0;
+                    }
+                    if let Some(t) = lvs {
+                        sm *= sample(t, l0) * 2.0;
+                    }
+                    if let Some(t) = svs {
+                        sm *= sample(t, s0) * 2.0;
+                    }
+                    h[1] = (h[1] * sm).clamp(0.0, 1.0);
+                    if let Some(t) = hvl {
+                        h[2] = (h[2] + (sample(t, h0) - 0.5) * 0.5).clamp(0.0, 1.0);
+                    }
+                    hsl_to_rgb(h[0], h[1], h[2])
+                });
+            }
+            gs.decode(v)
+        });
+    }
+}
+
+fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if let Some(a) = Advanced::eval(e, cx) {
+        a.apply(img, &grade_space(e, cx, "curves_hdr_range"));
+    }
 }
 
 /// The HSL Secondary key of one pixel's grading signal (0…1 per channel).
@@ -1458,73 +1494,122 @@ fn hsl_key(v: [f32; 3], hc: f32, hr: f32, smin: f32, lmin: f32, lmax: f32, soft:
 /// - **Blur** softens the key's edges: a Gaussian (σ up to 20 px at full resolution, three box
 ///   passes) on the key.
 fn hsl_secondary(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    if !b(e, "hsl_on") {
-        return;
+    if let Some(s) = Hsl::eval(e, cx) {
+        s.apply(img, &grade_space(e, cx, "curves_hdr_range"));
     }
-    let gs = grade_space(e, cx, "curves_hdr_range");
-    let hdr = gs.is_hdr();
-    let (hc, hr) = (f(e, "hsl_hue", cx) / 360.0, (f(e, "hsl_hue_range", cx) / 360.0).max(1e-3));
-    let (smin, lmin, lmax) = (f(e, "hsl_sat_min", cx) / 100.0, f(e, "hsl_luma_min", cx) / 100.0, f(e, "hsl_luma_max", cx) / 100.0);
-    let soft = (f(e, "hsl_soft", cx) / 100.0 * 0.3).max(0.01);
-    let show_mask = choice(e, "hsl_show_mask");
-    let (htemp, htint, hsat, hshift) =
-        (f(e, "hsl_temp", cx) / 100.0, f(e, "hsl_tint", cx) / 100.0, f(e, "hsl_sat", cx) / 100.0, f(e, "hsl_hue_shift", cx) / 360.0);
-    let (denoise, blur) = (f(e, "hsl_denoise", cx).clamp(0.0, 100.0) / 100.0, f(e, "hsl_blur", cx).clamp(0.0, 100.0) / 100.0);
-    let (w, h) = (img.w, img.h);
-    let unit = |c: [f32; 3]| {
-        let v = gs.encode(c);
-        if hdr {
-            let m = v[0].max(v[1]).max(v[2]).max(1.0);
-            v.map(|q| (q / m).max(0.0))
-        } else {
-            v.map(|q| q.clamp(0.0, 1.0))
+}
+
+/// Color Grading ▸ HSL Secondary, evaluated at a time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hsl {
+    /// The key: hue centre and range (0…1 of the colour wheel), minimum saturation, lightness range and softness.
+    pub hc: f32,
+    pub hr: f32,
+    pub smin: f32,
+    pub lmin: f32,
+    pub lmax: f32,
+    pub soft: f32,
+    /// Show Mask: 0 the correction, 1 colour / grey, 2 black & white-ish (colour × mask), 3 the mask alone.
+    pub show_mask: u32,
+    pub htemp: f32,
+    pub htint: f32,
+    pub hsat: f32,
+    pub hshift: f32,
+    /// Refine: Denoise (a median filter on the key) and Blur (0…1), and the playback resolution they scale with.
+    pub denoise: f32,
+    pub blur: f32,
+    pub px_scale: f32,
+}
+
+impl Hsl {
+    pub fn eval(e: &EffectInstance, cx: &FxCtx) -> Option<Hsl> {
+        if !b(e, "hsl_on") {
+            return None;
         }
-    };
-    // the key
-    let mut mask: Vec<f32> = img
-        .px
-        .par_chunks(4)
-        .map(|p| if p[3] <= 1e-6 { 0.0 } else { hsl_key(unit(Image::unpremul([p[0], p[1], p[2], p[3]])), hc, hr, smin, lmin, lmax, soft) })
-        .collect();
-    if denoise > 0.0 {
-        let r = ((1.0 + 2.0 * denoise) * cx.px_scale).round().max(1.0) as usize;
-        let med = median_filter(&mask, w, h, r);
-        mask.iter_mut().zip(med).for_each(|(m, d)| *m += (d - *m) * denoise.min(1.0));
+        Some(Hsl {
+            hc: f(e, "hsl_hue", cx) / 360.0,
+            hr: (f(e, "hsl_hue_range", cx) / 360.0).max(1e-3),
+            smin: f(e, "hsl_sat_min", cx) / 100.0,
+            lmin: f(e, "hsl_luma_min", cx) / 100.0,
+            lmax: f(e, "hsl_luma_max", cx) / 100.0,
+            soft: (f(e, "hsl_soft", cx) / 100.0 * 0.3).max(0.01),
+            show_mask: choice(e, "hsl_show_mask"),
+            htemp: f(e, "hsl_temp", cx) / 100.0,
+            htint: f(e, "hsl_tint", cx) / 100.0,
+            hsat: f(e, "hsl_sat", cx) / 100.0,
+            hshift: f(e, "hsl_hue_shift", cx) / 360.0,
+            denoise: f(e, "hsl_denoise", cx).clamp(0.0, 100.0) / 100.0,
+            blur: f(e, "hsl_blur", cx).clamp(0.0, 100.0) / 100.0,
+            px_scale: cx.px_scale,
+        })
     }
-    if blur > 0.0 {
-        let sigma = blur * 20.0 * cx.px_scale;
-        if sigma >= 0.3 {
-            blur_plane(&mut mask, w, h, sigma);
-        }
+
+    /// The box radii (three passes per axis) of the key's Gaussian Blur; empty when Blur is too small to matter.
+    pub fn blur_radii(&self) -> Vec<u32> {
+        let sigma = self.blur * 20.0 * self.px_scale;
+        if sigma >= 0.3 { boxes_for_gauss(sigma, 3).into_iter().map(|r| r.min(u32::MAX as usize) as u32).collect() } else { Vec::new() }
     }
-    let mask = &mask;
-    img.map_rgb(|c, x, y| {
-        let m = mask[y * w + x];
-        let v = gs.encode(c);
-        let u = unit(c);
-        let scale = if hdr { v[0].max(v[1]).max(v[2]).max(1.0) } else { 1.0 };
-        let out = match show_mask {
-            1 => {
-                let g = rgb_to_hsl(u[0], u[1], u[2])[2];
-                [g + (u[0] - g) * m, g + (u[1] - g) * m, g + (u[2] - g) * m]
-            }
-            2 => u.map(|q| q * m),
-            3 => [m, m, m],
-            _ => {
-                let mut hh = rgb_to_hsl(u[0], u[1], u[2]);
-                hh[0] = (hh[0] + hshift).rem_euclid(1.0);
-                hh[1] = (hh[1] * hsat).clamp(0.0, 1.0);
-                let mut c2 = hsl_to_rgb(hh[0], hh[1], hh[2]);
-                c2[0] *= 1.0 + 0.25 * htemp;
-                c2[2] *= 1.0 - 0.25 * htemp;
-                c2[1] *= 1.0 - 0.2 * htint;
-                [u[0] + (c2[0] - u[0]) * m, u[1] + (c2[1] - u[1]) * m, u[2] + (c2[2] - u[2]) * m]
+
+    /// Key the picture, Refine the key, then correct inside it (or show the mask).
+    pub fn apply(&self, img: &mut Image, gs: &GradeSpace) {
+        let Hsl { hc, hr, smin, lmin, lmax, soft, show_mask, htemp, htint, hsat, hshift, denoise, blur, px_scale } = *self;
+        let hdr = gs.is_hdr();
+        let (w, h) = (img.w, img.h);
+        let unit = |c: [f32; 3]| {
+            let v = gs.encode(c);
+            if hdr {
+                let m = v[0].max(v[1]).max(v[2]).max(1.0);
+                v.map(|q| (q / m).max(0.0))
+            } else {
+                v.map(|q| q.clamp(0.0, 1.0))
             }
         };
-        // the mask views are display images (no HDR scaling)
-        let out = if show_mask == 0 { out.map(|q| q * scale) } else { out };
-        gs.decode(out)
-    });
+        // the key
+        let mut mask: Vec<f32> = img
+            .px
+            .par_chunks(4)
+            .map(|p| if p[3] <= 1e-6 { 0.0 } else { hsl_key(unit(Image::unpremul([p[0], p[1], p[2], p[3]])), hc, hr, smin, lmin, lmax, soft) })
+            .collect();
+        if denoise > 0.0 {
+            let r = ((1.0 + 2.0 * denoise) * px_scale).round().max(1.0) as usize;
+            let med = median_filter(&mask, w, h, r);
+            mask.iter_mut().zip(med).for_each(|(m, d)| *m += (d - *m) * denoise.min(1.0));
+        }
+        if blur > 0.0 {
+            let sigma = blur * 20.0 * px_scale;
+            if sigma >= 0.3 {
+                blur_plane(&mut mask, w, h, sigma);
+            }
+        }
+        let mask = &mask;
+        img.map_rgb(|c, x, y| {
+            let m = mask[y * w + x];
+            let v = gs.encode(c);
+            let u = unit(c);
+            let scale = if hdr { v[0].max(v[1]).max(v[2]).max(1.0) } else { 1.0 };
+            let out = match show_mask {
+                1 => {
+                    let g = rgb_to_hsl(u[0], u[1], u[2])[2];
+                    [g + (u[0] - g) * m, g + (u[1] - g) * m, g + (u[2] - g) * m]
+                }
+                2 => u.map(|q| q * m),
+                3 => [m, m, m],
+                _ => {
+                    let mut hh = rgb_to_hsl(u[0], u[1], u[2]);
+                    hh[0] = (hh[0] + hshift).rem_euclid(1.0);
+                    hh[1] = (hh[1] * hsat).clamp(0.0, 1.0);
+                    let mut c2 = hsl_to_rgb(hh[0], hh[1], hh[2]);
+                    c2[0] *= 1.0 + 0.25 * htemp;
+                    c2[2] *= 1.0 - 0.25 * htemp;
+                    c2[1] *= 1.0 - 0.2 * htint;
+                    [u[0] + (c2[0] - u[0]) * m, u[1] + (c2[1] - u[1]) * m, u[2] + (c2[2] - u[2]) * m]
+                }
+            };
+            // the mask views are display images (no HDR scaling)
+            let out = if show_mask == 0 { out.map(|q| q * scale) } else { out };
+            gs.decode(out)
+        });
+    }
 }
 
 /// Median of the `(2r+1)²` neighbourhood of every sample of a single-channel plane (edges
@@ -1802,6 +1887,156 @@ mod lumetri_cpu_parity_tests {
             }
             eprintln!("{name}: max sample diff vs fn lumetri: {max_diff:.2e}");
         }
+    }
+
+    /// A project holding one LUT in its library (`lib:lut1`): a non-linear, channel-crossing cube of 17 nodes.
+    fn project_with_lut() -> filmcraft_project::Project {
+        let cube = filmcraft_color::Lut3d::from_fn(17, |c| {
+            let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            [c[0] * c[0] * 0.9 + 0.1 * l, (c[1] * 0.8 + 0.1 * c[2]).powf(0.9), 1.0 - (1.0 - c[2]) * (1.0 - 0.3 * c[0])]
+        });
+        let mut p = filmcraft_project::Project::new("t");
+        p.luts.push(filmcraft_project::ProjectLut {
+            id: "lut1".into(),
+            name: "T".into(),
+            source_path: None,
+            format: "cube".into(),
+            text: cube.to_cube().into(),
+        });
+        p
+    }
+
+    /// Input LUT, Look (LUT and procedural), Wheels, Curves, the hue curves, Tint Balance and HSL Secondary: the evaluated
+    /// op (the GPU's reference) grades exactly like the original CPU grade.
+    #[test]
+    fn lumetri_advanced_sections_match_the_original_cpu_grade() {
+        let p = project_with_lut();
+        let cx = FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: Some(&p),
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        };
+        let curve = |pts: &[[f32; 2]]| ParamValue::Curve(pts.to_vec());
+        let wheel = |x: f64, y: f64| ParamValue::Vec2(Vec2::new(x, y));
+        let mut cases: Vec<(String, Vec<(&str, ParamValue)>)> = vec![
+            ("input lut".into(), vec![("input_lut", ParamValue::Text("lib:lut1".into()))]),
+            ("input lut + basic".into(), vec![("input_lut", ParamValue::Text("lib:lut1".into())), ("exposure", fl(0.4)), ("contrast", fl(18.0))]),
+            (
+                "an unresolved LUT grades as none".into(),
+                vec![("input_lut", ParamValue::Text("lib:nope".into())), ("look_lut", ParamValue::Text("custom.cube".into()))],
+            ),
+            ("look lut".into(), vec![("look_lut", ParamValue::Text("lib:lut1".into())), ("look_intensity", fl(70.0))]),
+            ("look lut over 100".into(), vec![("look_lut", ParamValue::Text("lib:lut1".into())), ("look_intensity", fl(180.0))]),
+            ("builtin look lut".into(), vec![("look_lut", ParamValue::Text("builtin:look-teal-orange".into()))]),
+            ("wheels".into(), vec![("wheel_shadows", wheel(0.6, 0.2)), ("wheel_midtones", wheel(-0.3, 0.5)), ("wheel_highlights", wheel(0.2, -0.7))]),
+            ("wheel lightness".into(), vec![("wheel_shadows_l", fl(30.0)), ("wheel_midtones_l", fl(-20.0)), ("wheel_highlights_l", fl(15.0))]),
+            ("luma curve".into(), vec![("curve_luma", curve(&[[0.0, 0.05], [0.3, 0.2], [0.7, 0.8], [1.0, 0.95]]))]),
+            (
+                "rgb curves".into(),
+                vec![
+                    ("curve_red", curve(&[[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]])),
+                    ("curve_green", curve(&[[0.0, 0.1], [1.0, 0.9]])),
+                    ("curve_blue", curve(&[[0.0, 0.0], [0.4, 0.3], [1.0, 1.0]])),
+                ],
+            ),
+            ("hue vs sat".into(), vec![("hue_vs_sat", curve(&[[0.0, 0.5], [0.33, 0.9], [0.66, 0.2]]))]),
+            ("hue vs hue".into(), vec![("hue_vs_hue", curve(&[[0.1, 0.6], [0.5, 0.4]]))]),
+            ("hue vs luma".into(), vec![("hue_vs_luma", curve(&[[0.3, 0.8], [0.8, 0.3]]))]),
+            ("luma vs sat".into(), vec![("luma_vs_sat", curve(&[[0.1, 0.8], [0.9, 0.2]]))]),
+            ("sat vs sat".into(), vec![("sat_vs_sat", curve(&[[0.2, 0.7], [0.8, 0.3]]))]),
+            ("tint balance".into(), vec![("shadow_tint", col(0.4, 0.45, 0.6)), ("highlight_tint", col(0.6, 0.55, 0.4)), ("tint_balance", fl(60.0))]),
+            ("tint balance negative".into(), vec![("shadow_tint", col(0.4, 0.45, 0.6)), ("highlight_tint", col(0.6, 0.55, 0.4)), ("tint_balance", fl(-80.0))]),
+            (
+                "hsl secondary".into(),
+                vec![
+                    ("hsl_on", ParamValue::Bool(true)),
+                    ("hsl_hue", fl(120.0)),
+                    ("hsl_hue_range", fl(90.0)),
+                    ("hsl_sat", fl(160.0)),
+                    ("hsl_hue_shift", fl(30.0)),
+                    ("hsl_temp", fl(40.0)),
+                ],
+            ),
+            (
+                "hsl secondary blurred".into(),
+                vec![
+                    ("hsl_on", ParamValue::Bool(true)),
+                    ("hsl_hue", fl(30.0)),
+                    ("hsl_hue_range", fl(120.0)),
+                    ("hsl_sat", fl(40.0)),
+                    ("hsl_blur", fl(35.0)),
+                    ("hsl_tint", fl(-50.0)),
+                ],
+            ),
+            (
+                "everything".into(),
+                vec![
+                    ("input_lut", ParamValue::Text("lib:lut1".into())),
+                    ("look_lut", ParamValue::Text("lib:lut1".into())),
+                    ("look_intensity", fl(50.0)),
+                    ("exposure", fl(0.2)),
+                    ("saturation", fl(110.0)),
+                    ("tint_balance", fl(25.0)),
+                    ("wheel_midtones", wheel(0.4, -0.2)),
+                    ("curve_luma", curve(&[[0.0, 0.03], [1.0, 0.97]])),
+                    ("hue_vs_sat", curve(&[[0.5, 0.7]])),
+                    ("hsl_on", ParamValue::Bool(true)),
+                    ("hsl_hue", fl(200.0)),
+                    ("hsl_hue_range", fl(100.0)),
+                    ("hsl_sat", fl(150.0)),
+                    ("hsl_blur", fl(20.0)),
+                    ("sharpen", fl(30.0)),
+                    ("vignette_amount", fl(-2.0)),
+                ],
+            ),
+        ];
+        for n in 1..=8 {
+            cases.push((format!("procedural look {n}"), vec![("look", ParamValue::Choice(n)), ("look_intensity", fl(85.0))]));
+        }
+        for m in 1..=3 {
+            cases.push((
+                format!("hsl show mask {m}"),
+                vec![("hsl_on", ParamValue::Bool(true)), ("hsl_hue", fl(200.0)), ("hsl_show_mask", ParamValue::Choice(m))],
+            ));
+        }
+        let (w, h) = (67usize, 41usize);
+        for (name, params) in &cases {
+            let e = effect(params);
+            let mut want = test_picture(w, h);
+            let mut got = want.clone();
+            lumetri(&mut want, &e, &cx);
+            let op = FxOp::eval(&e, &cx, w, h).unwrap_or_else(|| panic!("{name}: no op"));
+            assert!(op.gpu_ok(), "{name}: the GPU should take it");
+            op.apply(&mut got);
+            let worst = want.px.iter().zip(&got.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst <= 1e-6, "{name}: differs from the original grade by {worst:.2e}");
+            // and the CPU render (`apply`, which takes the op) is that same grade
+            let mut via = test_picture(w, h);
+            apply(&mut via, &e, &cx);
+            assert_eq!(via.px, got.px, "{name}: effects::apply");
+        }
+        // what the GPU leaves to the CPU: the key's Denoise and an HDR working space
+        let denoise = effect(&[("hsl_on", ParamValue::Bool(true)), ("hsl_denoise", fl(50.0))]);
+        assert!(FxOp::eval(&denoise, &cx, w, h).is_some_and(|o| !o.gpu_ok()), "HSL Denoise stays on the CPU");
+        let hdr = FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: Some(&p),
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec2100Pq,
+        };
+        let lut = effect(&[("input_lut", ParamValue::Text("lib:lut1".into()))]);
+        assert!(FxOp::eval(&lut, &hdr, w, h).is_some_and(|o| !o.gpu_ok()), "an HDR working space stays on the CPU");
     }
 
     /// #719: positive Roundness rounds the Color Grading vignette (it used to be ignored), +100
