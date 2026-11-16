@@ -136,7 +136,7 @@ fn designer(
 }
 
 /// Eleven Designer Wipe looks by direction: from a clean single-edge sweep to stepped, streaked and burning ones, and the
-/// FlashPoint pair (a very soft, streaked flash: In sweeps down the frame, Out sweeps back up).
+/// FlashPoint pair (a very soft, streaked flash: In sweeps up the frame, Out sweeps back down).
 pub fn builtin_presets() -> Vec<TransitionPreset> {
     const H: &str = "Horizontal (90° / 270°)";
     const V: &str = "Vertical (0° / 180°)";
@@ -149,8 +149,8 @@ pub fn builtin_presets() -> Vec<TransitionPreset> {
         designer("Rising Haze", V, 0.0, 4, 1.0, 0.0, 420.0, 150.0, 40.0, AMBER, 50.0, 160.0, 50.0, 2.0),
         designer("Venetian Drop", V, 180.0, 2, 16.0, 70.0, 80.0, 260.0, 120.0, COOL, 30.0, 60.0, 35.0, 8.0),
         designer("Curtain Fall", V, 180.0, 3, 3.0, 100.0, 220.0, 400.0, 200.0, MAGENTA, 70.0, 100.0, 50.0, 4.0),
-        designer("FlashPoint In", V, 180.0, 0, 1.0, 0.0, 1515.0, 450.0, 180.0, FLASH, 10.0, 0.0, 0.0, 0.0),
-        designer("FlashPoint Out", V, 0.0, 0, 1.0, 0.0, 1515.0, 1000.0, 180.0, FLASH, 22.5, 107.0, 0.0, 0.0),
+        designer("FlashPoint In", V, 0.0, 0, 1.0, 0.0, 1515.0, 1000.0, 180.0, FLASH, 22.5, 107.0, 0.0, 0.0),
+        designer("FlashPoint Out", V, 180.0, 0, 1.0, 0.0, 1515.0, 450.0, 180.0, FLASH, 10.0, 0.0, 0.0, 0.0),
         designer("Diagonal Flash", D, 45.0, 3, 1.0, 0.0, 30.0, 900.0, 0.0, WHITE_HOT, 100.0, 120.0, 90.0, 6.0),
         designer("Neon Shards", D, 135.0, 0, 6.0, 100.0, 50.0, 180.0, 60.0, CYAN, 80.0, 140.0, 70.0, 9.0),
         designer("Sunset Burn", D, 315.0, 4, 2.0, 60.0, 500.0, 350.0, 150.0, EMBER, 100.0, 200.0, 60.0, 7.0),
