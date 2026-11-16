@@ -258,7 +258,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     actions.push(("effects.toggleEnabled".into(), json!({"clip": clip.0, "index": idx})));
                 }
                 // (the reset button sits at the row's right end)
-                row_label(bui, pos2(r.min.x + 42.0, r.center().y), crate::i18n::t(def.name), r.max.x - 26.0 - (r.min.x + 42.0), Tokens::ui(12.0), t.text);
+                let title = match e.label.as_deref() {
+                    Some(l) if !l.is_empty() => format!("{} ({l})", crate::i18n::t(def.name)),
+                    _ => crate::i18n::t(def.name).to_string(),
+                };
+                row_label(bui, pos2(r.min.x + 42.0, r.center().y), &title, r.max.x - 26.0 - (r.min.x + 42.0), Tokens::ui(12.0), t.text);
                 // reset button
                 let rr = Rect::from_center_size(pos2(r.max.x - 14.0, r.center().y), vec2(16.0, 16.0));
                 let rresp = bui.interact(rr, egui::Id::unique(("fxreset", clip.0, idx)), Sense::click()).on_hover_text(tl!("Reset Effect"));
@@ -398,6 +402,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let dcol = if dresp.hovered() || dresp.dragged() { t.accent } else { t.separator };
     ui.painter().line_segment([pos2(split + 1.5, rect.min.y), pos2(split + 1.5, rect.max.y - 26.0)], Stroke::new(1.0, dcol));
     app.auto.add("effectControls.divider", divider, "divider");
+    drop_effect(app, ui, rect, &clips);
     // playhead: a handle on the ruler and a line down the lane, while it is on the clip
     if ph >= it.start && ph <= it.end() {
         let px = lx(ph);
@@ -888,7 +893,7 @@ pub(crate) fn param_row(
             fit_to_row(&mut vui);
             let mut lut_actions: Vec<(&'static str, Value)> = Vec::new();
             crate::panels::lumetri::lut_menu(&mut vui, app, e, pd.id, None, if pd.id == "input_lut" { "Technical" } else { "Creative" }, &mut lut_actions);
-            crate::panels::lumetri::run_lut_actions(app, ui.ctx(), clip, lut_actions);
+            crate::panels::lumetri::run_lut_actions(app, ui.ctx(), clip, idx, lut_actions);
         }
         _ => {
             vui.label(param_text(&app.session.project, pd.id, &value));
@@ -1967,7 +1972,7 @@ fn lumetri_widget_row(
                 ui.add_sized(vec2(110.0, ROW_H), egui::Label::new(egui::RichText::new(tl!("Legacy")).color(t.text_dim)));
                 crate::panels::lumetri::lut_menu(ui, app, e, "look_lut", None, "Legacy", &mut lut_actions);
             });
-            crate::panels::lumetri::run_lut_actions(app, ui.ctx(), clip, lut_actions);
+            crate::panels::lumetri::run_lut_actions(app, ui.ctx(), clip, idx, lut_actions);
         }
         _ => {}
     }
@@ -1984,4 +1989,37 @@ pub(crate) fn effect_keys_params(app: &mut FilmcraftApp) -> Value {
     picked.dedup();
     app.ui.fx_multi.clear();
     if picked.len() > 1 { json!({"clip": sel.clip.0, "indices": picked}) } else { json!({}) }
+}
+
+/// An effect or preset dragged from the Effects panel and dropped anywhere on Effect Controls goes onto the clip shown here (and its
+/// linked audio), as dropping it on the clip in the Timeline does. Transitions are for cut points in the Timeline, not for this.
+fn drop_effect(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
+    let ctx = ui.ctx().clone();
+    let Some(effect) = crate::panels::dragged_effect(ui) else { return };
+    let is_transition = filmcraft_project::find_effect(&effect)
+        .is_some_and(|d| matches!(d.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition));
+    if is_transition {
+        return;
+    }
+    let Some(d) = crate::panels::dragging(&ctx).then(|| app.drag_pointer(&ctx)).flatten() else { return };
+    if !rect.contains(d.pos) {
+        return;
+    }
+    ui.painter().rect_stroke(rect.shrink(2.0), 3.0, Stroke::new(2.0, app.tokens.accent), egui::StrokeKind::Inside);
+    app.auto.add("effectControls.dropTarget", rect, "effect drop target");
+    if !d.released {
+        return;
+    }
+    let ids: Vec<u64> = clips.iter().map(|c| c.0.0).collect();
+    let r = if let Some(name) = effect.strip_prefix("preset:") {
+        app.session.execute("presets.apply", json!({"preset": name, "clips": ids}))
+    } else if let Some(name) = effect.strip_prefix(crate::panels::LUMETRI_PRESET_PREFIX) {
+        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": ids}))
+    } else {
+        app.session.execute("effects.apply", json!({"effect": effect, "clips": ids}))
+    };
+    if let Err(e) = r {
+        app.ui.status = e.to_string();
+    }
+    crate::panels::clear_drag(ui);
 }

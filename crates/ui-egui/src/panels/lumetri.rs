@@ -36,7 +36,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     };
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 6.0))).id_salt("lumetri2"));
-    let Some(idx) = it.effects.iter().position(|e| e.effect == "lumetri") else {
+    // the Color Grading picked in Effect Controls (a clip can have several, a preset adds its own), else the first
+    let picked = app
+        .session
+        .state
+        .selected_effect
+        .as_ref()
+        .filter(|s| s.clip == clip)
+        .and_then(|s| s.index(&it.effects))
+        .filter(|i| it.effects.get(*i).is_some_and(|e| e.effect == "lumetri"));
+    let Some(idx) = picked.or_else(|| it.effects.iter().position(|e| e.effect == "lumetri")) else {
         bui.add_space(8.0);
         bui.label(egui::RichText::new(tlf!("Master · {name}", name = it.name)).color(t.text_dim));
         bui.add_space(8.0);
@@ -247,15 +256,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // a dragged value is one undo step, as in Effect Controls
     crate::panels::effect_controls::run(app, ui.ctx(), actions.into_iter().map(|a| ("effects.setParam".to_string(), a)).collect());
     for sec in sections {
-        if let Err(err) = app.session.execute("lumetri.setSection", json!({"clip": clip.0, "section": sec})) {
+        if let Err(err) = app.session.execute("lumetri.setSection", json!({"clip": clip.0, "effect": idx, "section": sec})) {
             app.ui.status = err.to_string();
         }
     }
-    run_lut_actions(app, ui.ctx(), clip, lut_actions);
+    run_lut_actions(app, ui.ctx(), clip, idx, lut_actions);
 }
 
 /// Carry out what the LUT menus and Match controls asked for (a LUT chosen, Browse…, Open LUTs Folder…, Comparison View).
-pub(crate) fn run_lut_actions(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, lut_actions: Vec<(&'static str, Value)>) {
+pub(crate) fn run_lut_actions(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, effect: usize, lut_actions: Vec<(&'static str, Value)>) {
     for (cmd, mut p) in lut_actions {
         if cmd == "view.display" {
             // Comparison View on / off (a Program monitor display mode)
@@ -283,13 +292,14 @@ pub(crate) fn run_lut_actions(app: &mut FilmcraftApp, ctx: &egui::Context, clip:
             let (cmd, clip) = (cmd.to_string(), clip.0);
             app.pick_ui(FileDialog::open_file(tl!("LUT"), &["cube", "3dl", "itx"]), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
-                if let Err(err) = app.session.execute(&cmd, json!({"path": path, "clip": clip})) {
+                if let Err(err) = app.session.execute(&cmd, json!({"path": path, "clip": clip, "effect": effect})) {
                     app.ui.status = err.to_string();
                 }
             });
             continue;
         }
         p["clip"] = json!(clip.0);
+        p["effect"] = json!(effect);
         if let Err(err) = app.session.execute(cmd, p) {
             app.ui.status = err.to_string();
         }

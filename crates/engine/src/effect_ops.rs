@@ -130,6 +130,35 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_names_the_effect_it_adds_and_a_second_color_grading_takes_its_own_luts() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+        s.execute("effects.apply", json!({"clips": [clip], "effect": "lumetri"})).unwrap();
+        s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+        s.execute("effects.select", json!({"clip": clip, "effect": "lumetri"})).unwrap();
+        let sel = s.state.selected_effect.clone().unwrap();
+        let first = sel.index(&s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects).unwrap();
+        s.execute("presets.save", json!({"name": "Survivors Daytime", "clip": clip, "effects": [first]})).unwrap();
+        s.execute("presets.apply", json!({"preset": "Survivors Daytime", "clips": [clip]})).unwrap();
+        let fx = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.clone();
+        let grading: Vec<usize> = fx.iter().enumerate().filter(|(_, e)| e.effect == "lumetri").map(|(i, _)| i).collect();
+        assert_eq!(grading.len(), 2, "the preset added its own Color Grading");
+        assert_eq!(fx[grading[0]].label, None);
+        assert_eq!(fx[grading[1]].label.as_deref(), Some("Survivors Daytime"));
+        assert_eq!(fx[grading[1]].display_name(), "Color Grading (Survivors Daytime)");
+        // a LUT chosen on the second one lands on the second, not the first
+        let r = s.execute("lumetri.setLook", json!({"clip": clip, "effect": grading[1], "lut": "builtin:look-teal-orange"})).unwrap();
+        assert_eq!(r["lut"], "builtin:look-teal-orange");
+        let fx = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.clone();
+        let look = |e: &filmcraft_project::EffectInstance| {
+            e.param("look_lut").and_then(|p| if let filmcraft_project::ParamValue::Text(t) = &p.value { Some(t.clone()) } else { None }).unwrap_or_default()
+        };
+        assert_eq!(look(&fx[grading[0]]), "");
+        assert_eq!(look(&fx[grading[1]]), "builtin:look-teal-orange");
+    }
+
+    #[test]
     fn several_effects_go_in_one_step_and_intrinsic_ones_and_no_selection_are_refused() {
         let mut s = Session::default();
         let clip = clip_with_effects(&mut s);

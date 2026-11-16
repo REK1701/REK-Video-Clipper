@@ -608,3 +608,26 @@ fn delete_and_duplicate_keys_act_on_the_selected_effect() {
     d.frames(3);
     assert_eq!(blurs(&mut d), 2);
 }
+
+/// A preset dragged from the Effects panel onto Effect Controls goes onto the selected clip.
+#[test]
+fn a_preset_dragged_onto_effect_controls_is_applied_to_the_selected_clip() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.frames(3);
+    let count = |d: &mut Driver| d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["effects"].as_array().unwrap().len();
+    let before = count(&mut d);
+    d.ok("ui.click", json!({"id": "effects.folder.Presets"}));
+    d.frames(2);
+    d.rect("effects.preset.Soft Vignette");
+    let (fx0, fy0) = d.center("effects.preset.Soft Vignette");
+    let (cx, cy) = d.center("effectControls.lane");
+    d.ok("ui.drag", json!({"from": {"x": fx0, "y": fy0}, "to": {"x": cx, "y": cy}, "steps": 10}));
+    d.frames(3);
+    assert!(count(&mut d) > before, "the preset's effect was added to the clip");
+}

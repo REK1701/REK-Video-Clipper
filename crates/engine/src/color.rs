@@ -13,7 +13,7 @@ use filmcraft_color::{ColorSpace, Lut, LutFormat, WorkingSpace};
 use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackKind};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, has_seq, item_p, str_p, time_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, has_seq, item_p, str_p, time_p, u64_p};
 use crate::{Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -184,7 +184,14 @@ pub(crate) fn lumetri_clip(s: &mut Session, p: &Value, cmd: &str) -> Result<(Cli
         s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"}))?;
     }
     let seq = s.active_sequence().ok_or_else(|| bad(cmd, "no active sequence"))?;
-    let idx = seq.find_item(clip).and_then(|(_, it)| it.effects.iter().position(|e| e.effect == "lumetri")).ok_or_else(|| bad(cmd, "no Color Grading"))?;
+    // `effect`: which Color Grading when the clip has several (a preset adds its own); the first when not given
+    let wanted = u64_p(p, "effect").map(|i| i as usize);
+    let idx = seq
+        .find_item(clip)
+        .and_then(|(_, it)| {
+            wanted.filter(|i| it.effects.get(*i).is_some_and(|e| e.effect == "lumetri")).or_else(|| it.effects.iter().position(|e| e.effect == "lumetri"))
+        })
+        .ok_or_else(|| bad(cmd, "no Color Grading"))?;
     Ok((clip, idx))
 }
 

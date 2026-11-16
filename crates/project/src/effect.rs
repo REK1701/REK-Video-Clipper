@@ -97,6 +97,7 @@ impl EffectDef {
             post_fader: false,
             essential: false,
             layer: None,
+            label: None,
         }
     }
 }
@@ -104,6 +105,9 @@ impl EffectDef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectInstance {
     pub effect: String,
+    /// A name shown beside the effect's own: the preset it came from ("Color Grading (Survivors Daytime)").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub enabled: bool,
     pub params: BTreeMap<String, Param>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -121,6 +125,15 @@ pub struct EffectInstance {
 }
 
 impl EffectInstance {
+    /// The name shown in Effect Controls: the effect's own, then the preset it came from in brackets.
+    pub fn display_name(&self) -> String {
+        let base = self.def().map_or(self.effect.as_str(), |d| d.name);
+        match self.label.as_deref() {
+            Some(l) if !l.is_empty() => format!("{base} ({l})"),
+            _ => base.to_string(),
+        }
+    }
+
     pub fn def(&self) -> Option<&'static EffectDef> {
         find_effect(&self.effect)
     }

@@ -693,6 +693,7 @@ pub(crate) fn effect_instance(id: &str) -> EffectInstance {
         post_fader: false,
         essential: false,
         layer: None,
+        label: None,
     })
 }
 
@@ -791,6 +792,7 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
     let mut effects: Vec<EffectInstance> = idx.iter().filter_map(|i| it.effects.get(*i).cloned()).collect();
     for e in &mut effects {
         e.essential = false;
+        e.label = None;
         for p in params_mut(e) {
             match mode {
                 None => {
@@ -1076,10 +1078,14 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let fx: Vec<_> = instantiate(&preset, it, size)
+                let mut fx: Vec<_> = instantiate(&preset, it, size)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
+                // an effect a preset adds is named after it: "Color Grading (Survivors Daytime)" (Motion and the like are replaced, not added)
+                for e in fx.iter_mut().filter(|e| !e.def().is_some_and(|d| d.intrinsic)) {
+                    e.label = Some(preset.name.clone());
+                }
                 if !fx.is_empty() {
                     put_effects(it, fx);
                     n += 1;
