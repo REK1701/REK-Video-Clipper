@@ -21,9 +21,9 @@ fn value_of(s: &Session, id: u64, param: &str) -> f64 {
 }
 
 #[test]
-fn there_are_nine_built_in_looks_in_three_direction_groups_and_some_have_one_plateau() {
+fn there_are_eleven_built_in_looks_in_three_direction_groups_and_some_have_one_plateau() {
     let all = builtin_presets();
-    assert_eq!(all.len(), 9);
+    assert_eq!(all.len(), 11);
     let mut groups: Vec<&str> = all.iter().map(|p| p.group.as_str()).collect();
     groups.dedup();
     assert_eq!(groups.len(), 3);
@@ -39,7 +39,7 @@ fn there_are_nine_built_in_looks_in_three_direction_groups_and_some_have_one_pla
     let mut names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 9, "names are unique");
+    assert_eq!(names.len(), 11, "names are unique");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn a_preset_builds_the_transition_it_describes() {
     assert_eq!(e.f64_at("plateaus", filmcraft_time::Tick::ZERO), 6.0);
 }
 
-/// A sheet of the nine looks (rows = the three groups; columns = progress 0.25, 0.5, 0.75) for eyeballing:
+/// A sheet of the built-in looks (rows = presets; columns = progress 0.25, 0.5, 0.75) for eyeballing:
 /// `FILMCRAFT_TRANSITION_SHEETS=<dir> cargo test -p filmcraft-engine preset_sheet -- --ignored`.
 #[test]
 #[ignore]

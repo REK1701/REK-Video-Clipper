@@ -1,7 +1,7 @@
 //! Transition presets: a named set of a transition's settings (angle, easing, plateaus…), shown in Effect Controls as a
 //! grid of thumbnails you can scrub, and applied to a transition on the timeline.
 //!
-//! - **Built-in** presets are authored here ([`builtin_presets`]; nine for Designer Wipe, grouped by the angle of the wipe).
+//! - **Built-in** presets are authored here ([`builtin_presets`]; eleven for Designer Wipe, grouped by the angle of the wipe).
 //! - **User** presets are saved from a transition's current settings and persist in `<data dir>/transition-presets.json`.
 //! - A preset holds only parameter values (by id, in the JSON shape `sequence.setTransition` takes), never the transition's
 //!   length, alignment or Reverse: applying one changes how a transition looks, not where it sits.
@@ -102,6 +102,7 @@ const MAGENTA: [f32; 4] = [1.0, 0.25, 0.7, 1.0];
 const CYAN: [f32; 4] = [0.2, 0.9, 1.0, 1.0];
 const EMBER: [f32; 4] = [1.0, 0.32, 0.12, 1.0];
 const AMBER: [f32; 4] = [1.0, 0.75, 0.3, 1.0];
+const FLASH: [f32; 4] = [0.94, 0.93, 0.92, 1.0];
 
 /// Easing choices of Designer Wipe: 0 Linear, 1 Ease In, 2 Ease Out, 3 Ease In-Out, 4 Smooth.
 #[allow(clippy::too_many_arguments)]
@@ -134,7 +135,8 @@ fn designer(
     }
 }
 
-/// Nine Designer Wipe looks, three for each direction: from a clean single-edge sweep to stepped, streaked and burning ones.
+/// Eleven Designer Wipe looks by direction: from a clean single-edge sweep to stepped, streaked and burning ones, and the
+/// FlashPoint pair (a very soft, streaked flash: In sweeps down the frame, Out sweeps back up).
 pub fn builtin_presets() -> Vec<TransitionPreset> {
     const H: &str = "Horizontal (90° / 270°)";
     const V: &str = "Vertical (0° / 180°)";
@@ -147,6 +149,8 @@ pub fn builtin_presets() -> Vec<TransitionPreset> {
         designer("Rising Haze", V, 0.0, 4, 1.0, 0.0, 420.0, 150.0, 40.0, AMBER, 50.0, 160.0, 50.0, 2.0),
         designer("Venetian Drop", V, 180.0, 2, 16.0, 70.0, 80.0, 260.0, 120.0, COOL, 30.0, 60.0, 35.0, 8.0),
         designer("Curtain Fall", V, 180.0, 3, 3.0, 100.0, 220.0, 400.0, 200.0, MAGENTA, 70.0, 100.0, 50.0, 4.0),
+        designer("FlashPoint In", V, 180.0, 0, 1.0, 0.0, 1515.0, 450.0, 180.0, FLASH, 10.0, 0.0, 0.0, 0.0),
+        designer("FlashPoint Out", V, 0.0, 0, 1.0, 0.0, 1515.0, 1000.0, 180.0, FLASH, 22.5, 107.0, 0.0, 0.0),
         designer("Diagonal Flash", D, 45.0, 3, 1.0, 0.0, 30.0, 900.0, 0.0, WHITE_HOT, 100.0, 120.0, 90.0, 6.0),
         designer("Neon Shards", D, 135.0, 0, 6.0, 100.0, 50.0, 180.0, 60.0, CYAN, 80.0, 140.0, 70.0, 9.0),
         designer("Sunset Burn", D, 315.0, 4, 2.0, 60.0, 500.0, 350.0, 150.0, EMBER, 100.0, 200.0, 60.0, 7.0),
