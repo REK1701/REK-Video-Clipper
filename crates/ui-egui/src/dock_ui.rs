@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use craft_ui::docking::{
-    Action, Divider, DockArea, DockCommand, DockContent, DockEvent, DockStyle, FloatSpace, Hit, Layout, ResizeEdge, WindowKind, Workspace,
+    Action, Divider, DockArea, DockCommand, DockContent, DockEvent, DockStyle, FloatSpace, Hit, Layout, Monitor, ResizeEdge, WindowKind, Workspace,
 };
 use egui::{Rect, Sense, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
@@ -16,6 +16,10 @@ use crate::dock::{self, LayoutExt as _, PanelKind, SeqAction, SeqTabs};
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 use crate::{FilmcraftApp, panels};
+
+/// Where the connected monitors are: each work area as `[x, y, width, height]` in physical pixels on the virtual desktop. The desktop
+/// app supplies it (this crate stays free of OS calls); see [`crate::FilmcraftApp::set_monitor_source`].
+pub type MonitorSource = Box<dyn Fn() -> Vec<[i32; 4]> + Send + Sync>;
 
 /// The dock area's egui id; `DockArea::hit_rects` and `float_space` read by it.
 pub fn area_id() -> egui::Id {
@@ -135,6 +139,25 @@ impl FilmcraftApp {
         self.apply_dock_all(actions)
     }
 
+    /// The connected monitors as the dock wants them: rects on the desktop in egui points, so a floating window saved on
+    /// another screen comes back to it (without a list the dock assumes equal-size monitors tiled around the main
+    /// window's and pulls every window onto the main window's screen). The OS is asked at most every few seconds.
+    fn desktop_monitors(&self, ctx: &egui::Context) -> Vec<Monitor> {
+        const EVERY: f64 = 3.0;
+        let key = area_id().with("monitors");
+        let now = ctx.input(|i| i.time);
+        let scale = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or_else(|| ctx.pixels_per_point());
+        if let Some((at, s, list)) = ctx.data(|d| d.get_temp::<(f64, f32, Vec<Monitor>)>(key))
+            && now - at < EVERY
+            && s == scale
+        {
+            return list;
+        }
+        let list = monitors_from(&self.monitor_source.as_ref().map(|source| source()).unwrap_or_default(), scale);
+        ctx.data_mut(|d| d.insert_temp(key, (now, scale, list.clone())));
+        list
+    }
+
     /// Where floating windows may go. With `integrated_titlebar` the header sits in the macOS
     /// title-bar strip, where a press on a floating window would move the whole app window.
     pub(crate) fn float_bounds(&self, ctx: &egui::Context) -> Rect {
@@ -233,11 +256,12 @@ impl FilmcraftApp {
             active: self.session.state.active_sequence.map(|id| id.0),
         };
         let style = dock_style(ui, &t);
-        // No `monitors`: the monitor list comes with the egui fork's `ViewportInfo::monitors`.
+        let monitors = self.desktop_monitors(&ctx);
         let control_input_only = self.control_input_only;
         let armed = std::sync::Arc::clone(&self.native_ctrl_click_armed);
         let mut area = DockArea::new(area_id())
             .float_bounds(self.float_bounds(&ctx))
+            .monitors(monitors)
             .maximized(self.ui.keys.maximized.filter(|panel| self.ui.dock.is_docked(*panel)))
             .input_blocked(self.modal_open(&ctx))
             .native_input_hook(move |_ctx, raw_input| crate::rewrite_native_window_input(control_input_only, &armed, raw_input));
@@ -623,5 +647,34 @@ impl DockContent<PanelKind> for FilmContent<'_> {
             self.app.ui.focused = *active;
             self.menu = Some((*active, rect.left_bottom()));
         }
+    }
+}
+
+/// The dock's monitors for the OS work areas (physical pixels on the virtual desktop): each rect in egui points at the window's
+/// pixels-per-point `scale`, which is how egui reports a native window's place. Monitors of another scale than the window's are
+/// only approximate, but stay where they are on the desktop, so a window saved on one comes back to it.
+fn monitors_from(areas: &[[i32; 4]], scale: f32) -> Vec<Monitor> {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    areas.iter().map(|a| Monitor { name: None, rect: a.map(|v| v as f32 / scale), scale }).collect()
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    /// This computer: a 3440x1440 main screen and a 3840x2160 one to its left, both at 125 %.
+    fn areas() -> Vec<[i32; 4]> {
+        vec![[0, 0, 3440, 1390], [-3840, 0, 3840, 2110]]
+    }
+
+    #[test]
+    fn monitors_are_in_points_at_the_windows_scale() {
+        let m = monitors_from(&areas(), 1.25);
+        assert_eq!(m[0].rect, [0.0, 0.0, 2752.0, 1112.0]);
+        assert_eq!(m[1].rect, [-3072.0, 0.0, 3072.0, 1688.0]);
+        assert!(m.iter().all(|m| m.scale == 1.25));
+        // nonsense scales do not make nonsense rects
+        assert_eq!(monitors_from(&areas(), 0.0)[0].rect, [0.0, 0.0, 3440.0, 1390.0]);
+        assert!(monitors_from(&[], 1.25).is_empty());
     }
 }

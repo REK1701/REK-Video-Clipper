@@ -135,6 +135,7 @@ impl FilmcraftApp {
             watched_render: None,
             render_shown: None,
             gpu_meter: None,
+            monitor_source: None,
             render_hidden: None,
             applied_prefs: None,
             applied_ui_scale: None,
@@ -147,6 +148,11 @@ impl FilmcraftApp {
     /// Where the top bar's graphics card meter gets its cards and their load from (desktop only).
     pub fn set_gpu_meter(&mut self, meter: Box<dyn gpu_bar::GpuMeter>) {
         self.gpu_meter = Some(meter);
+    }
+
+    /// Where the dock gets the monitors' work areas from (desktop only); see [`MonitorSource`].
+    pub fn set_monitor_source(&mut self, source: MonitorSource) {
+        self.monitor_source = Some(source);
     }
 
     pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {

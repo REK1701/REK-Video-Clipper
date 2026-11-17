@@ -333,6 +333,8 @@ fn app_creator(
         if !filmcraft_platform::gpu_usage::adapters().is_empty() {
             app.set_gpu_meter(Box::new(CardMeter(filmcraft_platform::gpu_usage::Monitor::start())));
         }
+        // where each screen is, so floating windows saved on another screen reopen there
+        app.set_monitor_source(Box::new(|| filmcraft_platform::displays::work_areas().into_iter().map(|a| [a.x, a.y, a.width, a.height]).collect()));
         if let Some(rs) = cc.wgpu_render_state.clone()
             && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
         {

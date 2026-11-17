@@ -39,6 +39,7 @@ pub mod crash;
 pub mod credits;
 pub mod dock;
 mod dock_ui;
+pub use dock_ui::MonitorSource;
 pub use dock_ui::area_id as dock_area_id;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
@@ -395,6 +396,9 @@ pub struct FilmcraftApp {
     render_shown: Option<u64>,
     /// Samples how busy each graphics card is, for the meter in the top bar.
     pub(crate) gpu_meter: Option<Box<dyn gpu_bar::GpuMeter>>,
+    /// Where the connected monitors are, as work areas `[x, y, width, height]` in physical pixels on the virtual desktop (desktop only):
+    /// floating windows saved on another screen come back to it. `None`: the dock guesses from the size of the screen egui reports.
+    pub(crate) monitor_source: Option<MonitorSource>,
     render_hidden: Option<u64>,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).
     applied_prefs: Option<filmcraft_engine::autosave::Preferences>,
