@@ -18,6 +18,9 @@
 //!
 //! Lumetri's curves and colour wheels are read from Premiere's binary parameters (`prproj_lumetri`).
 //!
+//! Opacity masks (path, feather, opacity, expansion, inverted; a keyed path comes in keyed) are read from the Opacity
+//! component's sub-components (`prproj_mask`).
+//!
 //! Not read: Lumetri HSL secondary, variable speed (time remapping),
 //! legacy titles and Dynamic Link compositions (they come in as placeholders and the report says
 //! so), and anything else Premiere keeps in blobs.
@@ -27,8 +30,8 @@ use std::collections::{HashMap, HashSet};
 use filmcraft_geom::Vec2;
 use filmcraft_media::{Generator, MediaKind};
 use filmcraft_project::{
-    BinId, ClipId, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, Param, ParamValue, Sequence, TrackItem, TrackKind, Transition,
-    TransitionAlign, TransitionId, effect::find_effect_by_name, find_effect,
+    BinId, ClipId, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, Mask, MaskMode, MaskPath, Param, ParamValue, Sequence, TrackItem,
+    TrackKind, Transition, TransitionAlign, TransitionId, effect::find_effect_by_name, find_effect,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use roxmltree::Node;
@@ -40,10 +43,12 @@ use crate::common::{
 use crate::fcp7::lumetri_param;
 use crate::xml::{child, child_bool, child_f64, child_i64, child_text, children, elements, path_text};
 use crate::{Error, Format, ImportOptions, Imported, Report, Result};
-use crate::{prproj_lumetri, prproj_title};
+use crate::{prproj_lumetri, prproj_mask, prproj_title};
 
 /// The most keyframes read for one parameter.
 const MAX_KEYFRAMES: usize = 20_000;
+/// Masks read from one clip (a damaged file must not make a clip carry thousands).
+const MAX_MASKS: usize = 64;
 /// Deepest bin nesting followed.
 const MAX_DEPTH: usize = 64;
 /// Premiere's identifiers of the video and audio track groups of a sequence.
@@ -102,9 +107,12 @@ impl<'a> Doc<'a> {
                 ids.insert(id, n);
             } else if let Some(uid) = n.attribute("ObjectUID") {
                 uids.insert(uid, n);
-            } else if n.tag_name().name() == "StartKeyframeValue"
-                && let (Some(hash), Some(text)) = (n.attribute("BinaryHash"), n.text().map(str::trim).filter(|t| !t.is_empty()))
-            {
+            }
+        }
+        // A binary value that several parameters share is written once, in the first of them; the others carry only its
+        // `BinaryHash`. The values sit inside the objects, so this looks at every element, not just the objects.
+        for n in root.descendants().filter(|n| n.is_element() && n.tag_name().name() == "StartKeyframeValue") {
+            if let (Some(hash), Some(text)) = (n.attribute("BinaryHash"), n.text().map(str::trim).filter(|t| !t.is_empty())) {
                 blobs.entry(hash).or_insert(text);
             }
         }
@@ -188,6 +196,8 @@ struct Imp<'a, 'r> {
     comps: usize,
     mattes: usize,
     lumetri_warned: bool,
+    /// Masks whose path could not be read.
+    masks_unread: usize,
     variable_speed: usize,
     /// `Par::base` of the clip being read.
     key_base: i64,
@@ -217,6 +227,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         comps: 0,
         mattes: 0,
         lumetri_warned: false,
+        masks_unread: 0,
         key_base: 0,
         variable_speed: 0,
     };
@@ -775,10 +786,82 @@ impl<'a> Imp<'a, '_> {
                 if let Some(p) = find("Opacity").and_then(|p| float_param(p, |v| v)) {
                     set_param(ti, "opacity", "opacity", p);
                 }
+                self.masks(ti, c, bypass, src);
             }
             "AE.ADBE Lumetri" => self.lumetri(ti, &params, bypass),
             _ => self.generic_effect(ti, display, &params, bypass),
         }
+    }
+
+    /// The masks of an Opacity component (its `SubComponents`) onto the clip's Opacity: path (keyframed paths too), feather,
+    /// opacity, expansion and inverted. A bypassed Opacity or mask comes in switched off (mode None) so it can be turned back on.
+    fn masks(&mut self, ti: &mut TrackItem, opacity: N<'a>, opacity_bypass: bool, src: (u32, u32)) {
+        let Some(subs) = child(opacity, "SubComponents") else { return };
+        let (w, h) = (f64::from(src.0), f64::from(src.1));
+        let mut found = Vec::new();
+        for sub in self.doc.list(subs).into_iter().take(MAX_MASKS) {
+            if child_text(sub, "MatchName") != Some("AE.ADBE AEMask") {
+                continue;
+            }
+            let params = self.params_of(sub);
+            let find = |name: &str| params.iter().find(|p| p.name.eq_ignore_ascii_case(name));
+            let Some(path) = find("Mask Path").and_then(|p| self.mask_path(p, w, h)) else {
+                self.masks_unread += 1;
+                continue;
+            };
+            let comp = child(sub, "Component");
+            let label = comp
+                .and_then(|c| child_text(c, "InstanceName"))
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| found.len() + 1, |n| n.parse().unwrap_or(found.len() + 1));
+            let mut mask = Mask::new(format!("Mask ({label})"), MaskPath::default());
+            mask.path = path;
+            if let Some(p) = find("Mask Feather").and_then(|p| float_param(p, |v| v.max(0.0))) {
+                mask.feather = p;
+            }
+            if let Some(p) = find("Mask Opacity").and_then(|p| float_param(p, |v| v.clamp(0.0, 100.0))) {
+                mask.opacity = p;
+            }
+            if let Some(p) = find("Mask Expansion").and_then(|p| float_param(p, |v| v)) {
+                mask.expansion = p;
+            }
+            // (the boolean among the mask's parameters, ParameterID 10)
+            mask.inverted = params.iter().find(|p| p.id == 10).and_then(|p| value_token(p.first)).is_some_and(|t| t.eq_ignore_ascii_case("true"));
+            if opacity_bypass || comp.and_then(|c| child_bool(c, "Bypass")).unwrap_or(false) {
+                mask.mode = MaskMode::None;
+            }
+            found.push(mask);
+        }
+        if found.is_empty() {
+            return;
+        }
+        if ti.effect("opacity").is_none()
+            && let Some(d) = find_effect("opacity")
+        {
+            ti.effects.push(d.instance());
+        }
+        if let Some(e) = ti.effect_mut("opacity") {
+            e.masks.extend(found);
+        }
+    }
+
+    /// A `Mask Path` parameter as ours (in the picture's pixels): its value, and a key for each of its keyframes. `None` when no
+    /// path in it could be read.
+    fn mask_path(&self, p: &Par<'a>, w: f64, h: f64) -> Option<Param> {
+        let mut keys: Vec<Keyframe> = keyframes_of(p.keys)
+            .filter_map(|(t, tok)| {
+                let path = prproj_title::base64(tok).and_then(|b| prproj_mask::path_from_blob(&b, w, h))?;
+                Some(Keyframe::new(Tick(t.saturating_sub(p.base).max(0)), ParamValue::Path(path)))
+            })
+            .collect();
+        keys.sort_by_key(|k| k.time);
+        let value = match keys.first() {
+            Some(k) => k.value.clone(),
+            None => ParamValue::Path(self.doc.blob(p).and_then(|b| prproj_mask::path_from_blob(&b, w, h))?),
+        };
+        let mut param = Param::new(value);
+        param.keyframes = keys;
+        Some(param)
     }
 
     /// Lumetri Color onto Color Grading: the sliders, and the curves and colour wheels Premiere keeps in binary
@@ -944,6 +1027,7 @@ impl<'a> Imp<'a, '_> {
         );
         say(self.report, self.comps, "{n} After Effects Dynamic Link composition(s) came in as offline media: link them to a render of the composition");
         say(self.report, self.mattes, "{n} colour matte(s) came in black: Premiere keeps a matte's colour where it cannot be read");
+        say(self.report, self.masks_unread, "{n} mask(s) could not be read (an unfamiliar path format) and were left off");
         say(self.report, self.variable_speed, "{n} clip(s) use variable speed (time remapping), which is not supported; their constant speed was used");
     }
 }

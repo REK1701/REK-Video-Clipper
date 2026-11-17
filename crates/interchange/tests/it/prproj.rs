@@ -512,3 +512,167 @@ fn real_project_lumetri_curves_and_wheels() {
     }
     println!("LUM {graded} Lumetri effects, {curves} with curves, {wheels} with wheels");
 }
+
+/// base64 of `bytes` (the encoding of Premiere's binary parameters).
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+type Corner = ([f32; 2], [f32; 2], [f32; 2]);
+
+/// A mask path blob as Premiere writes it: `(vertex, incoming handle, outgoing handle)` as fractions of the picture.
+fn mask_blob(vertices: &[Corner]) -> String {
+    let mut b = b"2cin".to_vec();
+    for v in [2u32, 0, vertices.len() as u32] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    for (v, i, o) in vertices {
+        b.extend_from_slice(&u32::from(!(v == i && v == o)).to_le_bytes());
+        for f in [v[0], v[1], i[0], i[1], o[0], o[1]] {
+            b.extend_from_slice(&f.to_le_bytes());
+        }
+        b.extend_from_slice(&1u32.to_le_bytes());
+    }
+    base64(&b)
+}
+
+/// A square of corners from `a` to `b` (fractions of the picture).
+fn square(a: f32, b: f32) -> String {
+    let c = |x: f32, y: f32| ([x, y], [x, y], [x, y]);
+    mask_blob(&[c(a, a), c(b, a), c(b, b), c(a, b)])
+}
+
+/// The mini project with a mask (feathered 40 px, inverted) on the first clip's Opacity, its path keyed at the start and 10 s in.
+fn with_mask(bypass_mask: bool, first: &str, second: &str) -> String {
+    let sub = format!(
+        r#"	<VideoFilterComponent ObjectID="900" ClassID="d10da199-beea-4dd1-b941-ed3a78766d50" Version="8">
+		<Component Version="6"><Params Version="1">
+			<Param Index="7" ObjectRef="907"/><Param Index="8" ObjectRef="908"/><Param Index="9" ObjectRef="909"/><Param Index="10" ObjectRef="910"/><Param Index="11" ObjectRef="911"/>
+		</Params><ID>0</ID><DisplayName>Mask</DisplayName><InstanceName>1</InstanceName><Bypass>{bypass_mask}</Bypass><Intrinsic>false</Intrinsic></Component>
+		<MatchName>AE.ADBE AEMask</MatchName>
+	</VideoFilterComponent>
+	<ArbVideoComponentParam ObjectID="907" ClassID="313e54d4-6903-49ad-b0bf-8262cdd10f4e" Version="2"><Name>Mask Path</Name><ParameterControlType>22</ParameterControlType><StartKeyframePosition>-91445760000000000</StartKeyframePosition><Keyframes>0,{first};2540160000000,{second}</Keyframes><StartKeyframeValue Encoding="base64" BinaryHash="00000000-0000-0000-0000-000000000907">{first}</StartKeyframeValue><ParameterID>6</ParameterID></ArbVideoComponentParam>
+	<VideoComponentParam ObjectID="908" ClassID="a4ff2d6e-7ac2-44f8-9d52-17d9ca50e542" Version="9"><Name>Mask Feather</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,40.,0,0,0,0,0,0</StartKeyframe><ParameterID>7</ParameterID></VideoComponentParam>
+	<VideoComponentParam ObjectID="909" ClassID="a4ff2d6e-7ac2-44f8-9d52-17d9ca50e542" Version="9"><Name>Mask Opacity</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,80.,0,0,0,0,0,0</StartKeyframe><ParameterID>8</ParameterID></VideoComponentParam>
+	<VideoComponentParam ObjectID="910" ClassID="a4ff2d6e-7ac2-44f8-9d52-17d9ca50e542" Version="9"><Name>Mask Expansion</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,-5.,0,0,0,0,0,0</StartKeyframe><ParameterID>9</ParameterID></VideoComponentParam>
+	<VideoComponentParam ObjectID="911" ClassID="cc12343e-f113-4d3b-ae05-b287db77d461" Version="9"><IsTimeVarying>false</IsTimeVarying><ParameterControlType>4</ParameterControlType><StartKeyframe>-91445760000000000,true,0,0,0,0,0,0</StartKeyframe><ParameterID>10</ParameterID></VideoComponentParam>
+"#
+    );
+    let sub_ref = "<SubComponents Version=\"1\"><SubComponent Index=\"0\" ObjectRef=\"900\"/></SubComponents>\n\t\t<MatchName>AE.ADBE Opacity</MatchName>";
+    MINI.replacen("<MatchName>AE.ADBE Opacity</MatchName>", sub_ref, 1).replacen("</PremiereData>", &format!("{sub}</PremiereData>"), 1)
+}
+
+fn num(p: &filmcraft_project::Param) -> f64 {
+    match p.value {
+        filmcraft_project::ParamValue::Float(f) => f,
+        _ => f64::NAN,
+    }
+}
+
+#[test]
+fn an_opacity_mask_comes_in_with_its_path_feather_opacity_expansion_and_inversion() {
+    let (imp, report) = import(with_mask(false, &square(0.25, 0.75), &square(0.1, 0.9)).as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let opacity = seq.video_tracks[0].items[0].effect("opacity").expect("opacity");
+    assert_eq!(opacity.masks.len(), 1, "{report}");
+    let m = &opacity.masks[0];
+    assert_eq!(m.name, "Mask (1)");
+    assert!(m.inverted);
+    assert_eq!(m.mode, filmcraft_project::MaskMode::Add);
+    assert_eq!((num(&m.feather), num(&m.opacity), num(&m.expansion)), (40.0, 80.0, -5.0));
+    // the clip is 1920x1080: the path is in its pixels, keyed at the start and 10 s in (the clip's own time)
+    assert_eq!(m.path.keyframes.len(), 2);
+    assert_eq!(m.path.keyframes[1].time.0, 10 * SEC);
+    let at = |i: usize| match &m.path.keyframes[i].value {
+        filmcraft_project::ParamValue::Path(p) => p.clone(),
+        other => panic!("not a path: {other:?}"),
+    };
+    let (a, b) = (at(0), at(1));
+    assert_eq!(a.vertices.len(), 4);
+    assert_eq!((a.vertices[0].p.x, a.vertices[0].p.y), (480.0, 270.0));
+    assert_eq!((a.vertices[2].p.x, a.vertices[2].p.y), (1440.0, 810.0));
+    assert!((b.vertices[0].p.x - 192.0).abs() < 0.01 && (b.vertices[0].p.y - 108.0).abs() < 0.01, "{:?}", b.vertices[0]);
+    assert!(a.vertices.iter().all(|v| v.is_corner()));
+    // the other clip has no mask
+    assert!(seq.video_tracks[0].items[1].effect("opacity").is_none_or(|e| e.masks.is_empty()));
+    // and the opacity fade the clip already had survives
+    assert_eq!(opacity.params.get("opacity").map(|p| p.keyframes.len()), Some(2));
+}
+
+#[test]
+fn a_bypassed_mask_comes_in_switched_off_not_lost() {
+    let (imp, _) = import(with_mask(true, &square(0.25, 0.75), &square(0.1, 0.9)).as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let m = &seq.video_tracks[0].items[0].effect("opacity").unwrap().masks[0];
+    assert_eq!(m.mode, filmcraft_project::MaskMode::None);
+    assert!(m.inverted, "its settings are kept for switching it back on");
+}
+
+#[test]
+fn a_mask_whose_path_cannot_be_read_is_reported_and_left_off() {
+    let junk = "bm90IGEgbWFzaw==";
+    let (imp, report) = import(with_mask(false, junk, junk).as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    assert!(seq.video_tracks[0].items[0].effect("opacity").is_none_or(|e| e.masks.is_empty()));
+    assert!(report.mentions("mask"), "{report}");
+}
+
+/// The masks of a real project: which clips have them, with what settings, and where their keys fall.
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_masks() {
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
+    println!("MASK report: {}", format!("{report}").lines().filter(|l| l.to_lowercase().contains("mask")).collect::<Vec<_>>().join(" / "));
+    let mut n = 0;
+    for s in &imp.sequences {
+        let Some(seq) = imp.project.sequence(*s) else { continue };
+        for t in &seq.video_tracks {
+            for c in &t.items {
+                for e in c.effects.iter().filter(|e| e.effect == "opacity") {
+                    for m in &e.masks {
+                        n += 1;
+                        if let Ok(dir) = std::env::var("MASK_DUMP") {
+                            let _ = std::fs::write(format!("{dir}/mask-{n}.json"), serde_json::to_string(m).unwrap_or_default());
+                        }
+                        let verts = match &m.path.value {
+                            filmcraft_project::ParamValue::Path(p) => p.vertices.len(),
+                            _ => 0,
+                        };
+                        let keys: Vec<f64> = m.path.keyframes.iter().map(|k| (k.time.seconds() * 1000.0).round() / 1000.0).collect();
+                        println!(
+                            "MASK clip '{}' [{:.2}s +{:.2}s in {:.2}s] {} feather {} opacity {} expansion {} inverted {} mode {:?} vertices {} keys {} at {:?}",
+                            c.name,
+                            c.start.seconds(),
+                            c.duration.seconds(),
+                            c.source_in.seconds(),
+                            m.name,
+                            num(&m.feather),
+                            num(&m.opacity),
+                            num(&m.expansion),
+                            m.inverted,
+                            m.mode,
+                            verts,
+                            m.path.keyframes.len(),
+                            keys
+                        );
+                    }
+                }
+            }
+        }
+    }
+    println!("MASK {n} masks");
+}
