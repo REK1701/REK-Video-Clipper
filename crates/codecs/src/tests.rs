@@ -902,3 +902,66 @@ fn mp4_colour_comes_from_the_sps_without_colr() {
         assert_eq!(color(&s).primaries, Primaries::Bt601_525);
     }
 }
+
+/// QuickTime PNG video (`png `, effects elements such as muzzle flashes): decodes, and says whether the frames carry alpha.
+#[test]
+fn quicktime_png_video_with_and_without_alpha() {
+    let size = "s=64x36:r=24:d=0.5";
+    for (name, colour, pix_fmt, alpha) in [("png_rgba.mov", "0x3060C0@0.5", "rgba", true), ("png_rgb.mov", "0x3060C0", "rgb24", false)] {
+        let input = format!("color=c={colour}:{size}");
+        let args = ["-f", "lavfi", "-i", &input, "-c:v", "png", "-pix_fmt", pix_fmt];
+        let Some(b) = fixture(name, &args) else { return };
+        let src = crate::open_bytes(name, b).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let v = src.info().video.clone().expect("video");
+        assert_eq!((v.codec.as_str(), v.has_alpha), ("PNG", alpha), "{name}: {v:?}");
+        assert_eq!(v.pixel_format, if alpha { "RGBA 8-bit" } else { "RGB 8-bit" });
+        let f = src.video_frame(FrameRequest { time: Tick(TICKS_PER_SECOND / 4), scale: 1.0 }).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((f.width, f.height), (64, 36), "{name}");
+        let rgba = f.to_rgba8();
+        let px = &rgba[(18 * 64 + 32) * 4..][..4];
+        for (got, want) in px.iter().zip([0x30u8, 0x60, 0xc0, if alpha { 128 } else { 255 }]) {
+            assert!((*got as i32 - want as i32).abs() <= 3, "{name}: {px:?}");
+        }
+    }
+}
+
+/// A PNG frame decoder given damage: an error, never a panic or a huge allocation.
+#[test]
+fn png_frames_that_are_damaged_are_refused() {
+    use crate::video::{PngDecoder, PngHeader, VideoDecoder};
+    let mut d = PngDecoder;
+    assert!(d.decode(&[], 0).is_err());
+    assert!(d.decode(b"not a picture at all, just some bytes", 0).is_err());
+    // a header that claims 100000 x 100000 pixels, with no data behind it
+    let mut huge = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+    huge.extend_from_slice(&100_000u32.to_be_bytes());
+    huge.extend_from_slice(&100_000u32.to_be_bytes());
+    huge.extend_from_slice(&[8, 6, 0, 0, 0]);
+    assert_eq!(PngHeader::parse(&huge).map(|h| (h.width, h.height, h.has_alpha())), Some((100_000, 100_000, true)));
+    assert!(d.decode(&huge, 0).is_err());
+    for cut in 0..huge.len() {
+        let _ = d.decode(&huge[..cut], 0);
+        let _ = PngHeader::parse(&huge[..cut]);
+    }
+}
+
+/// The user's own muzzle-flash element (a PNG-compressed QuickTime with alpha): `PNGMOV=path cargo test -p filmcraft-codecs real_png_mov -- --ignored`.
+#[test]
+#[ignore = "reads a local file"]
+fn real_png_mov() {
+    let path = std::env::var("PNGMOV").unwrap_or_else(|_| r"G:\Test media files for Claude\Assets\Muzzle_Flash_Straight_08.mov".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let src = crate::open_bytes("flash.mov", bytes.into()).expect("open");
+    let v = src.info().video.clone().expect("video");
+    println!("PNGMOV {v:?} duration {:?}", src.info().duration);
+    assert_eq!((v.width, v.height, v.codec.as_str(), v.has_alpha), (1280, 720, "PNG", true));
+    let f = src.video_frame(FrameRequest { time: Tick(TICKS_PER_SECOND / 2), scale: 1.0 }).expect("frame");
+    let rgba = f.to_rgba8();
+    let (mut clear, mut solid) = (0usize, 0usize);
+    for px in rgba.as_chunks::<4>().0 {
+        clear += usize::from(px[3] == 0);
+        solid += usize::from(px[3] == 255);
+    }
+    println!("PNGMOV frame at 0.5 s: {clear} transparent px, {solid} opaque px of {}", rgba.len() / 4);
+    assert!(clear > 0, "a flash on a transparent background has transparent pixels");
+}

@@ -356,6 +356,17 @@ impl Mp4Source {
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
             }
+            if entry.format.0 == *b"png " {
+                // PNG video: the first picture's header says whether the frames carry alpha
+                let head = t.samples.first().and_then(|s0| filmcraft_media::reader::read_range(&*bytes.0, s0.offset, (s0.size as usize).min(64)).ok());
+                if let Some(h) = head.as_deref().and_then(crate::video::PngHeader::parse) {
+                    info.has_alpha = h.has_alpha();
+                    // RGB pictures: sRGB, not the Rec.709 YUV the other entries are assumed to be
+                    info.color = filmcraft_color::ColorInfo::SRGB_FULL;
+                    info.color_assumed = None;
+                    info.pixel_format = format!("{} {}-bit", if info.has_alpha { "RGBA" } else { "RGB" }, h.bit_depth.max(8));
+                }
+            }
             info
         });
         // one entry per playable audio track (`playable` guarantees a sample description); a track
@@ -733,6 +744,7 @@ pub(crate) fn codec_label(c: &CodecConfig) -> String {
         CodecConfig::Vp9(c) => format!("VP9 (Profile {})", c.profile),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"vp08" => "VP8".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"raw " => "Uncompressed RGB".into(),
+        CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png " => "PNG".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"2vuy" => "Uncompressed YUV 4:2:2".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"v210" => "Uncompressed YUV 4:2:2 10-bit".into(),
         // the editing codec of iMovie and Final Cut; no decoder here reads it (#3646)

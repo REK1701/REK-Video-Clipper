@@ -270,6 +270,65 @@ pub fn mjpeg_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
     matches!(e.codec, CodecConfig::Jpeg { .. }).then(|| Ok(Box::new(MjpegDecoder) as Box<dyn VideoDecoder>))
 }
 
+/// The fields of a PNG's `IHDR` that decide what it is (the first chunk, read without decoding any pixels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PngHeader {
+    pub width: u32,
+    pub height: u32,
+    pub bit_depth: u8,
+    /// 0 grey, 2 RGB, 3 palette, 4 grey with alpha, 6 RGB with alpha.
+    pub color_type: u8,
+}
+
+impl PngHeader {
+    pub fn parse(png: &[u8]) -> Option<Self> {
+        if png.get(..8)? != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] || png.get(12..16)? != b"IHDR" {
+            return None;
+        }
+        let be = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+        Some(Self { width: be(16)?, height: be(20)?, bit_depth: *png.get(24)?, color_type: *png.get(25)? })
+    }
+
+    /// Whether the pictures carry an alpha channel (a palette's transparency is not looked for).
+    pub fn has_alpha(&self) -> bool {
+        matches!(self.color_type, 4 | 6)
+    }
+}
+
+/// Most pixels a PNG frame may have (as the still decoders allow): a damaged header must not size an allocation.
+const MAX_PNG_PIXELS: u64 = 1 << 28;
+
+/// QuickTime's PNG video (`png `): each sample is a complete PNG file, RGB or RGBA with straight alpha. Common for effects
+/// elements (muzzle flashes, smoke, overlays) that need transparency.
+pub struct PngDecoder;
+
+impl VideoDecoder for PngDecoder {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        let head = PngHeader::parse(sample).ok_or_else(|| CodecError::Decode("not a PNG picture".into()))?;
+        if head.width == 0 || head.height == 0 || u64::from(head.width) * u64::from(head.height) > MAX_PNG_PIXELS {
+            return Err(CodecError::Unsupported(format!("{}x{} PNG picture", head.width, head.height)));
+        }
+        let img = image::load_from_memory_with_format(sample, image::ImageFormat::Png).map_err(|e| CodecError::Decode(e.to_string()))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        Ok(vec![DecodedFrame { pts, frame: VideoFrame::rgba8(w, h, rgba.into_raw()), draft: false }])
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        Vec::new()
+    }
+    fn reset(&mut self) {}
+    fn name(&self) -> &str {
+        "PNG"
+    }
+    fn intra_only(&self) -> bool {
+        true
+    }
+}
+
+pub fn png_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
+    (e.format.0 == *b"png ").then(|| Ok(Box::new(PngDecoder) as Box<dyn VideoDecoder>))
+}
+
 /// Our pure-Rust H.264 decoder (frame-threaded).
 pub struct H264Decoder {
     avcc: Vec<u8>,
