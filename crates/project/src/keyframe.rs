@@ -152,7 +152,20 @@ pub struct Keyframe {
     pub out_influence: f64,
     #[serde(default = "default_influence")]
     pub in_influence: f64,
+    /// How steeply the outgoing / incoming handle leaves the key, as a multiple of the straight-line rate of the segment
+    /// (0, the default, is a flat handle: a full ease; 1 is as steep as the straight line). Premiere's own keys carry these.
+    #[serde(default, skip_serializing_if = "is_flat")]
+    pub out_speed: f64,
+    #[serde(default, skip_serializing_if = "is_flat")]
+    pub in_speed: f64,
 }
+
+fn is_flat(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// The steepest a handle may be (a multiple of the straight-line rate); damaged values stay in range.
+const MAX_HANDLE_SPEED: f64 = 4.0;
 
 fn default_influence() -> f64 {
     1.0 / 3.0
@@ -160,7 +173,15 @@ fn default_influence() -> f64 {
 
 impl Keyframe {
     pub fn new(time: Tick, value: ParamValue) -> Self {
-        Self { time, value, interp: Interpolation::Linear, out_influence: default_influence(), in_influence: default_influence() }
+        Self {
+            time,
+            value,
+            interp: Interpolation::Linear,
+            out_influence: default_influence(),
+            in_influence: default_influence(),
+            out_speed: 0.0,
+            in_speed: 0.0,
+        }
     }
 }
 
@@ -368,10 +389,14 @@ fn ease(a: &Keyframe, b: &Keyframe, u: f64) -> f64 {
     }
     // Control points in normalized (time, value) space; flat handles = ease (velocity 0).
     let x1 = if out_ease { a.out_influence.clamp(0.01, 1.0) } else { 1.0 / 3.0 };
-    let y1 = if out_ease { 0.0 } else { 1.0 / 3.0 };
+    let y1 = if out_ease { finite_speed(a.out_speed) * x1 } else { 1.0 / 3.0 };
     let x2 = if in_ease { 1.0 - b.in_influence.clamp(0.01, 1.0) } else { 2.0 / 3.0 };
-    let y2 = if in_ease { 1.0 } else { 2.0 / 3.0 };
+    let y2 = if in_ease { 1.0 - finite_speed(b.in_speed) * (1.0 - x2) } else { 2.0 / 3.0 };
     cubic_bezier_y_for_x(x1, y1, x2, y2, u)
+}
+
+fn finite_speed(v: f64) -> f64 {
+    if v.is_finite() { v.clamp(-MAX_HANDLE_SPEED, MAX_HANDLE_SPEED) } else { 0.0 }
 }
 
 /// Solve a CSS-style cubic-bezier(x1,y1,x2,y2) for y at x (Newton + bisection).
@@ -427,6 +452,47 @@ mod tests {
         assert_eq!(p.keyframes[1].interp, Interpolation::Hold);
         p.set_at(Tick(200), ParamValue::Float(7.0));
         assert_eq!(p.keyframes[2].interp, Interpolation::Hold);
+    }
+
+    fn two_keys(out_speed: f64, in_speed: f64) -> Param {
+        let mut p = Param::new(ParamValue::Float(0.0));
+        let mut a = Keyframe::new(Tick(0), ParamValue::Float(0.0));
+        let mut b = Keyframe::new(Tick(1000), ParamValue::Float(100.0));
+        a.interp = Interpolation::Bezier;
+        b.interp = Interpolation::Bezier;
+        a.out_speed = out_speed;
+        b.in_speed = in_speed;
+        p.keyframes = vec![a, b];
+        p
+    }
+
+    #[test]
+    fn a_handle_as_steep_as_the_straight_line_is_the_straight_line() {
+        let p = two_keys(1.0, 1.0);
+        for t in [100, 250, 500, 900] {
+            assert!((p.f64_at(Tick(t)) - t as f64 / 10.0).abs() < 1e-6, "{t}: {}", p.f64_at(Tick(t)));
+        }
+    }
+
+    #[test]
+    fn half_steep_handles_ease_less_than_flat_ones_and_flat_is_what_it_was() {
+        let (flat, half) = (two_keys(0.0, 0.0), two_keys(0.5, 0.5));
+        assert!((half.f64_at(Tick(250)) - 20.3125).abs() < 1e-3, "{}", half.f64_at(Tick(250)));
+        assert!((flat.f64_at(Tick(250)) - 15.625).abs() < 1e-3, "{}", flat.f64_at(Tick(250)));
+        assert!((half.f64_at(Tick(500)) - 50.0).abs() < 1e-6, "symmetrical");
+        assert_eq!((flat.f64_at(Tick(0)), flat.f64_at(Tick(1000))), (0.0, 100.0));
+    }
+
+    #[test]
+    fn damaged_handle_speeds_stay_in_range_and_old_projects_load() {
+        let p = two_keys(f64::NAN, f64::INFINITY);
+        assert!(p.f64_at(Tick(500)).is_finite());
+        let wild = two_keys(1e9, -1e9);
+        assert!(wild.f64_at(Tick(500)).is_finite());
+        let old: Keyframe = serde_json::from_str(r#"{"time":5,"value":{"Float":1.0},"interp":"Bezier"}"#).expect("a key from an older file");
+        assert_eq!((old.out_speed, old.in_speed), (0.0, 0.0));
+        let json = serde_json::to_string(&Keyframe::new(Tick(1), ParamValue::Float(1.0))).unwrap();
+        assert!(!json.contains("speed"), "flat handles are not written: {json}");
     }
 
     #[test]

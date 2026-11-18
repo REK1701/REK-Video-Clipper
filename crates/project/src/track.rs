@@ -196,7 +196,7 @@ impl TrackItem {
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
     }
-    /// Media time displayed at timeline time `t` (ignores time remapping keyframes).
+    /// Media time displayed at timeline time `t` (follows a speed ramp, see [`TrackItem::speed_ramp`]).
     pub fn source_time_at(&self, t: Tick) -> Tick {
         if let Some(h) = self.frame_hold {
             return h;
@@ -215,6 +215,10 @@ impl TrackItem {
     /// Media time at timeline time `t` ignoring any frame hold.
     pub fn moving_source_time_at(&self, t: Tick) -> Tick {
         let rel = t - self.start;
+        // a speed ramp (keyed Time Remapping speed): the media the clip has reached after `rel` of playing
+        if let Some(keys) = self.speed_ramp() {
+            return Tick(crate::ramp_source(&keys, self.source_in.0 as f64, rel.0 as f64).round() as i64);
+        }
         let scaled = Tick((rel.0 as f64 * self.speed.abs()).round() as i64);
         if self.reverse {
             self.source_in + Tick((self.duration.0 as f64 * self.speed.abs()).round() as i64) - scaled - Tick(1)
@@ -224,6 +228,9 @@ impl TrackItem {
     }
     /// Media time consumed by the item (the source out point).
     pub fn source_out(&self) -> Tick {
+        if self.speed_ramp().is_some() {
+            return self.moving_source_time_at(self.end());
+        }
         self.source_in + Tick((self.duration.0 as f64 * self.speed.abs()).round() as i64)
     }
     pub fn effect(&self, id: &str) -> Option<&EffectInstance> {

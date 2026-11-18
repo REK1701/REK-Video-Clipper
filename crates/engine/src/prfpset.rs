@@ -1010,6 +1010,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        out_speed: 0.0,
+                        in_speed: 0.0,
                     });
                 }
             }
@@ -1027,6 +1029,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        out_speed: 0.0,
+                        in_speed: 0.0,
                     });
                 }
             }
@@ -1044,6 +1048,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        out_speed: 0.0,
+                        in_speed: 0.0,
                     });
                 }
             }
@@ -1061,6 +1067,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         interp: k.interp,
                         in_influence: k.in_influence,
                         out_influence: k.out_influence,
+                        out_speed: 0.0,
+                        in_speed: 0.0,
                     });
                 }
             }
