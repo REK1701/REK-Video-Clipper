@@ -21,7 +21,12 @@
 //! Opacity masks (path, feather, opacity, expansion, inverted; a keyed path comes in keyed) are read from the Opacity
 //! component's sub-components (`prproj_mask`).
 //!
-//! Not read: Lumetri HSL secondary, variable speed (time remapping),
+//! Lumetri HSL Secondary comes in too (key, switch and correction; `prproj_lumetri`).
+//!
+//! Variable speed (time remapping) comes in as speed keys (`prproj_remap`; a curve with a freeze or a reverse in it is left at
+//! its average speed).
+//!
+//! Not read:
 //! legacy titles and Dynamic Link compositions (they come in as placeholders and the report says
 //! so), and anything else Premiere keeps in blobs.
 
@@ -30,8 +35,8 @@ use std::collections::{HashMap, HashSet};
 use filmcraft_geom::Vec2;
 use filmcraft_media::{Generator, MediaKind};
 use filmcraft_project::{
-    BinId, ClipId, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, Mask, MaskMode, MaskPath, Param, ParamValue, Sequence, TrackItem,
-    TrackKind, Transition, TransitionAlign, TransitionId, effect::find_effect_by_name, find_effect,
+    BinId, ClipId, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, Mask, MaskMode, MaskPath, Param, ParamValue, Sequence,
+    TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, effect::find_effect_by_name, find_effect,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use roxmltree::Node;
@@ -43,7 +48,7 @@ use crate::common::{
 use crate::fcp7::lumetri_param;
 use crate::xml::{child, child_bool, child_f64, child_i64, child_text, children, elements, path_text};
 use crate::{Error, Format, ImportOptions, Imported, Report, Result};
-use crate::{prproj_lumetri, prproj_mask, prproj_title};
+use crate::{prproj_lumetri, prproj_mask, prproj_remap, prproj_title};
 
 /// The most keyframes read for one parameter.
 const MAX_KEYFRAMES: usize = 20_000;
@@ -190,15 +195,19 @@ struct Imp<'a, 'r> {
     /// The graphic source (a transparent canvas) the titles of a frame size are clips of.
     graphic_items: HashMap<(u32, u32), ItemId>,
     titles_read: usize,
+    title_shapes_skipped: usize,
     /// Rolling credits (a title whose text runs past its canvas).
     rolls: usize,
     titles: usize,
     comps: usize,
     mattes: usize,
-    lumetri_warned: bool,
+    lumetri_warned: HashSet<&'static str>,
     /// Masks whose path could not be read.
     masks_unread: usize,
     variable_speed: usize,
+    speed_ramps: usize,
+    blends_unknown: usize,
+    fast_blurs: usize,
     /// `Par::base` of the clip being read.
     key_base: i64,
 }
@@ -222,14 +231,18 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         adjustment: HashMap::new(),
         graphic_items: HashMap::new(),
         titles_read: 0,
+        title_shapes_skipped: 0,
         rolls: 0,
         titles: 0,
         comps: 0,
         mattes: 0,
-        lumetri_warned: false,
+        lumetri_warned: HashSet::new(),
         masks_unread: 0,
         key_base: 0,
         variable_speed: 0,
+        speed_ramps: 0,
+        blends_unknown: 0,
+        fast_blurs: 0,
     };
     let Some(top) = elements(root).find(|n| n.has_tag_name("RootProjectItem")) else {
         return Err(Error::parse(Format::Prproj, "the project has no root bin"));
@@ -298,15 +311,85 @@ fn keyframes_of(keys: &str) -> impl Iterator<Item = (i64, &str)> {
         .take(MAX_KEYFRAMES)
 }
 
+/// How Premiere shapes the curve at a keyframe: after `time,value` come the interpolation code (0 linear, 4 hold, 5 bezier;
+/// 6, 7 and 8 belong to time remapping), a flag, then the incoming handle's slope (value units per second) and influence
+/// (a fraction of the segment) and the outgoing handle's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KeyShape {
+    code: i64,
+    slope_in: f64,
+    influence_in: f64,
+    slope_out: f64,
+    influence_out: f64,
+}
+
+impl KeyShape {
+    fn parse(entry: &str) -> Self {
+        let f: Vec<f64> = entry.split(',').skip(2).map(|v| v.trim().parse::<f64>().unwrap_or(f64::NAN)).collect();
+        let at = |i: usize| f.get(i).copied().filter(|v| v.is_finite());
+        KeyShape {
+            code: at(0).map_or(0, |c| c as i64),
+            slope_in: at(2).unwrap_or(0.0),
+            influence_in: at(3).unwrap_or(1.0 / 3.0).clamp(0.01, 1.0),
+            slope_out: at(4).unwrap_or(0.0),
+            influence_out: at(5).unwrap_or(1.0 / 3.0).clamp(0.01, 1.0),
+        }
+    }
+
+    fn interpolation(&self) -> Interpolation {
+        match self.code {
+            4 => Interpolation::Hold,
+            5 => Interpolation::Bezier,
+            _ => Interpolation::Linear,
+        }
+    }
+}
+
+/// The shapes of a parameter's keyframes, in the order `keyframes_of` gives them.
+fn key_shapes(keys: &str) -> Vec<KeyShape> {
+    keys.split(';')
+        .filter(|e| {
+            let mut it = e.split(',');
+            it.next().is_some_and(|t| t.trim().parse::<i64>().is_ok()) && it.next().is_some()
+        })
+        .map(KeyShape::parse)
+        .take(MAX_KEYFRAMES)
+        .collect()
+}
+
+/// Premiere's stored numbers for Opacity's Blend Mode, by our name for the mode. Only Normal (18) has been checked against a
+/// project (the user's own; every one of its 16 blended clips holds 18 and is Normal); the rest of the list is in an order
+/// that nothing here documents, so a clip using another mode is reported, not guessed at. Add a pair as each is learnt.
+const PREMIERE_BLEND_MODES: &[(i64, &str)] = &[(18, "Normal")];
+
 fn float_param(p: &Par, map: impl Fn(f64) -> f64) -> Option<Param> {
     let v = value_token(p.first)?.parse::<f64>().ok().filter(|v| v.is_finite())?;
     let mut pr = Param::new(ParamValue::Float(map(v)));
-    for (t, tok) in keyframes_of(p.keys) {
-        if let Some(kv) = tok.parse::<f64>().ok().filter(|v| v.is_finite()) {
-            pr.keyframes.push(Keyframe::new(Tick(t.saturating_sub(p.base).max(0)), ParamValue::Float(map(kv))));
+    let shapes = key_shapes(p.keys);
+    // (time, raw value, shape) of every key whose value is a number
+    let mut raw: Vec<(i64, f64, KeyShape)> = keyframes_of(p.keys)
+        .zip(shapes.into_iter().chain(std::iter::repeat(KeyShape::parse(""))))
+        .filter_map(|((t, tok), shape)| Some((t.saturating_sub(p.base).max(0), tok.parse::<f64>().ok().filter(|v| v.is_finite())?, shape)))
+        .collect();
+    raw.sort_by_key(|k| k.0);
+    for (i, (t, kv, shape)) in raw.iter().enumerate() {
+        let mut key = Keyframe::new(Tick(*t), ParamValue::Float(map(*kv)));
+        key.interp = shape.interpolation();
+        key.out_influence = shape.influence_out;
+        key.in_influence = shape.influence_in;
+        if shape.code == 5 {
+            // handle slopes as multiples of the straight line of the segment they lead into / come out of
+            let rate = |a: usize, b: usize| {
+                let (ta, va) = (raw[a].0, raw[a].1);
+                let (tb, vb) = (raw[b].0, raw[b].1);
+                let secs = (tb - ta) as f64 / TICKS_PER_SECOND as f64;
+                (secs > 0.0).then(|| (vb - va) / secs).filter(|r| r.abs() > 1e-12)
+            };
+            key.out_speed = raw.get(i + 1).and_then(|_| rate(i, i + 1)).map_or(0.0, |r| shape.slope_out / r);
+            key.in_speed = i.checked_sub(1).and_then(|prev| rate(prev, i)).map_or(0.0, |r| shape.slope_in / r);
         }
+        pr.keyframes.push(key);
     }
-    pr.keyframes.sort_by_key(|k| k.time);
     if let Some(k) = pr.keyframes.first() {
         pr.value = k.value.clone();
     }
@@ -316,9 +399,14 @@ fn float_param(p: &Par, map: impl Fn(f64) -> f64) -> Option<Param> {
 fn point_param(p: &Par, map: impl Fn(f64, f64) -> Vec2) -> Option<Param> {
     let (x, y) = point_of(value_token(p.first)?)?;
     let mut pr = Param::new(ParamValue::Vec2(map(x, y)));
-    for (t, tok) in keyframes_of(p.keys) {
+    for ((t, tok), shape) in keyframes_of(p.keys).zip(key_shapes(p.keys).into_iter().chain(std::iter::repeat(KeyShape::parse("")))) {
         if let Some((kx, ky)) = point_of(tok) {
-            pr.keyframes.push(Keyframe::new(Tick(t.saturating_sub(p.base).max(0)), ParamValue::Vec2(map(kx, ky))));
+            let mut key = Keyframe::new(Tick(t.saturating_sub(p.base).max(0)), ParamValue::Vec2(map(kx, ky)));
+            // (a point's curve comes in two parts, one per axis; only a hold is the same for both)
+            if shape.interpolation() == Interpolation::Hold {
+                key.interp = Interpolation::Hold;
+            }
+            pr.keyframes.push(key);
         }
     }
     pr.keyframes.sort_by_key(|k| k.time);
@@ -578,14 +666,31 @@ impl<'a> Imp<'a, '_> {
         let clip = self.doc.via(sub, "Clip")?;
         let c = child(clip, "Clip")?;
         let mut name = child_text(sub, "Name").unwrap_or("").to_string();
-        let in_point = child_i64(c, "InPoint").unwrap_or(0).max(0);
+        let mut in_point = child_i64(c, "InPoint").unwrap_or(0).max(0);
         let mut speed_raw = child_f64(c, "PlaybackSpeed").filter(|s| s.is_finite() && *s != 0.0).unwrap_or(1.0);
-        // Time remapping (variable speed) keeps keyframes we have no equivalent for: the clip plays its source range at the
-        // average speed, so it starts and ends on the same frames.
-        if child(c, "TimeRemapping").is_some() {
-            self.variable_speed += 1;
-            if let Some(out) = child_i64(c, "OutPoint").filter(|o| *o > in_point) {
-                speed_raw = ((out - in_point) as f64 / (end - start) as f64 * 10_000.0).round() / 10_000.0;
+        // Time remapping (variable speed): the remap curve becomes speed keys (`prproj_remap`). A curve we cannot follow (it
+        // freezes or reverses) leaves the clip at its average speed, so it starts and ends on the same frames.
+        let mut remap = None;
+        if let Some(tr) = self.doc.via(c, "TimeRemapping") {
+            let out = child_i64(c, "OutPoint").filter(|o| *o > in_point);
+            let curve = self.doc.via(tr, "Keyframes").and_then(|k| child_text(k, "Keyframes")).map(prproj_remap::parse).unwrap_or_default();
+            remap = out.and_then(|out| prproj_remap::remap(&curve, in_point, out));
+            if remap.is_some() {
+                self.speed_ramps += 1;
+            } else {
+                self.variable_speed += 1;
+                // the In and Out points are positions on the retimed curve: the media they show comes from the curve
+                if let Some(out) = out
+                    && let (Some(s_in), Some(s_out)) = (prproj_remap::media_at(&curve, in_point), prproj_remap::media_at(&curve, out))
+                    && s_in >= 0.0
+                    && s_out.is_finite()
+                {
+                    in_point = s_in.round() as i64;
+                    speed_raw = ((s_out - s_in) / (end - start) as f64 * 10_000.0).round() / 10_000.0;
+                    if speed_raw == 0.0 {
+                        speed_raw = 1.0;
+                    }
+                }
             }
         }
 
@@ -615,6 +720,29 @@ impl<'a> Imp<'a, '_> {
         } else {
             ti.speed = speed_raw.abs();
             ti.reverse = speed_raw < 0.0;
+            if let Some(r) = &remap {
+                // the clip's own speed is the average over its length; the speed keys carry the ramp
+                ti.source_in = Tick(r.source_in);
+                ti.speed = ((r.source_out - r.source_in) as f64 / (end - start) as f64).max(1e-6);
+                ti.reverse = false;
+                if kind == TrackKind::Video
+                    && let (Some(fx), Some(first)) = (ti.effect_mut("time_remap"), r.keys.first())
+                {
+                    let mut speed = Param::new(ParamValue::Float(first.percent));
+                    speed.keyframes = r
+                        .keys
+                        .iter()
+                        .map(|k| {
+                            let mut key = Keyframe::new(Tick(k.s), ParamValue::Float(k.percent));
+                            if k.hold {
+                                key.interp = filmcraft_project::Interpolation::Hold;
+                            }
+                            key
+                        })
+                        .collect();
+                    fx.params.insert("speed".into(), speed);
+                }
+            }
         }
         if let Some(l) = path_text(c, &["Node", "Properties", "asl.clip.label.name"]).and_then(label_of) {
             ti.label = l;
@@ -624,6 +752,7 @@ impl<'a> Imp<'a, '_> {
         }
         if let Some(title) = &title {
             self.titles_read += 1;
+            self.title_shapes_skipped += title.shapes_skipped;
             // a graphic has no source time: Premiere starts a title one hour in, which would put every keyframe of the layers past their end
             ti.source_in = Tick::ZERO;
             self.rolls += usize::from(title.is_roll());
@@ -786,6 +915,19 @@ impl<'a> Imp<'a, '_> {
                 if let Some(p) = find("Opacity").and_then(|p| float_param(p, |v| v)) {
                     set_param(ti, "opacity", "opacity", p);
                 }
+                // Blend Mode (ParameterID 2): Premiere numbers its list in an order of its own
+                if let Some(n) =
+                    params.iter().find(|p| p.id == 2 && p.name.eq_ignore_ascii_case("Blend Mode")).and_then(|p| value_token(p.first)?.parse::<f64>().ok())
+                {
+                    match PREMIERE_BLEND_MODES.iter().find(|(v, _)| *v as f64 == n) {
+                        Some((_, name)) => {
+                            if let Some(ix) = filmcraft_project::effect::BLEND_MODES.iter().position(|m| m == name) {
+                                set_param(ti, "opacity", "blend", Param::new(ParamValue::Choice(ix as u32)));
+                            }
+                        }
+                        None => self.blends_unknown += 1,
+                    }
+                }
                 self.masks(ti, c, bypass, src);
             }
             "AE.ADBE Lumetri" => self.lumetri(ti, &params, bypass),
@@ -865,21 +1007,36 @@ impl<'a> Imp<'a, '_> {
     }
 
     /// Lumetri Color onto Color Grading: the sliders, and the curves and colour wheels Premiere keeps in binary
-    /// parameters ([`prproj_lumetri`]); HSL Secondary is not read.
+    /// parameters ([`prproj_lumetri`]), and HSL Secondary: its key (a binary parameter), its switch and its correction.
     fn lumetri(&mut self, ti: &mut TrackItem, params: &[Par<'a>], bypass: bool) {
         let Some(def) = find_effect("lumetri") else { return };
         let mut inst = def.instance();
         inst.enabled = !bypass;
+        // HSL Secondary's own switch (parameter 68): off keeps the key but not its effect
+        let mut hsl_switch = true;
         for p in params {
             if !p.blob_hash.is_empty() || !p.blob.is_empty() {
                 if prproj_lumetri::is_blob(p.id)
                     && let Some(data) = self.doc.blob(p)
-                    && !prproj_lumetri::apply(&mut inst, p.id, &data)
-                    && !self.lumetri_warned
                 {
-                    self.lumetri_warned = true;
-                    self.report.warn("Lumetri HSL Secondary is stored by Premiere in a form that cannot be read; it was left off");
+                    match prproj_lumetri::apply(&mut inst, p.id, &data) {
+                        prproj_lumetri::Read::Done => {}
+                        prproj_lumetri::Read::Unreadable => {
+                            if self.lumetri_warned.insert("unreadable") {
+                                self.report.warn("Lumetri HSL Secondary is stored by Premiere in a form that cannot be read; it was left off");
+                            }
+                        }
+                        prproj_lumetri::Read::Partly(what) => {
+                            if self.lumetri_warned.insert(what) {
+                                self.report.warn(format!("Lumetri HSL Secondary's {what} has no equivalent in Color Grading and was left open"));
+                            }
+                        }
+                    }
                 }
+                continue;
+            }
+            if p.id == prproj_lumetri::HSL_SWITCH {
+                hsl_switch = value_token(p.first).is_some_and(|t| t.eq_ignore_ascii_case("true") || t.parse::<f64>().is_ok_and(|n| n != 0.0));
                 continue;
             }
             if let Some(tok) = value_token(p.first)
@@ -888,12 +1045,18 @@ impl<'a> Imp<'a, '_> {
                 self.report.warn(format!("Lumetri {what} from Premiere's own list has no equivalent and was left off"));
             }
         }
+        if !hsl_switch && let Some(on) = inst.params.get_mut("hsl_on") {
+            *on = Param::new(ParamValue::Bool(false));
+        }
         ti.effects.push(inst);
     }
 
     /// An effect we have by name, with the parameters that carry the same name.
     fn generic_effect(&mut self, ti: &mut TrackItem, display: &str, params: &[Par<'a>], bypass: bool) {
-        let def = find_effect_by_name(display).filter(|d| !d.intrinsic);
+        // Fast Blur has the controls of Gaussian Blur (Blurriness, Blur Dimensions, Repeat Edge Pixels)
+        let fast = display.eq_ignore_ascii_case("Fast Blur");
+        let def = find_effect_by_name(if fast { "Gaussian Blur" } else { display }).filter(|d| !d.intrinsic);
+        self.fast_blurs += usize::from(fast && def.is_some());
         let Some(def) = def else {
             self.report.warn(format!("effect \"{display}\" is not supported and was skipped"));
             return;
@@ -1018,8 +1181,9 @@ impl<'a> Imp<'a, '_> {
         say(
             self.report,
             self.titles_read,
-            "{n} Premiere title(s) came in as editable text (text, font, size, alignment, position and fill colour); gradients, bevels and textures were not read (a face is one flat colour)",
+            "{n} Premiere title(s) came in as editable text and shapes (text, font, size, alignment, position, fill, outlines, shadow and rectangles); a four-corner fill came in as a top to bottom ramp, and bevels and textures were not read",
         );
+        say(self.report, self.title_shapes_skipped, "{n} shape(s) in Premiere titles (ellipses, polygons, paths) were not read");
         say(
             self.report,
             self.titles,
@@ -1028,7 +1192,18 @@ impl<'a> Imp<'a, '_> {
         say(self.report, self.comps, "{n} After Effects Dynamic Link composition(s) came in as offline media: link them to a render of the composition");
         say(self.report, self.mattes, "{n} colour matte(s) came in black: Premiere keeps a matte's colour where it cannot be read");
         say(self.report, self.masks_unread, "{n} mask(s) could not be read (an unfamiliar path format) and were left off");
-        say(self.report, self.variable_speed, "{n} clip(s) use variable speed (time remapping), which is not supported; their constant speed was used");
+        say(self.report, self.fast_blurs, "{n} Fast Blur effect(s) came in as Gaussian Blur (the same controls; the blur is a little smoother)");
+        say(self.report, self.blends_unknown, "{n} clip(s) use a blend mode whose number in Premiere's list is not known here; they came in as Normal");
+        say(
+            self.report,
+            self.speed_ramps,
+            "{n} clip(s) use variable speed (time remapping): it came in as speed keys on Time Remapping, ramping linearly between them",
+        );
+        say(
+            self.report,
+            self.variable_speed,
+            "{n} clip(s) use variable speed (time remapping) with a freeze or a reverse in it, which is not supported; their average speed was used",
+        );
     }
 }
 
@@ -1044,10 +1219,25 @@ fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_proj
     let set = |e: &mut filmcraft_project::EffectInstance, id: &str, v: ParamValue| {
         e.params.insert(id.to_string(), Param::new(v));
     };
-    title
-        .blocks
-        .iter()
-        .map(|b| {
+    // the face of a layer: a solid colour, or a top to bottom ramp
+    let paint = |e: &mut filmcraft_project::EffectInstance, fill: [f32; 4], gradient: Option<([f32; 4], [f32; 4])>| {
+        e.params.insert("fill_color".to_string(), Param::new(ParamValue::Color(fill)));
+        if let Some((top, bottom)) = gradient {
+            e.params.insert("fill_kind".to_string(), Param::new(ParamValue::Choice(1)));
+            e.params.insert("gradient_start".to_string(), Param::new(ParamValue::Color(top)));
+            e.params.insert("gradient_end".to_string(), Param::new(ParamValue::Color(bottom)));
+            // (0 runs left to right, 90 top to bottom)
+            e.params.insert("gradient_angle".to_string(), Param::new(ParamValue::Float(90.0)));
+        }
+    };
+    let shapes = title.shapes.iter().map(|sh| {
+        let (size, centre) = (Vec2::new(sh.w * sx, sh.h * sy), Vec2::new((sh.x + sh.w / 2.0) * sx, (sh.y + sh.h / 2.0) * sy));
+        let mut e = filmcraft_project::graphic::new_shape_layer(0, centre, size, Vec::new());
+        paint(&mut e, sh.fill, sh.gradient);
+        e
+    });
+    shapes
+        .chain(title.blocks.iter().map(|b| {
             let mut e = filmcraft_project::graphic::new_text_layer(&b.text, Vec2::new(b.x * sx, b.baseline * sy), b.size * sy);
             if !b.font.is_empty() {
                 set(&mut e, "font", ParamValue::Text(b.font.clone()));
@@ -1063,7 +1253,7 @@ fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_proj
             if b.small_caps {
                 set(&mut e, "caps", ParamValue::Choice(2));
             }
-            set(&mut e, "fill_color", ParamValue::Color(b.fill));
+            paint(&mut e, b.fill, b.gradient);
             for (i, s) in b.strokes.iter().enumerate() {
                 let (on, colour, width, kind) = if i == 0 {
                     ("stroke", "stroke_color", "stroke_width", "stroke_type")
@@ -1086,7 +1276,7 @@ fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_proj
                 set(&mut e, "shadow_blur", ParamValue::Float(sh.softness * sx));
             }
             e
-        })
+        }))
         .collect()
 }
 

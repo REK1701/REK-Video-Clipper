@@ -270,7 +270,7 @@ fn an_adjustment_layer_is_one_of_ours_and_keeps_its_grade() {
     assert_eq!(lum.params.get("exposure").map(|p| &p.value), Some(&filmcraft_project::ParamValue::Float(0.5)));
     assert_eq!(lum.params.get("basic_on").map(|p| &p.value), Some(&filmcraft_project::ParamValue::Bool(true)));
     assert!(imp.project.items.values().all(|i| !matches!(&i.kind, ItemKind::Media(m) if m.offline)), "no placeholder media for it");
-    assert!(report.mentions("Lumetri curves"), "{report}");
+    assert!(!report.mentions("Lumetri curves"), "curves are read now, and this project has none to complain about: {report}");
 }
 
 #[test]
@@ -329,7 +329,7 @@ fn hostile_project_files_never_panic() {
 #[test]
 #[ignore = "reads a local file"]
 fn real_project_titles() {
-    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:REK Video Clipper TestProject FilesSurvivors test Edit.prproj".into());
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj".into());
     let Ok(bytes) = std::fs::read(&path) else { return };
     let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
     let mut seen = std::collections::BTreeSet::new();
@@ -675,4 +675,265 @@ fn real_project_masks() {
         }
     }
     println!("MASK {n} masks");
+}
+
+/// The mini project with the 10 s clip at 10 s (object 15) retimed by `keys` (the `Keyframes` text of its remap curve).
+fn with_remap(keys: &str) -> String {
+    let obj = format!(
+        "\t<TimeRemapping ObjectID=\"900\" ClassID=\"ace5148e-9c9b-40ed-9f82-64cb67308464\" Version=\"2\"><Keyframes ObjectRef=\"901\"/></TimeRemapping>\n\t<TimeComponentParam ObjectID=\"901\" ClassID=\"278ae1f9-ab7b-4dff-a53c-21029a399a9d\" Version=\"8\"><Name>Speed</Name><IsTimeVarying>true</IsTimeVarying><Keyframes>{keys}</Keyframes><ParameterID>-1</ParameterID></TimeComponentParam>\n"
+    );
+    MINI.replacen(
+        "<Clip Version=\"18\"><Source ObjectRef=\"20\"/><InPoint>0</InPoint><OutPoint>2540160000000</OutPoint></Clip></VideoClip>\n",
+        "<Clip Version=\"18\"><Source ObjectRef=\"20\"/><TimeRemapping ObjectRef=\"900\"/><InPoint>0</InPoint><OutPoint>2540160000000</OutPoint></Clip></VideoClip>\n",
+        1,
+    )
+    .replacen("</PremiereData>", &format!("{obj}</PremiereData>"), 1)
+}
+
+/// A remap curve in Premiere's text: `(retimed seconds, media seconds, code)`.
+fn curve(points: &[(f64, f64, i64)]) -> String {
+    points.iter().map(|(u, s, c)| format!("{},{},{c},0,0,0,0,0;", (u * SEC as f64).round() as i64, s)).collect()
+}
+
+fn retimed_clip(imp: &filmcraft_interchange::Imported) -> filmcraft_project::TrackItem {
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    seq.video_tracks.iter().flat_map(|t| t.items.iter()).find(|i| i.start.0 == 10 * SEC && i.speed.is_finite()).expect("the clip at 10 s").clone()
+}
+
+#[test]
+fn a_speed_ramp_comes_in_as_speed_keys_that_play_the_same_media() {
+    // 100 % for 4 s, a 2 s ramp down to 50 %, then 50 % to 10 s: 4 + 1.5 + 2 = 7.5 s of the media
+    let text = curve(&[(0.0, 0.0, 6), (4.0, 4.0, 7), (6.0, 5.5, 8), (10.0, 7.5, 6)]);
+    let (imp, report) = import(with_remap(&text).as_bytes(), Format::Prproj, None).unwrap();
+    assert!(report.mentions("speed keys"), "{report}");
+    let c = retimed_clip(&imp);
+    assert_eq!(c.source_in.0, 0);
+    assert!((c.speed - 0.75).abs() < 1e-9, "the average speed: {}", c.speed);
+    let speed = c.effect("time_remap").and_then(|e| e.params.get("speed")).expect("speed");
+    assert_eq!(speed.keyframes.iter().map(|k| (k.time.0 as f64 / SEC as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>(), vec![0.0, 4.0, 5.5, 7.5]);
+    let pct: Vec<f64> = speed
+        .keyframes
+        .iter()
+        .map(|k| match k.value {
+            filmcraft_project::ParamValue::Float(f) => (f * 10.0).round() / 10.0,
+            _ => f64::NAN,
+        })
+        .collect();
+    assert_eq!(pct, vec![100.0, 100.0, 50.0, 50.0]);
+    // and the engine plays them the way the curve says: media 4 s at 4 s, 5.5 s at 6 s, 7.5 s at the end
+    let at = |u: f64| c.source_time_at(filmcraft_time::Tick(10 * SEC + (u * SEC as f64) as i64)).0 as f64 / SEC as f64;
+    assert!((at(4.0) - 4.0).abs() < 1e-3 && (at(6.0) - 5.5).abs() < 1e-3 && (at(9.999) - 7.4995).abs() < 1e-2, "{} {} {}", at(4.0), at(6.0), at(9.999));
+    assert!((c.source_out().0 as f64 / SEC as f64 - 7.5).abs() < 1e-3);
+}
+
+#[test]
+fn a_clip_that_starts_part_way_along_the_curve_starts_on_the_right_frame() {
+    // the same curve, but the clip's in point is 1 s into it and its out point is the same length on
+    let text = curve(&[(0.0, 0.0, 6), (4.0, 4.0, 7), (6.0, 5.5, 8), (10.0, 7.5, 6)]);
+    let xml = with_remap(&text).replace(
+        "<TimeRemapping ObjectRef=\"900\"/><InPoint>0</InPoint><OutPoint>2540160000000</OutPoint>",
+        "<TimeRemapping ObjectRef=\"900\"/><InPoint>254016000000</InPoint><OutPoint>2794176000000</OutPoint>",
+    );
+    let (imp, _) = import(xml.as_bytes(), Format::Prproj, None).unwrap();
+    let c = retimed_clip(&imp);
+    assert!((c.source_in.0 as f64 / SEC as f64 - 1.0).abs() < 1e-6, "1 s into a 100 % stretch: {}", c.source_in.0 as f64 / SEC as f64);
+}
+
+#[test]
+fn a_curve_with_a_freeze_keeps_the_average_speed_and_says_so() {
+    let text = curve(&[(0.0, 0.0, 6), (5.0, 5.0, 6), (10.0, 5.0, 6)]);
+    let (imp, report) = import(with_remap(&text).as_bytes(), Format::Prproj, None).unwrap();
+    let c = retimed_clip(&imp);
+    assert!((c.speed - 0.5).abs() < 1e-9, "5 s of media in 10 s: {}", c.speed);
+    assert!(c.effect("time_remap").and_then(|e| e.params.get("speed")).is_none_or(|p| p.keyframes.is_empty()));
+    assert!(report.mentions("freeze or a reverse"), "{report}");
+}
+
+/// The retimed clips of a real project: their speed keys and where the engine takes them.
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_speed_ramps() {
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let (imp, report) = import(&bytes, Format::Prproj, None).unwrap();
+    println!("REMAP report: {report}");
+    let mut n = 0;
+    for s in &imp.sequences {
+        let Some(seq) = imp.project.sequence(*s) else { continue };
+        for c in seq.video_tracks.iter().flat_map(|t| t.items.iter()) {
+            let Some(p) = c.effect("time_remap").and_then(|e| e.params.get("speed")).filter(|p| !p.keyframes.is_empty()) else { continue };
+            n += 1;
+            let keys: Vec<String> = p
+                .keyframes
+                .iter()
+                .map(|k| {
+                    format!(
+                        "{:.3}s={}{:?}",
+                        k.time.seconds(),
+                        if let filmcraft_project::ParamValue::Float(f) = k.value { format!("{f:.1}%") } else { "?".into() },
+                        k.interp
+                    )
+                })
+                .collect();
+            println!(
+                "REMAP '{}' at {:.2}s len {:.3}s source {:.3}s..{:.3}s (engine {:.3}s) avg {:.4} keys {:?}",
+                c.name,
+                c.start.seconds(),
+                c.duration.seconds(),
+                c.source_in.seconds(),
+                c.source_out().seconds(),
+                c.source_time_at(c.end()).seconds(),
+                c.speed,
+                keys
+            );
+        }
+    }
+    println!("REMAP {n} clips");
+}
+
+/// The mini project with the first clip's opacity keys replaced by `keys` (Premiere's `Keyframes` text), and, when given, a Blend Mode of `blend`.
+fn with_opacity_keys(keys: &str, blend: Option<i64>) -> String {
+    let mut xml = MINI.replacen("<Keyframes>0,100.,0,0,0,0,0,0;2540160000000,0.,0,0,0,0,0,0;</Keyframes>", &format!("<Keyframes>{keys}</Keyframes>"), 1);
+    if let Some(b) = blend {
+        xml = xml
+            .replacen(
+                "<Params Version=\"1\"><Param Index=\"0\" ObjectRef=\"92\"/></Params><ID>2</ID>",
+                "<Params Version=\"1\"><Param Index=\"0\" ObjectRef=\"92\"/><Param Index=\"1\" ObjectRef=\"990\"/></Params><ID>2</ID>",
+                1,
+            )
+            .replacen(
+                "</PremiereData>",
+                &format!("\t<VideoComponentParam ObjectID=\"990\" ClassID=\"6e02e8bb-0000-0000-0000-000000000000\" Version=\"9\"><Name>Blend Mode</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,{b},0,0,0,0,0,0</StartKeyframe><ParameterID>2</ParameterID></VideoComponentParam>\n</PremiereData>"),
+                1,
+            );
+    }
+    xml
+}
+
+fn opacity_of(imp: &filmcraft_interchange::Imported) -> filmcraft_project::Param {
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    seq.video_tracks[0].items[0].effect("opacity").and_then(|e| e.params.get("opacity")).expect("opacity").clone()
+}
+
+#[test]
+fn a_bezier_key_keeps_its_handle_slopes_and_influences() {
+    // 100 to 0 over 10 s is -10 per second; handles at half that slope leave and arrive at 1/3 of the segment
+    let keys = "0,100.,5,4,0,0.33333333333333331,-5,0.25;2540160000000,0.,5,4,-5,0.5,0,0.33333333333333331;";
+    let (imp, _) = import(with_opacity_keys(keys, None).as_bytes(), Format::Prproj, None).unwrap();
+    let p = opacity_of(&imp);
+    assert_eq!(p.keyframes.len(), 2);
+    let (a, b) = (&p.keyframes[0], &p.keyframes[1]);
+    assert_eq!((a.interp, b.interp), (filmcraft_project::Interpolation::Bezier, filmcraft_project::Interpolation::Bezier));
+    assert!((a.out_speed - 0.5).abs() < 1e-9 && (b.in_speed - 0.5).abs() < 1e-9, "{} {}", a.out_speed, b.in_speed);
+    assert_eq!((a.out_influence, b.in_influence), (0.25, 0.5));
+    // so the value a quarter of the way is not the straight line's 75 and not the flat ease's 84.4
+    let mid = p.f64_at(filmcraft_time::Tick(5 * SEC / 2));
+    assert!(mid < 84.0 && mid > 75.0, "{mid}");
+}
+
+#[test]
+fn a_hold_key_holds_and_a_linear_key_stays_linear() {
+    let keys = "0,100.,4,0,0,0.16666666666666666,0,0.16666666666666666;2540160000000,0.,0,0,0,0.16666666666666666,0,0.16666666666666666;";
+    let (imp, _) = import(with_opacity_keys(keys, None).as_bytes(), Format::Prproj, None).unwrap();
+    let p = opacity_of(&imp);
+    assert_eq!(p.keyframes[0].interp, filmcraft_project::Interpolation::Hold);
+    assert_eq!(p.keyframes[1].interp, filmcraft_project::Interpolation::Linear);
+    assert_eq!(p.f64_at(filmcraft_time::Tick(9 * SEC)), 100.0, "held until the next key");
+    assert_eq!(p.keyframes[0].out_speed, 0.0, "only a bezier carries handle slopes");
+}
+
+#[test]
+fn damaged_handle_numbers_do_not_break_a_key() {
+    let keys = "0,100.,5,4,x,NaN,inf,;2540160000000,0.,5;";
+    let (imp, _) = import(with_opacity_keys(keys, None).as_bytes(), Format::Prproj, None).unwrap();
+    let p = opacity_of(&imp);
+    assert_eq!(p.keyframes.len(), 2);
+    assert!(p.f64_at(filmcraft_time::Tick(5 * SEC)).is_finite());
+}
+
+#[test]
+fn blend_mode_normal_is_translated_and_another_number_is_reported_not_guessed() {
+    let keys = "0,100.,0,0,0,0,0,0;2540160000000,0.,0,0,0,0,0,0;";
+    let (imp, report) = import(with_opacity_keys(keys, Some(18)).as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    assert_eq!(
+        seq.video_tracks[0].items[0].effect("opacity").and_then(|e| e.params.get("blend")).map(|p| p.value.clone()),
+        Some(filmcraft_project::ParamValue::Choice(0))
+    );
+    assert!(!report.mentions("blend mode"), "{report}");
+    let (_, report) = import(with_opacity_keys(keys, Some(3)).as_bytes(), Format::Prproj, None).unwrap();
+    assert!(report.mentions("blend mode"), "{report}");
+}
+
+/// The mini project with a Fast Blur (blurriness 25, vertical only) on the first clip.
+fn with_fast_blur() -> String {
+    let comp = "	<VideoFilterComponent ObjectID=\"995\" ClassID=\"d10da199-beea-4dd1-b941-ed3a78766d50\" Version=\"8\">
+		<Component Version=\"6\"><Params Version=\"1\"><Param Index=\"0\" ObjectRef=\"996\"/><Param Index=\"1\" ObjectRef=\"997\"/></Params><ID>9</ID><DisplayName>Fast Blur</DisplayName><Bypass>false</Bypass><Intrinsic>false</Intrinsic></Component>
+		<MatchName>AE.ADBE Fast Blur</MatchName>
+	</VideoFilterComponent>
+	<VideoComponentParam ObjectID=\"996\" ClassID=\"fe47129e-6c94-4fc0-95d5-c056a517aaf3\" Version=\"9\"><Name>Blurriness</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,25.,0,0,0,0,0,0</StartKeyframe><ParameterID>1</ParameterID></VideoComponentParam>
+	<VideoComponentParam ObjectID=\"997\" ClassID=\"fe47129e-6c94-4fc0-95d5-c056a517aaf3\" Version=\"9\"><Name>Blur Dimensions</Name><IsTimeVarying>false</IsTimeVarying><StartKeyframe>-91445760000000000,2,0,0,0,0,0,0</StartKeyframe><ParameterID>2</ParameterID></VideoComponentParam>
+";
+    MINI.replacen("<Component Index=\"1\" ObjectRef=\"72\"/>", "<Component Index=\"1\" ObjectRef=\"72\"/><Component Index=\"2\" ObjectRef=\"995\"/>", 1)
+        .replacen("</PremiereData>", &format!("{comp}</PremiereData>"), 1)
+}
+
+#[test]
+fn fast_blur_comes_in_as_gaussian_blur_with_its_controls() {
+    let (imp, report) = import(with_fast_blur().as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let blur = seq.video_tracks[0].items[0].effect("gaussian_blur").expect("Gaussian Blur");
+    assert_eq!(blur.params.get("blurriness").map(|p| p.value.clone()), Some(filmcraft_project::ParamValue::Float(25.0)));
+    assert_eq!(blur.params.get("dimensions").map(|p| p.value.clone()), Some(filmcraft_project::ParamValue::Choice(2)), "vertical only");
+    assert!(report.mentions("Fast Blur"), "{report}");
+    assert!(!report.mentions("not supported"), "{report}");
+}
+
+/// Where the keyframes of ordinary clips fall: inside the clip's media window (media time) or inside its length (clip time).
+#[test]
+#[ignore = "reads a local file"]
+fn real_project_key_time_domain() {
+    let path = std::env::var("PRPROJ").unwrap_or_else(|_| r"G:\REK Video Clipper Test\Project Files\Survivors test Edit.prproj".into());
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    let (imp, _) = import(&bytes, Format::Prproj, None).unwrap();
+    let (mut media_only, mut clip_only, mut both, mut neither) = (0, 0, 0, 0);
+    let mut examples = Vec::new();
+    for s in &imp.sequences {
+        let Some(seq) = imp.project.sequence(*s) else { continue };
+        for c in seq.video_tracks.iter().flat_map(|t| t.items.iter()) {
+            if c.speed != 1.0 || c.frame_hold.is_some() {
+                continue;
+            }
+            for e in c.effects.iter().filter(|e| e.effect != "time_remap" && e.effect != "graphic_text") {
+                for p in e.params.values().filter(|p| p.keyframes.len() >= 2) {
+                    for k in &p.keyframes {
+                        let in_media = k.time >= c.source_in && k.time <= c.source_in + c.duration;
+                        let in_clip = k.time >= filmcraft_time::Tick::ZERO && k.time <= c.duration;
+                        match (in_media, in_clip) {
+                            (true, true) => both += 1,
+                            (true, false) => media_only += 1,
+                            (false, true) => clip_only += 1,
+                            (false, false) => {
+                                neither += 1;
+                                if examples.len() < 5 {
+                                    examples.push(format!(
+                                        "{} {}: key {:.2}s, clip in {:.2}s len {:.2}s",
+                                        c.name,
+                                        e.effect,
+                                        k.time.seconds(),
+                                        c.source_in.seconds(),
+                                        c.duration.seconds()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("KEYS media-window only {media_only}, clip-length only {clip_only}, both {both}, neither {neither}");
+    for e in examples {
+        println!("KEYS neither: {e}");
+    }
 }
