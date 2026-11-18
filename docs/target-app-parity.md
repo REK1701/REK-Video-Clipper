@@ -1,6 +1,6 @@
 # Parity with Adobe Premiere Pro
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-10 · **Change:** major (full re-measure against Premiere Pro 2026 26.5.2; replaces the scorecard and estimate that lived in ROADMAP.md) · **Target:** Adobe Premiere Pro 2026 (26.5.2, macOS)
+> **Last reviewed:** 2026-11-17 · **Last updated:** 2026-11-17 · **Change:** minor (hand re-estimate, see the revision history; the last full re-measure was 2026-10-10: full re-measure against Premiere Pro 2026 26.5.2; replaces the scorecard and estimate that lived in ROADMAP.md) · **Target:** Adobe Premiere Pro 2026 (26.5.2, macOS)
 
 The authoritative assessment of how close FilmCraft is to Premiere Pro, and how much work is left.
 [ROADMAP.md](../ROADMAP.md) summarizes it; [gaps.md](gaps.md) lists every shortfall one at a time.
@@ -12,13 +12,13 @@ The deep checklists are [file-format-parity.md](file-format-parity.md),
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth** | **~86%** | Partly measured: menus 92% (label diff, below), effects / transitions / audio effects 100% (unit tests); the other areas are estimated |
-| **Ready for real work** | **~59%** (range 54–64%) | Estimated depth per area, combined with written weights ([formula](#three-readiness-numbers)) |
-| **Mainstream practitioner** | **~57%** | Weekly editing areas only, with written discounts ([method](#mainstream-practitioner)) |
-| **Essentials user** | **~62%** | Core features at default settings, with written discounts ([method](#essentials-user)) |
-| **Stage** | **alpha** | ~19 points and ~400–700 h from beta, and beta also needs `.prproj` import ([why](#stage)) |
-| **Remaining to beta** | **~400–700 Opus 5.5 agent-hours** | Estimated, calibrated below |
-| **Remaining to full parity** | **~1,550–2,750 Opus 5.5 agent-hours** (to ~95%: ~1,450–2,600) | Estimated; ~70% parallelizes |
+| **Feature breadth** | **~88%** | Partly measured: menus 92% (label diff, below), effects / transitions / audio effects 100% (unit tests); the other areas are estimated |
+| **Ready for real work** | **~64%** (range 58–68%) | Estimated depth per area, combined with written weights ([formula](#three-readiness-numbers)) |
+| **Mainstream practitioner** | **~61%** | Weekly editing areas only, with written discounts ([method](#mainstream-practitioner)) |
+| **Essentials user** | **~64%** | Core features at default settings, with written discounts ([method](#essentials-user)) |
+| **Stage** | **alpha** | ~14 points and ~340–580 h from beta; `.prproj` now opens, with gaps ([why](#stage)) |
+| **Remaining to beta** | **~340–580 Opus 5.5 agent-hours** | Estimated, calibrated below |
+| **Remaining to full parity** | **~1,490–2,650 Opus 5.5 agent-hours** (to ~95%: ~1,390–2,500) | Estimated; ~70% parallelizes |
 | Codebase (measured 2026-10-10) | 45 crates + 3 apps, ~343,000 lines of Rust, 2,520 `#[test]` functions, 1,098 commits, 268 merged PRs, 69 authors | `git`, `gh`, `grep` |
 
 The previous estimate (2026-10-05) was breadth ~87%, ready ~50–60%, and "~210–325 agent-hours to
@@ -115,7 +115,7 @@ agent-hours to close the area to Premiere, sequential.
 | Colour | 8% | ~90% | ~70% | 40–70 | Lumetri complete incl. scopes, LUTs, colour management, HDR export. Lumetri on the GPU covers basic, creative and vignette only; HDR-aware Lumetri maths, macOS EDR display, D-Log M; a Lumetri report (#628) | |
 | Graphics, titles, captions | 8% | ~85% | ~65% | 50–90 | Text engine with shaping and bidi, shapes, gradients (#514), our `.fcgt` templates (`.mogrt` refused by design), rolls / crawls, all caption formats. Arabic titles reported broken (#395); no 608/708 embedding in the video stream; speech-to-text off in release builds | |
 | Export and delivery | 8% | ~80% | ~68% | 60–110 | H.264 (own encoder), HEVC through hardware only, ProRes, DNxHR, APV, MXF OP1a / OP-Atom, image sequences, GIF, WAV / AIFF, presets, queue, GPU export rendering (#421). Missing: AV1, MPEG-2 / DVD / Blu-ray, DCP, JPEG 2000 / XS MXF, AS-10 / AS-11, XDCAM HD, EXR / DPX / Targa sequences, MP3, AAC-only audio, ProRes 4444 in the UI (#342), interlaced, smart render; bitrate target missed (#371) | [file-format-parity.md](file-format-parity.md) |
-| Project files and interchange | 8% | ~70% | ~45% | 90–160 | `.fcproj` with migrations, auto-save, recovery; FCP7 XML, FCPXML, AAF, OMF, EDL, OTIO, ALE. **Premiere's own `.prproj` cannot be opened** (the main beta blocker); AAF / OMF never validated in Media Composer / Pro Tools; XML import of a Premiere sequence took 97 s (#461) | [file-format-parity.md](file-format-parity.md) |
+| Project files and interchange | 8% | ~75% | ~60% | 50–100 | `.fcproj` with migrations, auto-save, recovery; FCP7 XML, FCPXML, AAF, OMF, EDL, OTIO, ALE. **Premiere's own `.prproj` opens** (2026-11-17: sequences, effects, titles, masks; curves / wheels / HSL, variable speed, blend modes and keyframe shapes are not mapped yet); AAF / OMF never validated in Media Composer / Pro Tools; XML import of a Premiere sequence took 97 s (#461) | [file-format-parity.md](file-format-parity.md) |
 | Preferences and project management | 4% | ~80% | ~65% | 20–40 | 16 Settings categories, most wired; Project Manager, proxies, Link Media; Media Manager limits (#411); images as proxies (#451) | |
 | **Features, weighted** | 100% | **~86%** | **~65%** | **740–1,290** | | |
 
@@ -170,9 +170,9 @@ Evidence for the cross-cutting rows:
 
 | Audience | Ready % | Opus 5.5 agent wall-clock hours to ~95% | Work that dominates |
 |---|---|---|---|
-| Full target (ready for real work) | ~59% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
-| Mainstream practitioner | ~57% | ~500–850 (~65% parallelizes) | `.prproj` import (60–120), UI fidelity (120–200), stability and PR CI (40–80), 10-bit / 4:2:2 camera decode (30–50), playback / hardware (60–100), import and export gaps (60–100) |
-| Essentials user | ~62% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel / older macOS (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
+| Full target (ready for real work) | ~64% | ~1,390–2,500 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
+| Mainstream practitioner | ~61% | ~440–730 (~65% parallelizes) | `.prproj` gaps (20–40), UI fidelity (120–200), stability and PR CI (40–80), 10-bit / 4:2:2 camera decode (30–50), playback / hardware (60–100), import and export gaps (60–100) |
+| Essentials user | ~64% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel / older macOS (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
 
 Hours per audience are calibrated like the rest (one hardware backend ~3–5 h, one encoder ~4–8 h, a
 whole-interface language ~4–8 h, ~4–5 h per breadth point, depth work ~1.5–2× that). The
@@ -228,13 +228,13 @@ Discounts for what still stops real work:
 - **Stability on real machines ×0.92:** current macOS on Apple silicon is solid, but launch
   crashes on macOS 12, Intel UHD and Windows 11 (#468, #512, #380, #582, #687), and no CI runs the
   tests on pull requests.
-- **File exchange with Premiere users ×0.88:** `.prproj` does not open (colleagues send
+- **File exchange with Premiere users ×0.88 (2026-11-10 and earlier; ×0.94 after the `.prproj` importer of 2026-11-17):** `.prproj` did not open (colleagues send
   projects, not XML); AAF / OMF never validated in Avid / Pro Tools; FCP7 XML / OTIO do work.
 
 74.8 × 0.90 × 0.92 × 0.88 = **54.5% ≈ ~55%.** It is not higher than the full number, unlike most
 Craft apps: the parts the mainstream number leaves out (plugins, AI, localization) weigh only
 ~12% in the full number, while the three discounts hit exactly what a working editor meets every
-week. Raising it means fixing [G2](gaps.md#g2-premieres-prproj-cannot-be-opened),
+week. Raising it means fixing [G2](gaps.md#g2-premieres-prproj-opens-with-gaps),
 [G3](gaps.md#g3-10-bit-and-422-camera-media-needs-hardware),
 [G4](gaps.md#g4-crashes-at-start-up-and-no-test-ci-on-pull-requests) and
 [G8](gaps.md#g8-ui-fidelity-monitor-handles-effect-controls-docking).
@@ -298,8 +298,8 @@ niche requests among the bug reports about two to one, and nobody reports having
 **Alpha.** It passes the core-workflow gate ([roadmap.md](roadmap.md#alpha-gate): all six of Premiere's core daily workflows work end to end on macOS and the project saves and reopens). Core workflows run end to end (import, edit, trim, colour, mix, caption, deliver,
 round-trip through XML / AAF), but ready-for-real-work is ~56%, below the ~75% beta bar, and the
 standard's beta condition "opens and saves the target's main format reliably" fails outright:
-FilmCraft cannot open a `.prproj` (it reads Premiere's FCP7 XML / AAF / OTIO exports instead).
-Distance to beta: ~19 points of ready-for-real-work plus `.prproj` import, ~400–700 agent-hours:
+FilmCraft could not open a `.prproj` on 2026-10-10; REK Video Clipper does since 2026-11-14, with gaps (G2). The table below is the 2026-10-10 estimate; its `.prproj` row has since fallen from 60–120 h to 20–40 h.
+Distance to beta (2026-10-10): ~19 points of ready-for-real-work plus `.prproj` import, ~400–700 agent-hours:
 
 | To reach beta | Hours |
 |---|---|
@@ -354,6 +354,8 @@ control surfaces), and validation in Avid Media Composer / Pro Tools.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-18 | minor | `.prproj` import finished except blend modes (Normal only), Dynamic Link and third-party plugins: variable speed (the engine plays speed ramps now), keyframe handle slopes, HSL Secondary, Fast Blur, title gradients and rectangles. Project files and interchange ~60 -> ~65%; G2 remaining 10–25 h. The headline readiness numbers are left as they were (a hand estimate, not re-run) |
+| 2026-11-17 | minor | Hand re-estimate after the REK Video Clipper work since 2026-10-28 (not recomputed through the written formula; no Premiere-side measurement): ready ~59% -> ~64% (58–68%), mainstream ~57% -> ~61%, essentials ~62% -> ~64%, breadth ~86% -> ~88%. Moved: project files and interchange ~45 -> ~60% (a Premiere `.prproj` importer: sequences, tracks, clips, speed, transitions, Motion / Opacity / Volume, Lumetri basics, legacy titles as editable text, Opacity masks with path, keys, feather, opacity, expansion and inversion; it reports what it skipped), effects ~62 -> ~65% (Rolling Shutter Repair; masks on import), media ~62 -> ~64% (QuickTime PNG video with alpha; hardware encode on AMD / Media Foundation; GPU choice and a render report in Media Converter Lite), stability on Windows (no helper processes; window layouts restore across several screens). Still open on import: Lumetri curves / wheels / HSL (readable, not yet mapped), variable speed, blend modes, keyframe curve shapes, Dynamic Link `.aep`, third-party plugins. Unchanged and still dominant: plugin hosting (~5%), AI (~25%), localization (~35%), camera RAW, and no frame-by-frame comparison with Premiere ([G1](gaps.md#g1-nothing-compares-our-output-with-premieres)). The menu, effect and transition checks of `cargo xtask parity` were not re-measured: the tool needs Premiere reference lists (`plan/premiere/*.json`) that are not on this machine; ours are 412 menu items, and the three catalogue tests (video effects 93/93, audio effects 53/53, video transitions 84/84) still pass |
 | 2026-10-28 | minor | Readiness re-assessed by hand after the REK Video Clipper work since 2026-10-10 (not recomputed through the written formula, so the ranges are wider): ready ~56% -> ~59% (54–64%), mainstream ~55% -> ~57%, essentials ~60% -> ~62%. Moved: editing ~70 -> ~72% (Source monitor edits write back to the Timeline clip, slip by dragging the marked range, sequence-from-sequence "Comp" with identical settings, multi-clip Project menus), effects ~60 -> ~62% (adjustment layers and Lumetri Sharpen on the GPU, in playback and export), media ~60 -> ~62% (hardware NVDEC decode of Sony 4:2:2 HEVC), audio ~65 -> ~68% (track types follow the master, per-track type, Audio Channels on several clips), export ~65 -> ~68% (GPU compositing in export, hardware H.264 proxies: NVENC 38 s / AMF 58 s against ~350 s for x264 on a 122 s clip), hardware ~45 -> ~55%, performance ~55 -> ~62% (12 frame workers, time-based look-ahead, Source monitor on the GPU, multi-layer playback). Unchanged and still dominant: `.prproj` import, plugin hosting, camera RAW, UI fidelity, 4K60 ProRes in the Source monitor (~45–55 fps) |
 | 2026-10-10 | minor | Readiness table: hours to ~95% for each audience (full ~1,450–2,600, mainstream ~500–850, essentials ~180–350); full number confirmed as an additive weighted sum (no change) |
 | 2026-10-10 | minor | Added the three readiness numbers: full ready-for-real-work formula written out (~55% -> ~56%, same inputs, now computed rather than rounded down), mainstream practitioner ~55% and essentials user ~60% with written weights and discounts, and counted user evidence (31 people praising, 0 switch reports, ~64 core-path vs ~29 niche open bugs) |

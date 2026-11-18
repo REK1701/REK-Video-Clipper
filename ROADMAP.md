@@ -3,7 +3,7 @@
 - UI.6: Compact Source and Program monitors separate timecodes from view settings and retain Source drag choices. Transport controls use the shared toolbar sizing helper, with overflow actions in an operable More menu and a scrolling fallback at tiny widths.
 - UI.3: Panel tabs, edge splits, tab reordering and floating groups use the shared docking model and drop resolver. Floating geometry is saved with named workspaces while legacy layout JSON remains readable. Dock dividers use bounded shared geometry and keyboard-accessible resize handles. Tools and dock tabs expose actual widget focus, paint focus outlines, and support keyboard traversal/activation. Control input reaches focused widgets in background windows; optional input isolation supports unattended validation. Existing workspace trees and saved layout formats are retained.
 
-**Stage: alpha** · next: beta, ~19 points of ready-for-real-work and ~400–700 h away, plus opening Premiere's `.prproj` ([why](docs/target-app-parity.md#stage); passes the [core-workflow gate](docs/roadmap.md#alpha-gate))
+**Stage: alpha** · next: beta, ~14 points of ready-for-real-work and ~340–580 h away; Premiere's `.prproj` now opens, with gaps listed in [gaps.md G2](docs/gaps.md#g2-premieres-prproj-opens-with-gaps) ([why](docs/target-app-parity.md#stage); passes the [core-workflow gate](docs/roadmap.md#alpha-gate))
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-28 · **Change:** minor (readiness re-assessed after the REK Video Clipper playback, GPU and Source monitor work) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
@@ -16,15 +16,15 @@ Progress toward parity with Adobe Premiere Pro. This page is the summary; the de
 
 | | Value | How |
 |---|---|---|
-| **Feature breadth** | **~86%** | Does each Premiere feature exist? Menus 92% (measured: label diff against Premiere 26.5.2's menu dump), effects / transitions / audio effects 100% (measured by tests), other areas estimated |
-| **Ready for real work** | **~59%** (54–64%) | How close FilmCraft is to replacing Premiere for an editor on real projects: depth, correctness, file compatibility, speed, stability, ecosystem. Estimated depth per area, combined by a [written formula](docs/target-app-parity.md#three-readiness-numbers) |
-| **Mainstream practitioner** | **~57%** | A typical professional editor's weekly work only, discounted ×0.90 interaction, ×0.92 stability, ×0.88 file exchange with Premiere users ([method](docs/target-app-parity.md#mainstream-practitioner)) |
-| **Essentials user** | **~62%** | Import, cut, title, music, export at default settings, discounted ×0.88 launch / stability, ×0.90 discoverability, ×0.95 opening files people send ([method](docs/target-app-parity.md#essentials-user)) |
-| **To beta** | **~400–700 Opus 5.5 agent-hours** | Estimated, calibrated from this repo's PR history |
-| **To full parity** | **~1,550–2,750 agent-hours** | ~70% parallelizes; plugins, AI models, native-speaker review and some hardware need a human |
+| **Feature breadth** | **~88%** | Does each Premiere feature exist? Menus 92% (measured: label diff against Premiere 26.5.2's menu dump), effects / transitions / audio effects 100% (measured by tests), other areas estimated |
+| **Ready for real work** | **~64%** (58–68%) | How close FilmCraft is to replacing Premiere for an editor on real projects: depth, correctness, file compatibility, speed, stability, ecosystem. Estimated depth per area, combined by a [written formula](docs/target-app-parity.md#three-readiness-numbers) |
+| **Mainstream practitioner** | **~61%** | A typical professional editor's weekly work only, discounted ×0.90 interaction, ×0.92 stability, ×0.88 file exchange with Premiere users ([method](docs/target-app-parity.md#mainstream-practitioner)) |
+| **Essentials user** | **~64%** | Import, cut, title, music, export at default settings, discounted ×0.88 launch / stability, ×0.90 discoverability, ×0.95 opening files people send ([method](docs/target-app-parity.md#essentials-user)) |
+| **To beta** | **~340–580 Opus 5.5 agent-hours** | Estimated, calibrated from this repo's PR history |
+| **To full parity** | **~1,490–2,650 agent-hours** | ~70% parallelizes; plugins, AI models, native-speaker review and some hardware need a human |
 | Code (measured) | 45 crates, ~343k lines of Rust, 2,520 tests, 268 merged PRs, 69 authors | `git`, `gh`, `grep` |
 
-The readiness figures were re-assessed on 2026-10-28 by hand (area depths adjusted, not recomputed through the written formula); the ranges are wider than the 2026-10-10 measure for that reason. See the revision history in [docs/target-app-parity.md](docs/target-app-parity.md#revision-history).
+The readiness figures were re-assessed again on 2026-11-17 by hand, after the Premiere project importer (with masks and titles), Rolling Shutter Repair and the Windows hardware work; no Premiere-side measurement was made and the menu / effect / transition checks were not re-run (they need Premiere reference lists that are not on this machine; see the revision history in [docs/target-app-parity.md](docs/target-app-parity.md#revision-history)). Before that, they were re-assessed on 2026-10-28 by hand (area depths adjusted, not recomputed through the written formula); the ranges are wider than the 2026-10-10 measure for that reason. See the revision history in [docs/target-app-parity.md](docs/target-app-parity.md#revision-history).
 
 Two numbers, because they answer different questions. The gap between them is the work that
 matters most now: breadth is nearly done, depth is not.
@@ -33,9 +33,9 @@ matters most now: breadth is nearly done, depth is not.
 
 | Audience | Ready % | Opus 5.5 agent wall-clock hours to ~95% | Work that dominates |
 |---|---|---|---|
-| Full target (ready for real work) | ~59% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
-| Mainstream practitioner | ~57% | ~500–850 (~65% parallelizes) | `.prproj` import (60–120), UI fidelity (120–200), stability and PR CI (40–80), 10-bit / 4:2:2 camera decode (30–50), playback / hardware (60–100), import and export gaps (60–100) |
-| Essentials user | ~62% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel / older macOS (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
+| Full target (ready for real work) | ~64% | ~1,390–2,500 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
+| Mainstream practitioner | ~61% | ~440–730 (~65% parallelizes) | `.prproj` gaps (20–40), UI fidelity (120–200), stability and PR CI (40–80), 10-bit / 4:2:2 camera decode (30–50), playback / hardware (60–100), import and export gaps (60–100) |
+| Essentials user | ~64% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel / older macOS (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
 
 Method and calibration: [docs/target-app-parity.md](docs/target-app-parity.md#three-readiness-numbers).
 
@@ -99,7 +99,7 @@ Also shipped: Ukrainian (menus only, 10%). Detail: [docs/localization-parity.md]
 Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/gaps.md](docs/gaps.md).
 
 1. **No launch crashes, and CI on pull requests** (macOS 12, Intel UHD, Windows 11 reports; no workflow runs the tests today). 40–80 h.
-2. **Open Premiere's `.prproj`**, the beta blocker. 60–120 h.
+2. **Finish Premiere's `.prproj` import** (it opens now, with grades, retiming, titles and masks; blend modes beyond Normal, Dynamic Link compositions and third-party plugins remain). 10–25 h.
 3. **10-bit / 4:2:2 camera media without hardware** (H.264 High 10 / 4:2:2, HEVC 4:2:2; #626). 30–50 h.
 4. **Measure fidelity against Premiere** and add `cargo xtask parity`. 50–90 h.
 5. **Real-world media corpus and workflow acceptance tests.** 40–70 h.

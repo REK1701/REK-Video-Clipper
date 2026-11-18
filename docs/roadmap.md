@@ -14,7 +14,7 @@ There is no `cargo xtask scorecard` or `cargo xtask parity` yet ([G7](gaps.md#g7
 In order. Each item links to its gap entry, which says what "done" means.
 
 1. **Stop launch crashes and add pull-request CI** ([G4](gaps.md#g4-crashes-at-start-up-and-no-test-ci-on-pull-requests)): `cargo xtask ci` on macOS, Windows and Linux for every PR; old-macOS and Intel-GPU start-up. 40–80 h.
-2. **Open `.prproj`** ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)): the beta blocker. 60–120 h.
+2. **Finish `.prproj`** ([G2](gaps.md#g2-premieres-prproj-opens-with-gaps)): it opens now (2026-11-18), with grades, retiming, titles and masks; blend modes beyond Normal, Dynamic Link compositions and third-party plugins remain. 10–25 h.
 3. **10-bit / 4:2:2 camera media in software** ([G3](gaps.md#g3-10-bit-and-422-camera-media-needs-hardware)). 30–50 h.
 4. **Fidelity harness against Premiere** ([G1](gaps.md#g1-nothing-compares-our-output-with-premieres)) and **`cargo xtask parity`** ([G7](gaps.md#g7-no-measured-parity-tool-in-ci)): turns estimates into measurements. 50–90 h.
 5. **Real-world media corpus and workflow tests** ([G6](gaps.md#g6-no-real-world-media-corpus-or-workflow-acceptance-tests)). 40–70 h.
@@ -49,7 +49,7 @@ Beta = ready for real work ≥ ~75% and `.prproj` opens reliably ([target-app-pa
 | # | Milestone | Status | Est. |
 |---|---|---|---|
 | B1 | PR CI on three OSs + launch-crash fixes | ⬜ | 40–80 |
-| B2 | `.prproj` import (sequences, clips, transitions, markers, bins, common effect parameters) | ⬜ | 60–120 |
+| B2 | `.prproj` import (sequences, clips, transitions, markers, bins, common effect parameters) | 🟨 opens; gaps in G2 | 10–25 |
 | B3 | Camera media: H.264 High 10 / 4:2:2, HEVC 4:2:2, multi-track audio confirmed (E-AC-3 #788 and AVI #650 done) | 🟡 (multi-stream audio #361) | 50–90 |
 | B4 | Fidelity harness + `cargo xtask parity` + media corpus + workflow tests | ⬜ | 90–160 |
 | B5 | Hardware: zero-copy, more GPU effects, Windows vendor encoders, VideoToolbox Main 10 | 🟡 | 60–100 |

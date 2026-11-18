@@ -13,7 +13,7 @@ only). "Tested" names the evidence.
 
 | Format | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
-| **Premiere project `.prproj`** | native | yes (bins, media, sequences, tracks, clips, speed, transitions, links, markers, Motion, Opacity, Volume, Lumetri sliders; not curves, wheels, HSL, titles) | **no** | `tests/it/prproj.rs`, a real 6-sequence project compared with its XML export | **50%** ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)) |
+| **Premiere project `.prproj`** | native | yes (bins, media, sequences, tracks, clips, speed, transitions, links, markers, Motion, Opacity, Volume, Lumetri sliders, curves, wheels and HSL, legacy titles as editable text and shapes, Rolling Shutter Repair, Fast Blur, Opacity masks, variable speed, keyframe shapes; not blend modes other than Normal, Dynamic Link comps, third-party plugins) | **no** | `tests/it/prproj.rs`, a real 6-sequence project compared with its XML export | **75%** ([G2](gaps.md#g2-premieres-prproj-opens-with-gaps)) |
 | Our project `.fcproj` | — | yes, schema migrations | yes, atomic, auto-save, recovery journal | migration tests | — |
 | FCP7 XML (`xmeml`) | read + write | yes | yes | round-trip tests; Premiere-exported XML slow (#461) | 75% |
 | FCPXML | read (via XtoCC) | yes | yes | round-trip tests | 80% |

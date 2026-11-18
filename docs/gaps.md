@@ -15,7 +15,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | # | Gap | Kind | Blocks beta | Estimate |
 |---|---|---|---|---|
 | G1 | Nothing compares our output with Premiere's | measurement | no, but every ready number depends on it | 40–70 h |
-| G2 | Premiere's `.prproj` cannot be opened | file format | **yes** | 60–120 h |
+| G2 | Premiere's `.prproj` opens with gaps | file format | no | 10–25 h |
 | G3 | 10-bit and 4:2:2 camera media needs hardware | codec | yes | 30–50 h |
 | G4 | Crashes at start-up, and no test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
@@ -50,17 +50,29 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   from one command; Premiere output stays local in `plan/premiere/` (gitignored). Owner runs
   Premiere (installed). **40–70 h.** Doc: [target-app-parity.md](target-app-parity.md).
 
-## G2. Premiere's `.prproj` cannot be opened
+## G2. Premiere's `.prproj` opens with gaps
 
-- **Missing:** import of Premiere project files. `grep -ri prproj crates apps` finds nothing.
-  Today an editor must export FCP7 XML, AAF or OTIO from Premiere first, losing bins, effects and
-  most metadata; there is no "Selection as Premiere Project" export either.
-- **Impact:** the beta bar requires opening the target's main format; every switching editor's
-  existing work is behind this.
+- **Done (REK Video Clipper, `crates/interchange/src/prproj*.rs`):** a Premiere project opens: sequences, tracks,
+  clips, speed, transitions, Motion / Opacity / Volume, Lumetri (sliders, curves, colour wheels and HSL Secondary),
+  Rolling Shutter Repair, Fast Blur (as Gaussian Blur), **variable speed** (a remap curve becomes speed keys on Time
+  Remapping, which the engine now plays as a speed ramp: `project/src/speed_ramp.rs`), **keyframe shapes** (linear, hold
+  and bezier with handle slopes and influences, on single-value parameters), legacy titles as editable text clips (text, font,
+  size, alignment, position, fill, a four-corner fill as a top to bottom ramp, outlines, shadow) with their rectangles (a
+  letterbox is two) as shape layers, and Opacity masks (path with keys, feather, opacity, expansion, inversion, bypass).
+  Each thing that was not imported is reported once.
+- **Missing:** Opacity blend modes other than Normal (Premiere stores Normal as 18 in a list order that nothing here
+  documents; the others are reported, not guessed: one project with every mode on a clip would give the whole list),
+  bezier handles on point parameters (Position, Anchor: they come in linear), title bevels and textures, ellipse /
+  polygon / path shapes in titles, Dynamic Link `.aep` comps (come in offline), third-party plugins (Colorista, Looks,
+  Film), speed curves with a freeze or a reverse (the clip keeps its average speed), and the picture of HSL Secondary keys
+  that were actually picked (the layout is Effect Craft's; the projects seen never picked one). Checked against the
+  real project: key times are media time (91 keys fit only the media window, 18 only the clip length). Not yet checked by
+  eye: mask feather and expansion are taken as pixels 1:1. There is still no "Selection as Premiere Project" export.
+- **Impact:** a switching editor's projects open with their grades, retiming, titles and masks; what differs is listed above.
 - **Approach:** `.prproj` is gzip-compressed XML. Clean-room from projects we author ourselves in
   Premiere (the owner has `plan/premiere/fixtures/filmcraft_ref.prproj`): sequences, tracks, clips,
   in/out, speed, transitions, markers, bins, labels, then the common effect parameters (Motion,
-  Opacity, Lumetri basic, Volume). Report what was not imported. Export later. **60–120 h.**
+  Opacity, Lumetri basic, Volume). Report what was not imported. Export later. **Remaining: 10–25 h** (was 60–120 h).
   Doc: [file-format-parity.md](file-format-parity.md).
 
 ## G3. 10-bit and 4:2:2 camera media needs hardware
@@ -358,6 +370,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-18 | minor | G2: variable speed (speed ramps in the engine too), keyframe shapes with handle slopes, HSL Secondary, Fast Blur, title gradients and rectangles; remaining 10–25 h; blend mode order still unknown beyond Normal |
+| 2026-11-17 | minor | G2: `.prproj` import exists (sequences, effects, legacy titles, Opacity masks); the gap shrinks from 60–120 h to 20–40 h and no longer blocks beta |
 | 2026-10-10 | major | Created from ROADMAP.md's "Where we are lacking" (2026-10-05); re-ranked against Premiere 26.5.2 and the 188 open issues; added `.prproj`, 10-bit / 4:2:2 camera decode, launch crashes and missing PR CI, localization, delivery formats |
 | 2026-10-12 | minor | G10: MP1 (`A_MPEG/L1`) in Matroska imports (#1402) |
 | 2026-10-12 | minor | G10: OpenEXR PXR24 import |
