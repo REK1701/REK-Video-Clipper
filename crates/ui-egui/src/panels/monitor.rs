@@ -51,7 +51,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     let controls_h = if cinema { 0.0 } else { 28.0 + 24.0 + 15.0 + 36.0 + if stacked_controls { 26.0 } else { 0.0 } + source_drag_h };
     // the Source monitor names the clip it has open in a strip above the picture
     let name_h = if which == Which::Source { NAME_H } else { 0.0 };
-    let video_area = if cinema { rect } else { Rect::from_min_max(rect.min + vec2(14.0, 14.0 + name_h), pos2(rect.max.x - 14.0, rect.max.y - controls_h)) };
+    // (2 px more under the picture, so its frame stays clear of the timecode row)
+    let video_area =
+        if cinema { rect } else { Rect::from_min_max(rect.min + vec2(14.0, 14.0 + name_h), pos2(rect.max.x - 14.0, rect.max.y - controls_h - 2.0)) };
     // the Source monitor's time ruler starts at `origin` (a subclip restricted to its range)
     let mut origin = Tick::ZERO;
     let (target, frame_size, rate, time, duration, drop_frame, mark_in, mark_out, name) = match which {
@@ -308,7 +310,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 || (which == Which::Source && app.ui.focused == crate::dock::PanelKind::Source);
             let border = if is_focus { t.go_fill } else { t.track_target };
             let frame = pic.expand(6.0);
-            ui.painter().rect_stroke(frame, 16.0, Stroke::new(3.0, border), egui::StrokeKind::Outside);
+            ui.painter().rect_stroke(frame, 16.0, Stroke::new(5.0, border), egui::StrokeKind::Outside);
         }
         if let Some(ra) = ref_area {
             // the reference frame (CPU path)
