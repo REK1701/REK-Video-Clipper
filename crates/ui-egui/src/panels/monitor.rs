@@ -302,16 +302,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         if let Some(tex) = shown {
             ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        // REK media frame: one continuous rounded border (teal when this monitor has focus) and a
-        // small indigo accent cap on its top edge.
+        // REK media frame: one continuous rounded border (teal when this monitor has focus).
         if !compare {
             let is_focus = (which == Which::Program && app.ui.focused == crate::dock::PanelKind::Program)
                 || (which == Which::Source && app.ui.focused == crate::dock::PanelKind::Source);
             let border = if is_focus { t.go_fill } else { t.track_target };
             let frame = pic.expand(6.0);
             ui.painter().rect_stroke(frame, 16.0, Stroke::new(3.0, border), egui::StrokeKind::Outside);
-            let cap = Rect::from_min_size(pos2(frame.min.x + 28.0, frame.min.y - 6.0), vec2(72.0, 6.0));
-            ui.painter().rect_filled(cap, 3.0, t.btn_fill);
         }
         if let Some(ra) = ref_area {
             // the reference frame (CPU path)
