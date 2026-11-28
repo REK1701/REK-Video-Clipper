@@ -252,7 +252,10 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                 ex.location = v;
             }
         });
-        // Preset: favourites, then every preset by category, then More presets…
+        // Preset: the presets for the format chosen below (favourites, then by category), then More presets… (the Preset Manager
+        // lists every preset)
+        let offered: Vec<_> = all_presets.iter().filter(|p| filmcraft_engine::export::format_menu::same_line(&p.settings, &ex.settings)).collect();
+        let favs: Vec<&String> = favs.iter().filter(|f| offered.iter().any(|p| p.name == **f)).collect();
         row(ui, &t, tl!("Preset"), |ui| {
             let r = craft_ui::ComboBox::from_id_salt("export.preset").selected_text(crate::i18n::t(&ex.preset)).width(ui.available_width() - 4.0).show_ui(
                 ui,
@@ -260,14 +263,17 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                     if !favs.is_empty() {
                         ui.label(egui::RichText::new(tl!("Favorites")).color(t.text_dim).size(11.0));
                         for f in &favs {
-                            if ui.selectable_label(*f == ex.preset, crate::i18n::t(f)).clicked() {
-                                chosen_preset = Some(f.clone());
+                            if ui.selectable_label(**f == ex.preset, crate::i18n::t(f)).clicked() {
+                                chosen_preset = Some((*f).clone());
                             }
                         }
                         ui.separator();
                     }
+                    if offered.is_empty() {
+                        ui.label(egui::RichText::new(tl!("No presets for this format")).color(t.text_dim).size(11.0));
+                    }
                     let mut cat = String::new();
-                    for p in &all_presets {
+                    for p in &offered {
                         if p.category != cat {
                             cat = p.category.clone();
                             ui.label(egui::RichText::new(crate::i18n::t(&cat)).color(t.text_dim).size(11.0));

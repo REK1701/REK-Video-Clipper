@@ -1,6 +1,11 @@
-//! Built-in export presets. These are FilmCraft's own functional definitions (names, sizes and
-//! bitrates chosen by us for common delivery targets); no preset files from any other product are
-//! used. User presets live in the engine (`<data dir>/export-presets.json`).
+//! Built-in export presets: FilmCraft's own functional definitions (names, sizes and bitrates
+//! chosen by us for common delivery targets), then REK's list (`rek_presets.json`: the owner's own
+//! presets, and ones whose settings the owner had taken from Media Encoder 2022's presets; see
+//! `docs/rek-presets-from-downloader.md`). No preset files or text from any other product are
+//! included. User presets live in the engine (`<data dir>/export-presets.json`).
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use filmcraft_time::FrameRate;
 use serde::{Deserialize, Serialize};
@@ -117,8 +122,53 @@ fn p(name: &str, category: &str, description: &str, settings: ExportSettings) ->
     ExportPreset { name: name.into(), category: category.into(), description: description.into(), settings, builtin: true }
 }
 
-/// Every built-in preset, in browser order.
+/// Every built-in preset, in browser order: the ones defined here, then REK's list (`rek_presets.json`).
 pub fn builtin_presets() -> Vec<ExportPreset> {
+    all_builtins().to_vec()
+}
+
+/// A built-in preset by name ([`preset_key`] comparison).
+pub fn find_builtin(name: &str) -> Option<ExportPreset> {
+    let k = preset_key(name);
+    all_builtins().iter().find(|p| preset_key(&p.name) == k).cloned()
+}
+
+/// The list is made once: the Export tab asks for it every frame.
+fn all_builtins() -> &'static [ExportPreset] {
+    static ALL: OnceLock<Vec<ExportPreset>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all = own_presets();
+        let mut keys: HashSet<String> = all.iter().map(|p| preset_key(&p.name)).collect();
+        // a name one of the presets above already has is left out
+        all.extend(rek_presets().into_iter().filter(|p| keys.insert(preset_key(&p.name))));
+        // each category together, in the order the categories first appear (both lists have "Image Sequence")
+        let mut order: Vec<String> = Vec::new();
+        for p in &all {
+            if !order.contains(&p.category) {
+                order.push(p.category.clone());
+            }
+        }
+        all.sort_by_key(|p| order.iter().position(|c| *c == p.category));
+        all
+    })
+}
+
+/// REK's presets, the same list REK Video Downloader and REK Media Converter Lite carry, as a preset file. Converter Lite's
+/// `export_clipper_presets` test writes it; presets only ffmpeg can write (MPEG-2, CineForm) are not in it.
+pub fn rek_presets() -> Vec<ExportPreset> {
+    #[derive(Deserialize)]
+    struct File {
+        presets: Vec<ExportPreset>,
+    }
+    // a test holds the file to parsing: should it not, the program still starts, without these
+    let mut presets = serde_json::from_str::<File>(include_str!("rek_presets.json")).map(|f| f.presets).unwrap_or_default();
+    for p in &mut presets {
+        p.builtin = true;
+    }
+    presets
+}
+
+fn own_presets() -> Vec<ExportPreset> {
     let ms = "Match Source";
     let web = "Web & Social";
     let bc = "Broadcast";
@@ -250,8 +300,45 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
     ]
 }
 
-/// A built-in preset by name ([`preset_key`] comparison).
-pub fn find_builtin(name: &str) -> Option<ExportPreset> {
-    let k = preset_key(name);
-    builtin_presets().into_iter().find(|p| preset_key(&p.name) == k)
+#[cfg(test)]
+mod rek_tests {
+    use super::*;
+
+    #[test]
+    fn the_rek_list_is_all_there_under_its_own_names() {
+        let file = rek_presets();
+        assert_eq!(file.len(), 189);
+        assert_eq!(file.iter().filter(|p| p.category == "REK Presets").count(), 11);
+        assert_eq!(builtin_presets().len(), own_presets().len() + file.len(), "none shares a name with another");
+        for p in &file {
+            let found = find_builtin(&p.name).unwrap_or_else(|| panic!("{}", p.name));
+            assert_eq!((found.name.as_str(), found.builtin, &found.category), (p.name.as_str(), true, &p.category));
+            assert!(!p.category.is_empty() && !p.description.is_empty() && p.settings.path.is_empty(), "{}", p.name);
+        }
+        // a category's presets are together (the Preset menu writes each heading once)
+        let all = builtin_presets();
+        let mut headings: Vec<&str> = all.iter().map(|p| p.category.as_str()).collect();
+        headings.dedup();
+        assert_eq!(headings.len(), headings.iter().collect::<HashSet<_>>().len(), "{headings:?}");
+    }
+
+    #[test]
+    fn every_preset_is_offered_under_a_line_of_the_format_menu() {
+        use crate::format_menu::{FORMAT_MENU, apply, entry_of, same_line};
+        for p in builtin_presets() {
+            let line = entry_of(&p.settings).unwrap_or_else(|| panic!("{}: on no Format menu line", p.name));
+            // as the Export tab has it after that line is chosen
+            let mut chosen = ExportSettings { format: p.settings.format, ..Default::default() };
+            apply(line, &mut chosen);
+            assert!(same_line(&p.settings, &chosen), "{}", p.name);
+        }
+        let on = |name: &str| {
+            let mut s = ExportSettings::default();
+            apply(FORMAT_MENU.iter().find(|e| e.name == name).expect("a menu line"), &mut s);
+            builtin_presets().into_iter().filter(|p| same_line(&p.settings, &s)).map(|p| p.name).collect::<Vec<_>>()
+        };
+        let prores = on("QuickTime / MOV ProRes");
+        assert!(prores.iter().any(|n| n == "Apple ProRes 422 LT (REK)") && !prores.iter().any(|n| n == "YouTube 1080p Full HD"), "{prores:?}");
+        assert!(on("MXF OP1a / ProRes").iter().all(|n| !prores.contains(n)));
+    }
 }

@@ -99,6 +99,15 @@ pub fn entry_of(settings: &ExportSettings) -> Option<&'static MenuEntry> {
     })
 }
 
+/// Whether `preset` writes what the Format menu line of `current` writes: what the Preset menu offers once a format is chosen.
+/// (Settings on no menu line are compared by format.)
+pub fn same_line(preset: &ExportSettings, current: &ExportSettings) -> bool {
+    match entry_of(current) {
+        Some(line) => entry_of(preset).is_some_and(|p| p.name == line.name),
+        None => preset.format == current.format,
+    }
+}
+
 /// Put the line's format and secondary choices into `settings` (a format switch starts from that format's defaults, keeping what
 /// the caller keeps; the caller does that).
 pub fn apply(entry: &MenuEntry, settings: &mut ExportSettings) {

@@ -35,9 +35,9 @@ pub fn models_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Speech models that ship with the program: a `models` folder beside it (the installer puts one in the install
-/// folder) or, in a dev build, the repo's `Installer\payload\models`. Used where they are, never copied.
+/// folder) or, in a dev build, the repo's `Installer Build Files\payload\models`. Used where they are, never copied.
 pub fn bundled_models_dir() -> Option<std::path::PathBuf> {
-    rek_clipper::paths::find_beside_exe("models").or_else(|| rek_clipper::paths::find_beside_exe("Installer/payload/models"))
+    rek_clipper::paths::find_beside_exe("models").or_else(|| rek_clipper::paths::find_beside_exe("Installer Build Files/payload/models"))
 }
 
 /// The folder catalogue model `m` is loaded from: the user's models folder when it has it (a download or an earlier

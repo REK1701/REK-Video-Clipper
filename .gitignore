@@ -10,5 +10,6 @@ __pycache__/
 /target-agent
 /target-verify
 /Installer/
+/Installer Build Files/
 /_Archive*/
 *.gguf

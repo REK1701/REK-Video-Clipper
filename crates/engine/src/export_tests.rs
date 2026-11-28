@@ -260,7 +260,86 @@ fn files_in(dir: &Path) -> Vec<String> {
     v
 }
 
-/// Every built-in preset: 1.0 to 1.08 s of the demo sequence (three frames at 23.976) exported
+/// Every preset of REK's list: three frames of the demo sequence exported by name; ffprobe checks the codec, and the frame size,
+/// frame rate and audio channels where the preset fixes them. A format with no encoder here (H.265 without hardware) is listed
+/// and left out.
+#[test]
+fn every_rek_preset_exports_what_it_says() {
+    use filmcraft_export::{Format, MxfVideoCodec};
+    let mut s = demo();
+    let dir = Scratch::new("rek-presets");
+    let (mut exported, mut probed, mut unavailable, mut wrong) = (0, 0, Vec::new(), Vec::new());
+    for pr in filmcraft_export::presets::rek_presets() {
+        let (name, set) = (pr.name.clone(), pr.settings);
+        if !filmcraft_export::available(set.format) {
+            unavailable.push(name);
+            continue;
+        }
+        let sub = dir.0.join(format!("p{}", filmcraft_export::presets::preset_key(&name)));
+        std::fs::create_dir_all(&sub).unwrap();
+        let path = sub.join("Demo").to_string_lossy().to_string();
+        let r = match s.execute("file.exportMedia", json!({"preset": name, "path": path, "range": "custom", "startSeconds": 1.0, "endSeconds": 1.08, "wait": true})) {
+            Ok(r) => r,
+            Err(e) => {
+                wrong.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        exported += 1;
+        let out = r["path"].as_str().unwrap().to_string();
+        let Some(j) = probe(&out) else { continue };
+        probed += 1;
+        let mut check = |what: &str, got: String, want: String| {
+            if got != want {
+                wrong.push(format!("{name}: {what} is {got}, not {want}"));
+            }
+        };
+        let video = match set.format {
+            Format::H264 => Some("h264"),
+            Format::Hevc => Some("hevc"),
+            Format::ProRes => Some("prores"),
+            Format::DnxHr | Format::MxfOpAtom => Some("dnxhd"),
+            Format::MxfOp1a => Some(match set.mxf_video_codec {
+                MxfVideoCodec::ProRes => "prores",
+                MxfVideoCodec::Dnxhr => "dnxhd",
+                MxfVideoCodec::H264 => "h264",
+            }),
+            Format::Gif => Some("gif"),
+            Format::PngSequence => Some("png"),
+            Format::TiffSequence => Some("tiff"),
+            Format::BmpSequence => Some("bmp"),
+            Format::JpegSequence => Some("mjpeg"),
+            Format::TgaSequence => Some("targa"),
+            Format::DpxSequence => Some("dpx"),
+            Format::ExrSequence => Some("exr"),
+            _ => None,
+        };
+        if let Some(codec) = video {
+            let Some(v) = stream(&j, "video") else {
+                wrong.push(format!("{name}: no picture"));
+                continue;
+            };
+            check("codec", v["codec_name"].as_str().unwrap_or("").to_string(), codec.to_string());
+            if let Some((w, h)) = set.frame_size {
+                check("size", format!("{}x{}", v["width"], v["height"]), format!("{w}x{h}"));
+            }
+            if let Some(rate) = set.frame_rate.filter(|_| !set.is_image_sequence() && set.format != Format::Gif) {
+                check("frame rate", v["r_frame_rate"].as_str().unwrap_or("").to_string(), format!("{}/{}", rate.num, rate.den));
+            }
+        }
+        // (OP-Atom keeps its sound in files of their own; stills and GIF have none)
+        if !set.is_image_sequence() && !matches!(set.format, Format::Gif | Format::MxfOpAtom) {
+            let channels = stream(&j, "audio").map_or(0, |a| a["channels"].as_u64().unwrap_or(0));
+            let want = if set.include_audio { u64::from(set.audio.channels) } else { 0 };
+            check("audio channels", channels.to_string(), want.to_string());
+        }
+    }
+    eprintln!("REK presets: {exported} exported, {probed} probed with ffprobe, {} with no encoder here: {unavailable:?}", unavailable.len());
+    assert!(wrong.is_empty(), "{} problems:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(exported > 150);
+}
+
+/// Every one of the program's own presets: 1.0 to 1.08 s of the demo sequence (three frames at 23.976) exported
 /// with `file.exportMedia {preset}`; ffprobe checks container, codec, profile, frame size, frame
 /// rate and audio format, and the data rate where the codec fixes it. Three frames are enough for
 /// all of these, and each extra frame costs a 4K H.264 encode in five presets.
@@ -268,7 +347,10 @@ fn files_in(dir: &Path) -> Vec<String> {
 fn every_builtin_preset_exports_and_ffprobe_confirms() {
     let (start, end) = (1.0, 1.08);
     let mut s = demo();
-    let presets = s.execute("export.presets.list", json!({})).unwrap()["presets"].as_array().unwrap().clone();
+    let mut presets = s.execute("export.presets.list", json!({})).unwrap()["presets"].as_array().unwrap().clone();
+    // REK's list has its own sizes, rates and channels: `every_rek_preset_exports_what_it_says` checks those
+    let rek: Vec<String> = filmcraft_export::presets::rek_presets().into_iter().map(|p| p.name).collect();
+    presets.retain(|p| !rek.iter().any(|n| Some(n.as_str()) == p["name"].as_str()));
     assert!(presets.len() >= 24);
     let dir = Scratch::new("presets");
     for pr in &presets {
@@ -510,8 +592,11 @@ fn user_presets_persist_with_favourites_import_and_export() {
     s.execute("export.presets.favorite", json!({"name": "Review 720p", "favorite": true})).unwrap();
     let favs = s.execute("export.presets.list", json!({"favorites": true})).unwrap()["presets"].as_array().unwrap().len();
     assert_eq!(favs, 2);
-    let hits = s.execute("export.presets.list", json!({"query": "prores"})).unwrap()["presets"].as_array().unwrap().len();
-    assert_eq!(hits, 8, "seven QuickTime ProRes presets and MXF OP1a ProRes 422 HQ");
+    let rek: Vec<String> = filmcraft_export::presets::rek_presets().into_iter().map(|p| p.name).collect();
+    let found = s.execute("export.presets.list", json!({"query": "prores"})).unwrap()["presets"].as_array().unwrap().clone();
+    let own = found.iter().filter(|p| !rek.iter().any(|n| Some(n.as_str()) == p["name"].as_str())).count();
+    assert_eq!(own, 8, "seven QuickTime ProRes presets and MXF OP1a ProRes 422 HQ");
+    assert!(found.len() > own, "REK's ProRes presets are found too");
     // #1371: the query also matches the format id and the normalised label
     let h264_only = s.execute("export.presets.list", json!({"format": "h264"})).unwrap()["presets"].as_array().unwrap().len();
     let mut count = |q: &str| s.execute("export.presets.list", json!({"query": q})).unwrap()["presets"].as_array().unwrap().len();

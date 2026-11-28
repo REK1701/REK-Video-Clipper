@@ -144,6 +144,12 @@ reproduce an image (for example, point lists traced from someone else's icon).
    need a sidecar and an `ATTRIBUTION.md` row (licence `LicenseRef-ArtCraft-Trademark`). No other
    non-open asset is allowed, and this exception never covers third-party marks (Adobe, Discord, GitHub
    and other logos stay out; draw a generic icon instead).
+   **One more exception, decided by the owner on 2026-11-27: REK's export preset list**
+   (`crates/export/src/rek_presets.json`). Besides the owner's own presets it holds setting values
+   (format, size, rate, bitrate, audio) taken from the preset files installed with Media Encoder 2022,
+   under names and descriptions made from those settings. It contains no Adobe files or text. The
+   exception covers that list only: do not add other Adobe material or code that reads Adobe's files
+   on the strength of it. See [docs/rek-presets-from-downloader.md](docs/rek-presets-from-downloader.md).
 9. **Fonts live in [storytold/craft-fonts](https://github.com/storytold/craft-fonts), never in this
    repo.** Don't commit new font files (the small Latin UI fonts already in `assets/fonts/` stay). A
    font FilmCraft needs is added to craft-fonts, which the app reads through the optional build input

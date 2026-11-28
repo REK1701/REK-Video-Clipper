@@ -20,7 +20,7 @@ fn model_dir(id: &str) -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = std::env::var_os("FILMCRAFT_MODELS_DIR").map(PathBuf::from).into_iter().collect();
     roots.push(repo().join("target/models"));
     // the models that ship with the program
-    roots.push(repo().join("Installer/payload/models"));
+    roots.push(repo().join("Installer Build Files/payload/models"));
     // worktrees: the main checkout's target
     if let Ok(main) = std::fs::canonicalize(repo())
         && let Some(p) = main.ancestors().find(|p| p.join(".git").is_dir())

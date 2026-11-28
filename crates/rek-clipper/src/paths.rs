@@ -41,9 +41,9 @@ pub fn app_data_dir() -> PathBuf {
     base.join("REK Video Clipper")
 }
 
-/// Tool folder names under the install dir (or the repo's `Installer\payload` in a dev build).
+/// Tool folder names under the install dir (or the repo's `Installer Build Files\payload` in a dev build).
 pub fn tool(rel: &str) -> Option<PathBuf> {
-    find_beside_exe(&format!("tools/{rel}")).or_else(|| find_beside_exe(&format!("Installer/payload/tools/{rel}")))
+    find_beside_exe(&format!("tools/{rel}")).or_else(|| find_beside_exe(&format!("Installer Build Files/payload/tools/{rel}")))
 }
 
 pub fn ffmpeg() -> Option<PathBuf> {

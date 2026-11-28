@@ -32,3 +32,29 @@ FilmCraft is a clean-room, open-source, pure-Rust non-linear video editor target
 - Workflows in `.github/workflows/` call the shared workflows in [`storytold/craft-common-actions`](https://github.com/storytold/craft-common-actions) at `@main`, with their inputs and secrets. No other jobs: if no shared workflow does what's needed, it doesn't go here.
 - Don't add or change CI in a feature or fix PR. If the existing workflows can't build or test a change, link an existing craft-common-actions issue or PR, or open a new issue, or a PR only for a small fix that is safe for every app and does not increase CI time.
 - Some workflow files here still run their own jobs. Don't add to them. Moving a job into craft-common-actions is its own task, never part of another PR, and the job stays here until a shared workflow runs it.
+
+## Installer folder rule (owner, 2026-11-27)
+
+When building the installer:
+
+- **`Installer\` holds only what is needed to install**: the Setup file, plus any companion files
+  the setup itself uses. Nothing else.
+- **Everything used to build it goes in `Installer Build Files\`**: build script, `.iss`, notices,
+  user guide source, payload, earlier setups and other support files. Never put these in
+  `Installer\`.
+- Make the build script write its output to `Installer\` and keep its working files in
+  `Installer Build Files\`.
+
+Owner's words: "The Folder that houses the Installer should only contain the file(s) I need to
+install the app. the support build files you normally place in there with them should be a separate
+folder."
+
+Where this project stands (applied 2026-11-27 with version 1.5):
+
+- `Installer\` holds the Setup and `LLM\` (the setup copies the `.gguf` model from beside itself).
+- Build: `powershell -ExecutionPolicy Bypass -File "Installer Build Files\build_installer.ps1"`
+  after `tools\build-release.ps1`. Both folders are in `.gitignore`.
+- The dev build finds its tools and models in `Installer Build Files\payload`.
+- REK Media Converter Lite, REK Pad and REK Video Downloader take `vc_redist.x64.exe` from
+  `Installer Build Files\payload\redist`. The archived Rust 1.22 Downloader still names the old
+  place.

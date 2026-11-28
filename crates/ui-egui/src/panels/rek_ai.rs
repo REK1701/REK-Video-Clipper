@@ -124,7 +124,7 @@ impl AiUi {
 /// then an `LLM` folder beside the program or in the project's `Installer` folder (dev builds).
 pub fn model_folders() -> Vec<std::path::PathBuf> {
     let mut v = vec![paths::shared_llm_dir()];
-    for rel in ["LLM", "Installer/LLM", "Installer/payload/LLM"] {
+    for rel in ["LLM", "Installer/LLM", "Installer Build Files/payload/LLM"] {
         if let Some(d) = paths::find_beside_exe(rel).filter(|d| d.is_dir()) {
             v.push(d);
         }
