@@ -146,6 +146,16 @@ impl PeakCache {
         a.into_iter().chain(b).collect()
     }
 
+    /// Whether anything can be kept at all (there is a cache folder, or files go beside the media).
+    pub fn keeps(&self) -> bool {
+        self.dir.is_some() || self.next_to_media
+    }
+
+    /// Whether `key` has a whole file here, at least `min_buckets` long, without reading the peaks.
+    pub fn has(&self, key: &CacheKey, min_buckets: usize) -> bool {
+        self.places(key).iter().any(|p| file_holds(p, key.id, min_buckets))
+    }
+
     /// The peaks stored for `key`, if they are there, whole, and at least `min_buckets` long.
     pub fn load(&self, key: &CacheKey, min_buckets: usize) -> Option<Lanes> {
         self.places(key).iter().find_map(|p| read_file(p, key.id).filter(|l| l.first().is_some_and(|c| c.len() >= min_buckets)))
@@ -207,14 +217,30 @@ fn encode(id: u64, lanes: &Lanes) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn decode(bytes: &[u8], id: u64) -> Option<Lanes> {
-    let head = bytes.get(..HEADER)?;
+/// The lanes and buckets a file's header declares, when it is a header of ours for entry `id`.
+fn header(head: &[u8], id: u64) -> Option<(usize, usize)> {
     if head.get(..8)? != MAGIC || u64::from_le_bytes(head.get(8..16)?.try_into().ok()?) != id {
         return None;
     }
     let lanes = u32::from_le_bytes(head.get(16..20)?.try_into().ok()?) as usize;
     let n = u32::from_le_bytes(head.get(20..24)?.try_into().ok()?) as usize;
-    if lanes == 0 || lanes > MAX_LANES || n == 0 || n > MAX_BUCKETS || bytes.len() != HEADER + lanes * n * 4 {
+    (lanes > 0 && lanes <= MAX_LANES && n > 0 && n <= MAX_BUCKETS).then_some((lanes, n))
+}
+
+fn file_holds(path: &Path, id: u64, min_buckets: usize) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut head = [0u8; HEADER];
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    let Some((lanes, n)) = header(&head, id) else { return false };
+    n >= min_buckets && file.metadata().is_ok_and(|m| m.len() == (HEADER + lanes * n * 4) as u64)
+}
+
+fn decode(bytes: &[u8], id: u64) -> Option<Lanes> {
+    let (lanes, n) = header(bytes.get(..HEADER)?, id)?;
+    if bytes.len() != HEADER + lanes * n * 4 {
         return None;
     }
     let (words, _) = bytes.get(HEADER..)?.as_chunks::<4>();

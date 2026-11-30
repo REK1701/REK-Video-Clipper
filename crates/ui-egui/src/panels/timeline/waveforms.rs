@@ -1,4 +1,6 @@
 use super::*;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The source channels whose waveforms a clip on a track of format `track_ch` shows, one lane
 /// each: what the mixer plays (Modify ▸ Audio Channels picks, else the file's channels).
@@ -256,8 +258,7 @@ fn waveform_progress(app: &mut FilmcraftApp) -> Arc<filmcraft_export::Progress> 
 
 /// Every frame: the waveform job is over once no waveform is waiting to be made.
 pub(crate) fn settle_waveform_job(app: &FilmcraftApp) {
-    use std::sync::atomic::Ordering;
-    if !app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+    if app.tl.import_peaks.busy() || !app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         return;
     }
     for j in app.session.jobs.iter().filter(|j| j.label == WAVEFORM_JOB) {
@@ -270,6 +271,194 @@ pub(crate) fn settle_waveform_job(app: &FilmcraftApp) {
             let report = filmcraft_export::Report { path: String::new(), frames: 0, seconds: 0.0, bytes: 0, render_fps: 0.0, extra_files: Vec::new() };
             *result = Some(Ok(report));
         }
+    }
+}
+
+/// How many threads make the waveforms of new media. Fewer than the decoding turns there are (see [`peak_slots`]) where
+/// there are more than two, so a clip drawn in the meantime does not wait behind a whole import.
+const IMPORT_MAKERS: usize = 2;
+
+/// An audio stream of a media file in the project, whose waveform may still have to be made.
+struct NewMedia {
+    key: PeakKey,
+    path: String,
+    /// The length the project knows the media by.
+    duration: Tick,
+}
+
+/// The waveform cache of media is made as soon as the media is in the project (import, or a project being opened), so it
+/// is there before a clip is ever placed (see [`cache_project_media`]). The files are only made: the peaks are read into
+/// memory when something draws them.
+#[derive(Default)]
+pub(crate) struct ImportPeaks {
+    /// The document and the revision last looked through.
+    looked: Option<(u64, u64)>,
+    /// The file each audio stream of this document was last looked at with: a relinked one is looked at again.
+    seen: HashMap<PeakKey, String>,
+    /// Lists still being compared with the cache.
+    checking: Arc<AtomicUsize>,
+    /// Not in the cache, and not yet counted into the status-bar job.
+    missing: Arc<Mutex<Vec<NewMedia>>>,
+    /// Waiting to be made.
+    queue: Arc<Mutex<VecDeque<(NewMedia, Work)>>>,
+    /// Threads making them.
+    makers: Arc<AtomicUsize>,
+}
+
+impl ImportPeaks {
+    /// Whether any waveform of new media is still to be found or made.
+    fn busy(&self) -> bool {
+        // (a check leaves what it found before it counts itself done, so the order of these matters)
+        self.checking.load(Ordering::SeqCst) > 0
+            || self.makers.load(Ordering::SeqCst) > 0
+            || !self.missing.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+            || !self.queue.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Forget everything (another document). What is being made now is finished; the rest is dropped.
+    pub(super) fn restart(&mut self) {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *self = Self::default();
+    }
+
+    /// The audio streams of the project's media files that have not been looked at yet.
+    fn new_media(&mut self, project: &filmcraft_project::Project) -> Vec<NewMedia> {
+        let mut found = Vec::new();
+        for (&item, entry) in &project.items {
+            let Some(media) = entry.as_media() else { continue };
+            let filmcraft_project::MediaRef::File { path } = &media.media else { continue };
+            if media.offline {
+                continue;
+            }
+            for stream in 0..media.info.audio_streams.len() {
+                let key = (item, stream);
+                if self.seen.get(&key) != Some(path) {
+                    self.seen.insert(key, path.clone());
+                    found.push(NewMedia { key, path: path.clone(), duration: media.info.duration });
+                }
+            }
+        }
+        found
+    }
+}
+
+/// One of a counted set of threads; counted out when dropped, also when the thread could not be started.
+struct Counted(Arc<AtomicUsize>);
+
+impl Counted {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Counted(count.clone())
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Peaks buckets a whole waveform of `duration` has (one per 256 samples at 48 kHz).
+fn buckets(duration: Tick) -> usize {
+    (duration.to_units_floor(48_000).max(0) as usize).div_ceil(256)
+}
+
+/// Every frame: media that has come into the project is compared with the waveform cache, and what is not there is made in
+/// the background, counted in the status bar's waveform job.
+pub(crate) fn cache_project_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // (the web build has no files to keep them in, and no threads)
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    let cache = app.session.peak_cache();
+    if !cache.keeps() {
+        return;
+    }
+    let now = (app.session.document_epoch, app.session.revision);
+    if app.tl.import_peaks.looked != Some(now) {
+        if app.tl.import_peaks.looked.is_some_and(|(document, _)| document != now.0) {
+            app.tl.import_peaks.restart();
+        }
+        app.tl.import_peaks.looked = Some(now);
+        let new = app.tl.import_peaks.new_media(&app.session.project);
+        if !new.is_empty() {
+            let counted = Counted::new(&app.tl.import_peaks.checking);
+            let (missing, pool, cache, ctx) = (app.tl.import_peaks.missing.clone(), app.session.media.clone(), cache.clone(), ctx.clone());
+            let check = move || {
+                for m in new {
+                    // a path the project may not open, or a file that is not there, has nothing to make
+                    if pool.follow(&m.path).is_err() {
+                        continue;
+                    }
+                    let Some(key) = filmcraft_engine::peak_cache::media_key(&m.path, m.key.1, m.duration.0) else { continue };
+                    if buckets(m.duration) > 0 && !cache.has(&key, buckets(m.duration)) {
+                        missing.lock().unwrap_or_else(|e| e.into_inner()).push(m);
+                    }
+                }
+                drop(counted);
+                ctx.request_repaint();
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            super::spawn_worker("filmcraft-peaks-check", check);
+            #[cfg(target_arch = "wasm32")]
+            check();
+        }
+    }
+    let missing: Vec<NewMedia> = std::mem::take(&mut *app.tl.import_peaks.missing.lock().unwrap_or_else(|e| e.into_inner()));
+    for m in missing {
+        let work = Work::start(app, (m.duration.seconds().max(0.0) * 1000.0) as u64);
+        app.tl.import_peaks.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back((m, work));
+    }
+    if app.tl.import_peaks.queue.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return;
+    }
+    for _ in app.tl.import_peaks.makers.load(Ordering::SeqCst)..IMPORT_MAKERS {
+        let counted = Counted::new(&app.tl.import_peaks.makers);
+        let queue = app.tl.import_peaks.queue.clone();
+        let (peaks, pending) = (app.tl.peaks.clone(), app.tl.peaks_pending.clone());
+        let (pool, services, cache, ctx) = (app.session.media.clone(), app.session.services.clone(), cache.clone(), ctx.clone());
+        let make = move || {
+            loop {
+                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                let Some((m, work)) = next else { break };
+                // a clip drawn in the meantime has asked for this one itself
+                if peaks.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&m.key) {
+                    continue;
+                }
+                {
+                    let mut pend = pending.lock().unwrap_or_else(|e| e.into_inner());
+                    if pend.contains(&m.key) {
+                        continue;
+                    }
+                    pend.push(m.key);
+                }
+                // a panic in a decoder must not take the app down, nor leave the item pending for good
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // opened for this alone and closed after: the monitors' decoder is left where it is, and a large
+                    // import does not stay in memory
+                    let Ok(file) = pool.follow(&m.path) else { return };
+                    let Ok(src) = pool.open_file(&file, &*services) else { return };
+                    let duration = src.info().duration;
+                    let Some(key) = filmcraft_engine::peak_cache::media_key(&m.path, m.key.1, duration.0) else { return };
+                    cache.get_or_compute(Some(&key), buckets(duration), || {
+                        let _slot = PeakSlot::take();
+                        source_peaks_with(&*src, m.key.1, duration, &mut |samples| work.at(samples as u64 * 1000 / 48_000))
+                    });
+                }));
+                if made.is_err() {
+                    log::warn!("waveform of {} could not be made", m.path);
+                }
+                pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != m.key);
+                drop(work);
+                ctx.request_repaint();
+            }
+            drop(counted);
+            ctx.request_repaint();
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        super::spawn_worker("filmcraft-peaks-import", make);
+        #[cfg(target_arch = "wasm32")]
+        make();
     }
 }
 

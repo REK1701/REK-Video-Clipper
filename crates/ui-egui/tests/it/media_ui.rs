@@ -516,3 +516,55 @@ fn locate_relinks_instead_of_importing() {
     assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "item {item}: {st}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The waveform cache is made when media is imported, with no clip on any sequence and nothing drawing it; media already
+/// cached is not made again, and a cache file that has gone is made again when the project is looked at anew.
+#[test]
+fn importing_media_makes_its_waveform_cache_at_once() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let root = tmp_dir("import-waveform");
+    let wav = root.join("take.wav");
+    let samples: Vec<f32> = (0..48_000 * 2 * 2).map(|i| (i as f32 / 40.0).sin() * 0.5).collect();
+    std::fs::write(&wav, filmcraft_media::wav::write_wav16(&samples, 2, 48_000)).unwrap();
+    let mut session = Session::default();
+    session.prefs_path = Some(root.join("data").join("preferences.json"));
+    let mut d = Driver::new(session);
+    let peaks_dir = root.join("data").join("Media Cache").join("Peaks");
+    let files = || std::fs::read_dir(&peaks_dir).map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+    let jobs = |d: &mut Driver| d.app().session.jobs.iter().filter(|j| j.label == "Building waveform cache").cloned().collect::<Vec<_>>();
+    // runs frames until a whole cache file is there and the job is over
+    let made = |d: &mut Driver| {
+        let t0 = std::time::Instant::now();
+        loop {
+            d.frames(1);
+            let over = jobs(d).iter().all(|j| j.progress.finished.load(Relaxed));
+            if over && files().iter().any(|p| p.extension().is_some_and(|x| x == "pek")) {
+                break;
+            }
+            assert!(t0.elapsed().as_secs() < 120, "no waveform cache: {:?}", files());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    assert!(files().is_empty());
+    let r = d.exec("file.import", json!({"paths": [wav.to_string_lossy()]}));
+    let item = r["items"][0].as_u64().unwrap();
+    made(&mut d);
+    assert_eq!(files().len(), 1, "{:?}", files());
+    assert!(d.app().session.project.sequences().next().is_none(), "nothing was put on a sequence");
+    let job = jobs(&mut d).pop().expect("the status bar's waveform job");
+    assert!(job.progress.total.load(Relaxed) > 0);
+    assert!(d.app().tl.peaks_pending_keys().is_empty(), "item {item}");
+    // looked at again (the project opened again): the file is there, so there is no work
+    let total = job.progress.total.load(Relaxed);
+    d.app().tl.reset_media_caches();
+    for _ in 0..30 {
+        d.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(jobs(&mut d).iter().map(|j| j.progress.total.load(Relaxed)).sum::<u64>(), total, "not made twice");
+    // and when the file has gone it is made again
+    std::fs::remove_file(&files()[0]).unwrap();
+    d.app().tl.reset_media_caches();
+    made(&mut d);
+    let _ = std::fs::remove_dir_all(&root);
+}

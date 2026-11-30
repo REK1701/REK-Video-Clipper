@@ -248,3 +248,23 @@ fn a_nests_key_follows_its_sound_and_its_files() {
     assert_ne!(a.id(), peak_cache::sequence_key(&s.project, nest, 2, 48_000).id(), "another mix");
     assert_ne!(a.id(), peak_cache::sequence_key(&s.project, nest, 1, 96_000).id(), "another length");
 }
+
+/// The check made when media is imported: it says a file is there only when a whole one, long enough, is.
+#[test]
+fn a_cache_file_is_found_only_when_it_is_whole_and_long_enough() {
+    let dir = scratch("has");
+    let file = media_file(&dir, "take.wav", 1000);
+    let cache = PeakCache::new(Some(dir.join("cache")), false);
+    let key = peak_cache::media_key(&file, 0, 5000).unwrap();
+    assert!(cache.keeps() && !PeakCache::default().keeps());
+    assert!(!cache.has(&key, 30), "nothing made yet");
+    cache.store(&key, &lanes(30));
+    assert!(cache.has(&key, 30));
+    assert!(!cache.has(&key, 31), "shorter than the media");
+    assert!(!cache.has(&peak_cache::media_key(&file, 1, 5000).unwrap(), 30), "another stream");
+    let made = std::fs::read_dir(dir.join("cache").join(PEAKS_FOLDER)).unwrap().flatten().next().unwrap().path();
+    let bytes = std::fs::read(&made).unwrap();
+    std::fs::write(&made, &bytes[..bytes.len() - 2]).unwrap();
+    assert!(!cache.has(&key, 30), "cut short");
+    let _ = std::fs::remove_dir_all(&dir);
+}

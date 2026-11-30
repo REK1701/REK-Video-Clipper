@@ -58,7 +58,7 @@ use scrollbars::{vertical_scrollbar, zoom_scrollbar};
 pub(super) use snap::snap;
 pub use snap::{hit_json, locate};
 use waveforms::track_channels;
-pub(crate) use waveforms::{WAVEFORM_JOB, request_channel_peaks, settle_waveform_job};
+pub(crate) use waveforms::{WAVEFORM_JOB, cache_project_media, request_channel_peaks, settle_waveform_job};
 #[cfg(test)]
 use waveforms::{source_peaks, waveform_display_gain};
 
@@ -119,6 +119,8 @@ pub struct TlState {
     /// The same peaks per channel (one list of (min, max) per source channel), for the lanes.
     pub peaks_ch: Arc<Mutex<HashMap<PeakKey, Arc<Vec<Vec<(f32, f32)>>>>>>,
     peaks_pending: Arc<Mutex<Vec<PeakKey>>>,
+    /// The waveform cache being made for media new to the project.
+    import_peaks: waveforms::ImportPeaks,
     /// Nested sequences have waveforms too, of their mix. Unlike media a sequence changes: this is
     /// the content key (see [`sequence_audio_key`]) the cached peaks of each sequence were made
     /// from, and the key worked out for the session revision last seen.
@@ -151,6 +153,7 @@ impl TlState {
         self.peaks = Default::default();
         self.peaks_ch = Default::default();
         self.peaks_pending = Default::default();
+        self.import_peaks.restart();
         self.seq_peak_keys = Default::default();
         self.seq_keys_seen.clear();
         self.peak_max.clear();
