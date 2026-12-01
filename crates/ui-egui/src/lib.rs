@@ -56,6 +56,7 @@ pub mod menus;
 pub mod native_dialogs;
 pub mod panels;
 pub mod perf;
+mod pointer_pacer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
 mod render_dialog;
@@ -276,6 +277,8 @@ pub struct FilmcraftApp {
     /// The pending step is already present in the `RawInput` the eframe integration preserves
     /// across hidden logic ticks. Appending it again on the next hook would duplicate it.
     synthetic_step_offered: bool,
+    /// Gives the mouse's press, moves and release a frame each (see `pointer_pacer`).
+    pointer_pacer: pointer_pacer::PointerPacer,
     /// Same for the `ModifiersChanged`/focus boundary events, which hidden ticks would otherwise
     /// accumulate without bound.
     synthetic_modifiers_offered: bool,

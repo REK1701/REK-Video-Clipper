@@ -81,6 +81,7 @@ impl FilmcraftApp {
             synthetic: Vec::new(),
             synthetic_pending_step: None,
             synthetic_step_offered: false,
+            pointer_pacer: Default::default(),
             synthetic_modifiers_offered: false,
             pasted_image: None,
             clock_start: web_time::Instant::now(),
@@ -557,6 +558,15 @@ impl eframe::App for FilmcraftApp {
             if !self.synthetic_step_offered {
                 raw_input.events.extend(step.iter().cloned());
                 self.synthetic_step_offered = true;
+            }
+        }
+        // The mouse: a press, the moves after it and the release each in a frame of their own, so that a drag started and
+        // dropped within a slow frame is still a drag (a clip dragged from the Project panel to the Timeline used to need
+        // two or three tries). The windows of panels popped out of this one read their own input.
+        if ctx.viewport_id() == egui::ViewportId::ROOT {
+            self.pointer_pacer.pace(&mut raw_input.events);
+            if self.pointer_pacer.waiting() {
+                ctx.request_repaint();
             }
         }
     }
