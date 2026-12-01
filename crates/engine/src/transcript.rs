@@ -63,6 +63,26 @@ pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
     }
 }
 
+/// The words of the transcript of sequence `seq` as plain (text, start, end) in sequence seconds, for something that reads them
+/// (the AI Transcript Scanner), from all its audio tracks whichever sequence is open. Empty when `seq` is no sequence or none of
+/// its sound is transcribed.
+pub fn scan_words(s: &Session, seq: ItemId) -> Vec<(String, f64, f64)> {
+    let Some(q) = s.project.sequence(seq) else { return Vec::new() };
+    tx::track_words_in(q, &s.project.transcripts, &|i| s.project.sequence(i), None)
+        .into_iter()
+        .map(|w| (w.text, w.start.seconds(), w.end.seconds().max(w.start.seconds())))
+        .collect()
+}
+
+/// The first and last word (indices into the active sequence's transcript, as `transcript.select` takes them) that lie within
+/// sequence seconds `from..to`: where a section found earlier is now, whatever was edited since. None when no word is there.
+pub fn word_span(s: &Session, from: f64, to: f64) -> Option<(usize, usize)> {
+    let words = sequence_words(s);
+    let first = words.iter().position(|w| w.end.seconds() > from)?;
+    let last = words.iter().rposition(|w| w.start.seconds() < to)?;
+    (first <= last).then_some((first, last))
+}
+
 fn has_transcript(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if sequence_words(s).is_empty() { Err("the sequence has no transcript (Transcribe first)".into()) } else { Ok(()) }

@@ -1,7 +1,9 @@
 //! "AI Transcript Scanner" tab of the Text panel: describe the part of the video you want, and the local model
-//! (llama-server running a GGUF from the shared REK LLM folder) reads the clip's transcript and
-//! answers with matching sections. A section can be highlighted in the Clip Transcript tab or sent
-//! to the timeline. The prompt box has no length limit and scrolls; Ctrl+Enter sends.
+//! (llama-server running a GGUF from the shared REK LLM folder) reads a transcript and answers with matching sections.
+//! What it reads is chosen at the top ([`Scan`]): the clip in the Source monitor, or the transcript of a sequence (words of
+//! every transcribed clip on its audio tracks, in sequence time), by default what the Transcript tab is looking at. A section of
+//! a clip can be highlighted in the Clip Transcript tab or sent to the timeline; a section of a sequence can be selected in the
+//! Transcript tab or marked with In and Out. The prompt box has no length limit and scrolls; Ctrl+Enter sends.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -9,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{Color32, Margin, RichText, Stroke, vec2};
-use filmcraft_project::ItemId;
+use filmcraft_project::{ItemId, ItemKind};
 use rek_clipper::gpu::{self, GpuDevice};
 use rek_clipper::llm::{self, LlmServer, Match, ModelFile};
 use rek_clipper::{paths, transcript as rt};
@@ -32,20 +34,53 @@ struct Job {
     rx: Receiver<Msg>,
     cancel: Arc<AtomicBool>,
     message: String,
+    /// What the question is reading, so the answer says what its sections refer to (set when the job is a question).
+    origin: Option<Origin>,
+    read: String,
+}
+
+/// What the scanner is pointed at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scan {
+    /// What the Transcript tab is looking at (the clip in the Source monitor, or the sequence), else whichever has a transcript.
+    #[default]
+    Auto,
+    /// The clip open in the Source monitor.
+    Clip,
+    /// This sequence's transcript.
+    Sequence(ItemId),
+}
+
+/// What the sections of an answer refer to.
+#[derive(Clone)]
+enum Origin {
+    /// A clip: the word numbers are in its transcript.
+    Clip(ItemId),
+    /// A sequence: the words that were read (text, start, end in sequence seconds), to tell whether it changed since.
+    Sequence(ItemId, Arc<Vec<(String, f64, f64)>>),
 }
 
 struct Chat {
     from_user: bool,
     text: String,
-    /// The media item the matches (word indices) refer to.
-    item: Option<ItemId>,
+    origin: Option<Origin>,
+    /// What was read for this answer (a clip's or a sequence's name).
+    read: String,
     matches: Vec<Match>,
+}
+
+impl Chat {
+    fn note(text: impl Into<String>) -> Self {
+        Chat { from_user: false, text: text.into(), origin: None, read: String::new(), matches: vec![] }
+    }
 }
 
 /// State of the tab (lives in `RekUi::ai`).
 #[derive(Default)]
 pub struct AiUi {
     pub prompt: String,
+    /// What the next question reads.
+    pub scan: Scan,
     chat: Vec<Chat>,
     pub(crate) models: Vec<ModelFile>,
     pub model: String,
@@ -179,17 +214,16 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     match finished {
         Some(r) => {
-            let item = app.session.state.source_item.and_then(|i| app.session.project.resolve_media(i).map(|m| m.0));
             let ai = &mut app.rek.ai;
-            ai.job = None;
+            let (origin, read) = ai.job.take().map(|j| (j.origin, j.read)).unwrap_or_default();
             ai.stick = true;
             match r {
-                Ok(Some((text, matches))) => ai.chat.push(Chat { from_user: false, text, item, matches }),
+                Ok(Some((text, matches))) => ai.chat.push(Chat { from_user: false, text, origin, read, matches }),
                 Ok(None) => {}
-                Err(e) if e == "cancelled" => ai.chat.push(Chat { from_user: false, text: "Stopped.".into(), item: None, matches: vec![] }),
+                Err(e) if e == "cancelled" => ai.chat.push(Chat::note("Stopped.")),
                 Err(e) => {
                     log::error!("AI Transcript Scanner: {e}");
-                    ai.chat.push(Chat { from_user: false, text: e, item: None, matches: vec![] })
+                    ai.chat.push(Chat::note(e))
                 }
             }
         }
@@ -197,14 +231,71 @@ pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The source clip's transcript in the Clip Transcript's own word order.
-fn source_transcript(app: &FilmcraftApp) -> Option<(ItemId, rt::Transcript)> {
-    let item = app.session.state.source_item?;
+/// What a scan reads.
+struct Scanned {
+    origin: Origin,
+    /// Its name, as the answer says what it read.
+    read: String,
+    transcript: rt::Transcript,
+}
+
+fn item_name(app: &FilmcraftApp, item: ItemId) -> String {
+    app.session.project.item(item).map(|i| i.name.clone()).unwrap_or_default()
+}
+
+/// The transcript of the clip behind `item`, in the Clip Transcript's own word order.
+fn clip_scanned(app: &FilmcraftApp, item: ItemId) -> Option<Scanned> {
     let (root, _, _) = app.session.project.resolve_media(item)?;
     let tr = app.session.project.transcripts.get(&root)?;
     let words: Vec<rt::Word> =
         tr.words.iter().map(|w| rt::Word { t: w.text.clone(), s: w.start.seconds(), e: w.end.seconds().max(w.start.seconds()) }).collect();
-    (!words.is_empty()).then(|| (root, rt::Transcript::from_cleaned(&tr.language, &tr.source, words)))
+    (!words.is_empty()).then(|| Scanned { origin: Origin::Clip(root), read: item_name(app, root), transcript: rt::Transcript::from_cleaned(&tr.language, &tr.source, words) })
+}
+
+/// The clip open in the Source monitor.
+fn source_scanned(app: &FilmcraftApp) -> Option<Scanned> {
+    clip_scanned(app, app.session.state.source_item?)
+}
+
+/// The transcript of sequence `seq`: the words of its transcribed clips, in sequence seconds.
+fn sequence_scanned(app: &FilmcraftApp, seq: ItemId) -> Option<Scanned> {
+    let words = filmcraft_engine::transcript::scan_words(&app.session, seq);
+    if words.is_empty() {
+        return None;
+    }
+    let plain: Vec<rt::Word> = words.iter().map(|(t, s, e)| rt::Word { t: t.clone(), s: *s, e: *e }).collect();
+    Some(Scanned { origin: Origin::Sequence(seq, Arc::new(words)), read: format!("{} (sequence)", item_name(app, seq)), transcript: rt::Transcript::from_cleaned("", "sequence", plain) })
+}
+
+/// What a question reads now: the choice at the top of the tab. Automatic follows what the Transcript tab is looking at (the
+/// clip(s) picked, or the sequence) and, when that has no transcript, reads the other.
+fn scan_target(app: &FilmcraftApp) -> Result<Scanned, String> {
+    use crate::panels::transcript_scope::{Target, target};
+    let active = app.session.state.active_sequence;
+    match app.rek.ai.scan {
+        Scan::Clip => source_scanned(app).ok_or_else(|| "Open a video with a transcript in the Source monitor first.".to_string()),
+        Scan::Sequence(seq) => sequence_scanned(app, seq).ok_or_else(|| {
+            format!("The sequence \"{}\" has no transcript yet. Transcribe it in the Transcript tab first.", item_name(app, seq))
+        }),
+        Scan::Auto => {
+            let tab = target(app);
+            let clip = || {
+                if let Target::Clips { all, focus } = &tab {
+                    for id in focus.iter().chain(all) {
+                        if let Some(found) = clip_scanned(app, *id) {
+                            return Some(found);
+                        }
+                    }
+                }
+                source_scanned(app)
+            };
+            let sequence = || active.and_then(|seq| sequence_scanned(app, seq));
+            let found = if matches!(tab, Target::Sequence) { sequence().or_else(clip) } else { clip().or_else(sequence) };
+            found.ok_or_else(|| {
+                "There is no transcript to scan. Open a video with a transcript in the Source monitor, or transcribe the sequence in the Transcript tab, or choose what to scan above.".to_string()
+            })
+        }
+    }
 }
 
 /// What a worker thread needs to reach the model: the running server's address, or what it takes to start one. Made on the UI
@@ -276,22 +367,21 @@ pub(crate) fn model_access(app: &mut FilmcraftApp) -> ModelAccess {
 }
 
 /// Start the worker: load the model if it is not running, then (when `ask` is given) search.
-fn start_job(app: &mut FilmcraftApp, ask: Option<(String, rt::Transcript)>) {
+fn start_job(app: &mut FilmcraftApp, ask: Option<(String, Scanned)>) {
     let access = model_access(app);
     let ai = &mut app.rek.ai;
     if !access.usable() {
-        ai.chat.push(Chat {
-            from_user: false,
-            text: format!("No AI model was found. Put a .gguf model file in:\n{}", paths::shared_llm_dir().display()),
-            item: None,
-            matches: vec![],
-        });
+        ai.chat.push(Chat::note(format!("No AI model was found. Put a .gguf model file in:\n{}", paths::shared_llm_dir().display())));
         return;
     }
+    let (ask, origin, read) = match ask {
+        Some((request, scanned)) => (Some((request, scanned.transcript)), Some(scanned.origin), scanned.read),
+        None => (None, None, String::new()),
+    };
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
-    ai.job = Some(Job { rx, cancel, message: if access.loaded() { "Thinking...".into() } else { "Loading the AI model...".into() } });
+    ai.job = Some(Job { rx, cancel, message: if access.loaded() { "Thinking...".into() } else { "Loading the AI model...".into() }, origin, read });
     std::thread::spawn(move || {
         let tx2 = tx.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<Option<(String, Vec<Match>)>, String> {
@@ -322,20 +412,18 @@ fn send(app: &mut FilmcraftApp) {
     if request.is_empty() || app.rek.ai.is_busy() {
         return;
     }
-    let Some((_, t)) = source_transcript(app) else {
-        app.rek.ai.chat.push(Chat {
-            from_user: false,
-            text: "Open a video with a transcript in the Source monitor first.".into(),
-            item: None,
-            matches: vec![],
-        });
-        return;
+    let scanned = match scan_target(app) {
+        Ok(s) => s,
+        Err(why) => {
+            app.rek.ai.chat.push(Chat::note(why));
+            return;
+        }
     };
     let ai = &mut app.rek.ai;
-    ai.chat.push(Chat { from_user: true, text: request.clone(), item: None, matches: vec![] });
+    ai.chat.push(Chat { from_user: true, text: request.clone(), origin: None, read: String::new(), matches: vec![] });
     ai.prompt.clear();
     ai.stick = true;
-    start_job(app, Some((request, t)));
+    start_job(app, Some((request, scanned)));
 }
 
 fn m_stamp(s: f64) -> String {
@@ -346,6 +434,17 @@ fn m_stamp(s: f64) -> String {
 enum Act {
     Highlight(ItemId, Match),
     Add(ItemId, Match),
+    /// A section of a sequence's transcript: select its words in the Transcript tab, or (`mark`) mark it with In and Out.
+    InSequence { seq: ItemId, read: Arc<Vec<(String, f64, f64)>>, m: Match, mark: bool },
+}
+
+/// The label of the choice at the top of the tab.
+fn scan_label(app: &FilmcraftApp) -> String {
+    match app.rek.ai.scan {
+        Scan::Auto => "Automatic (what the Transcript tab shows)".to_string(),
+        Scan::Clip => "Source clip".to_string(),
+        Scan::Sequence(seq) => format!("{} (sequence)", item_name(app, seq)),
+    }
 }
 
 /// The model controls the AI Transcript Scanner and Generate Title Cards tabs share, at the foot of each: which model, Load /
@@ -438,11 +537,41 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let prompt_h = 78.0;
     // the model controls sit under the prompt: row 26 + status 18 + button 28 + gaps
     let controls_h = 84.0;
-    let foot_h = prompt_h + 40.0 + controls_h;
-    let chat_h = (ui.available_height() - foot_h).max(40.0);
+    let scan_h = 30.0;
+    let foot_h = prompt_h + 40.0 + controls_h + scan_h;
+    // ---- what to scan
+    {
+        let (row, _) = ui.allocate_exact_size(vec2(inner.width(), scan_h - 4.0), egui::Sense::hover());
+        ui.painter().text(egui::pos2(row.min.x, row.center().y), egui::Align2::LEFT_CENTER, "Scan:", egui::FontId::proportional(12.5), t.text_dim);
+        let picker = egui::Rect::from_min_max(egui::pos2(row.min.x + 42.0, row.min.y + 1.0), egui::pos2(row.max.x, row.max.y - 1.0));
+        let label = scan_label(app);
+        let resp = crate::widgets::dropdown_text(ui, picker, &label, &t, egui::Id::unique("rek-ai-scan"));
+        app.auto.add("rek.ai.scan", picker, "What to scan");
+        let active = app.session.state.active_sequence;
+        let sequences: Vec<(ItemId, String)> =
+            app.session.project.items.iter().filter(|(_, i)| matches!(i.kind, ItemKind::Sequence(_))).map(|(id, i)| (*id, i.name.clone())).collect();
+        egui::Popup::menu(&resp).show(|ui| {
+            let ai = &mut app.rek.ai;
+            if ui.selectable_label(ai.scan == Scan::Auto, "Automatic (what the Transcript tab shows)").clicked() {
+                ai.scan = Scan::Auto;
+            }
+            if ui.selectable_label(ai.scan == Scan::Clip, "Source clip").clicked() {
+                ai.scan = Scan::Clip;
+            }
+            if !sequences.is_empty() {
+                ui.separator();
+            }
+            for (id, name) in &sequences {
+                let text = if Some(*id) == active { format!("{name} (active sequence)") } else { name.clone() };
+                if ui.selectable_label(ai.scan == Scan::Sequence(*id), text).clicked() {
+                    ai.scan = Scan::Sequence(*id);
+                }
+            }
+        });
+    }
+    let chat_h = (ui.available_height() - (foot_h - scan_h)).max(40.0);
     let stick = std::mem::take(&mut app.rek.ai.stick);
-    let chat = app.rek.ai.chat.iter().map(|c| (c.from_user, c.text.clone(), c.item, c.matches.clone())).collect::<Vec<_>>();
-    let current = app.session.state.source_item.and_then(|i| app.session.project.resolve_media(i).map(|m| m.0));
+    let chat = app.rek.ai.chat.iter().map(|c| (c.from_user, c.text.clone(), c.origin.clone(), c.read.clone(), c.matches.clone())).collect::<Vec<_>>();
     egui::ScrollArea::vertical().id_salt("rek-ai-chat").max_height(chat_h).min_scrolled_height(chat_h).auto_shrink([false, false]).stick_to_bottom(true).show(
         ui,
         |ui| {
@@ -450,18 +579,23 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
             if chat.is_empty() {
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Describe the part of the video you want, in your own words, and the AI will find where it starts and ends.")
-                        .color(t.text_dim)
-                        .size(12.5),
+                    RichText::new(
+                        "Describe the part of the video or sequence you want, in your own words, and the AI will find where it starts and ends. Choose what it reads above.",
+                    )
+                    .color(t.text_dim)
+                    .size(12.5),
                 );
             }
-            for (ci, (from_user, text, item, matches)) in chat.iter().enumerate() {
+            for (ci, (from_user, text, origin, read, matches)) in chat.iter().enumerate() {
                 ui.add_space(6.0);
                 let fill = if *from_user { t.btn_fill.gamma_multiply(0.45) } else { t.field_bg };
                 egui::Frame::new().fill(fill).corner_radius(12.0).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(if *from_user { "You" } else { "AI" }).size(11.0).color(if *from_user { t.text_dim } else { t.go_fill }).strong());
                     ui.label(RichText::new(text).size(13.0).color(t.text));
+                    if !read.is_empty() && !matches.is_empty() {
+                        ui.label(RichText::new(format!("Read: {read}")).size(11.0).color(t.text_dim));
+                    }
                     for (mi, m) in matches.iter().enumerate() {
                         ui.add_space(4.0);
                         egui::Frame::new().fill(t.panel_bg).stroke(Stroke::new(1.0, t.panel_line)).corner_radius(10.0).inner_margin(Margin::same(8)).show(
@@ -478,21 +612,29 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                                 if !m.reason.is_empty() {
                                     ui.label(RichText::new(&m.reason).size(12.0).color(t.text_dim));
                                 }
-                                let usable = item.is_some() && *item == current || item.is_some();
+                                let usable = origin.is_some();
                                 ui.horizontal(|ui| {
                                     let h = pill(ui, &t, "Highlight", Kind::Go, usable);
                                     app.auto.add(&format!("rek.ai.highlight.{ci}.{mi}"), h.rect, "Highlight");
-                                    if h.clicked()
-                                        && let Some(it) = item
-                                    {
-                                        act = Some(Act::Highlight(*it, m.clone()));
-                                    }
-                                    let a = pill(ui, &t, "Add to timeline", Kind::Normal, usable);
-                                    app.auto.add(&format!("rek.ai.add.{ci}.{mi}"), a.rect, "Add to timeline");
-                                    if a.clicked()
-                                        && let Some(it) = item
-                                    {
-                                        act = Some(Act::Add(*it, m.clone()));
+                                    // a clip's section goes to the timeline; a sequence's is already there, so it is marked
+                                    let second = if matches!(origin, Some(Origin::Sequence(..))) { "Mark In/Out" } else { "Add to timeline" };
+                                    let a = pill(ui, &t, second, Kind::Normal, usable);
+                                    app.auto.add(&format!("rek.ai.add.{ci}.{mi}"), a.rect, second);
+                                    match origin {
+                                        Some(Origin::Clip(it)) => {
+                                            if h.clicked() {
+                                                act = Some(Act::Highlight(*it, m.clone()));
+                                            }
+                                            if a.clicked() {
+                                                act = Some(Act::Add(*it, m.clone()));
+                                            }
+                                        }
+                                        Some(Origin::Sequence(seq, words)) => {
+                                            if h.clicked() || a.clicked() {
+                                                act = Some(Act::InSequence { seq: *seq, read: words.clone(), m: m.clone(), mark: a.clicked() });
+                                            }
+                                        }
+                                        None => {}
                                     }
                                 });
                             },
@@ -586,8 +728,44 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
                 }
             }
         }
+        Some(Act::InSequence { seq, read, m, mark }) => show_in_sequence(app, seq, &read, &m, mark),
         None => {}
     }
+}
+
+/// Take a section found in a sequence's transcript to the Transcript tab, its words selected and the playhead at its start; or
+/// (`mark`) mark it with In and Out. Sequence `seq` is opened first when it is not the active one. A sequence that was edited since
+/// the scan (its words are not the ones that were read) is not trusted: the section's times are no longer where it was.
+fn show_in_sequence(app: &mut FilmcraftApp, seq: ItemId, read: &[(String, f64, f64)], m: &Match, mark: bool) {
+    if filmcraft_engine::transcript::scan_words(&app.session, seq) != read {
+        app.ui.status = "The sequence has changed since this scan. Ask again to find the section where it is now.".into();
+        return;
+    }
+    if app.session.state.active_sequence != Some(seq)
+        && let Err(e) = app.session.execute("sequence.open", json!({"item": seq.0}))
+    {
+        app.ui.status = e.to_string();
+        return;
+    }
+    let Some((first, last)) = filmcraft_engine::transcript::word_span(&app.session, m.s, m.e) else {
+        app.ui.status = "That section has no words in the sequence any more.".into();
+        return;
+    };
+    if mark {
+        match app.session.execute("transcript.select", json!({"from": first, "to": last})) {
+            Ok(_) => app.ui.status = format!("Marked \"{}\" with In and Out", m.title),
+            Err(e) => {
+                app.ui.status = e.to_string();
+                return;
+            }
+        }
+    } else {
+        let _ = app.session.execute("playhead.set", json!({"seconds": m.s}));
+    }
+    app.ui.transcript_sel = Some((first, last));
+    app.ui.transcript_scroll_to = Some(first);
+    app.ui.transcript_scope.pin = crate::panels::transcript_scope::Pin::Sequence;
+    app.ui.text_tab = "Transcript".into();
 }
 
 /// Make `item` the Source clip (the highlight and the send use the Source clip's transcript).
@@ -602,5 +780,84 @@ fn open_in_source(app: &mut FilmcraftApp, item: ItemId) -> bool {
             app.ui.status = e.to_string();
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    use filmcraft_project::{Transcript, Word};
+    use filmcraft_time::Tick;
+
+    /// The demo project with the words "Hello big world." transcribed for the media of its first A1 clip.
+    fn app_with_a_transcribed_sequence() -> (FilmcraftApp, ItemId, ItemId) {
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+        let seq = s.state.active_sequence.unwrap();
+        let mut t = Transcript { language: "en".into(), ..Default::default() };
+        for (text, a, b) in [("Hello", 0.2, 0.5), ("big", 0.6, 0.9), ("world.", 1.0, 1.4)] {
+            t.words.push(Word::new(text, clip.source_in + Tick::from_seconds_f64(a), clip.source_in + Tick::from_seconds_f64(b)));
+        }
+        t.normalize();
+        Arc::make_mut(&mut s.project).transcripts.insert(clip.item, Arc::new(t));
+        (FilmcraftApp::new(s), clip.item, seq)
+    }
+
+    fn words(s: &Scanned) -> Vec<&str> {
+        s.transcript.words.iter().map(|w| w.t.as_str()).collect()
+    }
+
+    /// The scanner can be pointed at a sequence, which it reads in sequence time; at nothing it cannot read it says so.
+    #[test]
+    fn a_sequence_can_be_chosen_to_scan() {
+        let (mut app, _, seq) = app_with_a_transcribed_sequence();
+        app.rek.ai.scan = Scan::Sequence(seq);
+        let scanned = scan_target(&app).unwrap();
+        assert_eq!(words(&scanned), ["Hello", "big", "world."]);
+        assert!(matches!(scanned.origin, Origin::Sequence(s, _) if s == seq) && scanned.read.ends_with("(sequence)"), "{}", scanned.read);
+        let start = filmcraft_engine::transcript::scan_words(&app.session, seq)[0].1;
+        assert!((scanned.transcript.words[0].s - start).abs() < 1e-9, "sequence seconds");
+        // a sequence with no transcript, and a source clip when none is open
+        app.rek.ai.scan = Scan::Sequence(ItemId(u64::MAX));
+        assert!(scan_target(&app).err().is_some_and(|e| e.contains("no transcript yet")));
+        app.rek.ai.scan = Scan::Clip;
+        assert!(scan_target(&app).err().is_some_and(|e| e.contains("Source monitor")));
+    }
+
+    /// Automatic follows the Transcript tab: the sequence when that is what it looks at, the clip when a clip was picked; and
+    /// when that has no transcript, the other.
+    #[test]
+    fn automatic_follows_the_transcript_tab() {
+        let (mut app, item, seq) = app_with_a_transcribed_sequence();
+        assert!(matches!(scan_target(&app).unwrap().origin, Origin::Sequence(s, _) if s == seq), "the tab looks at the sequence");
+        app.session.execute("source.open", json!({"item": item.0})).unwrap();
+        app.ui.transcript_scope.pick_clip();
+        assert!(matches!(scan_target(&app).unwrap().origin, Origin::Clip(i) if i == item), "the tab looks at the clip");
+        // nothing open in the Source monitor: the sequence is read although the tab looks at clips
+        app.session.state.source_item = None;
+        assert!(matches!(scan_target(&app).unwrap().origin, Origin::Sequence(s, _) if s == seq));
+    }
+
+    /// A section of a sequence is selected or marked where it is; a sequence edited since the scan is not trusted.
+    #[test]
+    fn a_section_of_a_sequence_is_marked_and_a_stale_scan_is_refused() {
+        let (mut app, _, seq) = app_with_a_transcribed_sequence();
+        let read = filmcraft_engine::transcript::scan_words(&app.session, seq);
+        let m = Match { start_seg: 0, end_seg: 0, first_word: 1, last_word: 2, s: read[1].1, e: read[2].2, title: "Big".into(), score: 9.0, reason: String::new() };
+        let mut stale = read.clone();
+        stale[0].0 = "Goodbye".into();
+        show_in_sequence(&mut app, seq, &stale, &m, true);
+        assert!(app.ui.status.contains("changed since this scan"), "{}", app.ui.status);
+        assert!(app.session.active_sequence().unwrap().mark_in.is_none() && app.ui.transcript_sel.is_none());
+        show_in_sequence(&mut app, seq, &read, &m, true);
+        assert_eq!(app.ui.transcript_sel, Some((1, 2)));
+        assert!(app.session.active_sequence().unwrap().mark_in.is_some() && app.session.active_sequence().unwrap().mark_out.is_some());
+        assert_eq!(app.ui.text_tab, "Transcript");
+        // without marking, only the words are selected and the playhead goes to the start
+        app.ui.transcript_sel = None;
+        show_in_sequence(&mut app, seq, &read, &m, false);
+        assert_eq!(app.ui.transcript_sel, Some((1, 2)));
+        assert!((app.session.playhead().seconds() - m.s).abs() < 0.05);
     }
 }

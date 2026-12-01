@@ -867,3 +867,24 @@ fn the_transcript_exports_as_text_rich_text_and_word_documents() {
     assert!(s.execute("transcript.export", json!({"path": path("t.pdf"), "format": "pdf"})).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// What the AI Transcript Scanner reads of a sequence (sequence seconds), and where a section it found is in the transcript.
+#[test]
+fn a_sequences_words_can_be_scanned_and_a_section_found_again() {
+    let (mut s, item, start) = session();
+    let seq = s.state.active_sequence.unwrap();
+    assert!(crate::transcript::scan_words(&s, seq).is_empty(), "nothing transcribed yet");
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let words = crate::transcript::scan_words(&s, seq);
+    assert_eq!(words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["Hello", "um", "world.", "Second", "speaker", "here."]);
+    assert!((words[0].1 - (start + Tick::from_seconds_f64(0.2)).seconds()).abs() < 1e-6, "in sequence time, not the media's");
+    assert!(words.iter().all(|w| w.2 >= w.1));
+    assert!(crate::transcript::scan_words(&s, ItemId(u64::MAX)).is_empty(), "not a sequence");
+    // a section of words is found by its times, and a part of a word counts as the word
+    assert_eq!(crate::transcript::word_span(&s, words[3].1, words[5].2), Some((3, 5)));
+    assert_eq!(crate::transcript::word_span(&s, words[3].1 + 0.01, words[3].2 - 0.01), Some((3, 3)));
+    assert_eq!(crate::transcript::word_span(&s, words[5].2 + 5.0, words[5].2 + 6.0), None, "past the last word");
+    // an edit changes what the scan reads, which is how a section found before it is known to be out of date
+    s.execute("transcript.extract", json!({"from": 1})).unwrap();
+    assert_ne!(crate::transcript::scan_words(&s, seq), words);
+}
