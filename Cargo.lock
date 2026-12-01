@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-aac"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-ac3"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -1891,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-apv"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -1901,14 +1901,14 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-audio-dsp"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
 ]
 
 [[package]]
 name = "filmcraft-automation"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "base64 0.23.1",
  "filmcraft-engine",
@@ -1925,7 +1925,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-av1"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
  "rayon",
@@ -1935,21 +1935,21 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-avi"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
 ]
 
 [[package]]
 name = "filmcraft-bitstream"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "craft-media",
 ]
 
 [[package]]
 name = "filmcraft-captions"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-project",
@@ -1962,11 +1962,11 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-cfb"
-version = "1.6.0"
+version = "1.7.0"
 
 [[package]]
 name = "filmcraft-cli"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-automation",
  "filmcraft-codecs",
@@ -1988,7 +1988,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-codecs"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-aac",
  "filmcraft-ac3",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-color"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "proptest",
  "serde",
@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-dng"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-dng",
  "image",
@@ -2046,7 +2046,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-dnx"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-edit"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-geom",
  "filmcraft-media",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-engine"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "craft-docpath",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-export"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-aac",
  "filmcraft-apv",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-flac"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2148,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-format"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "filmcraft-media",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-frame"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-time",
@@ -2173,7 +2173,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-geom"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "proptest",
  "serde",
@@ -2181,7 +2181,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-golden"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-frame",
@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-gpu"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-codecs",
  "filmcraft-color",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-h264"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-h264enc"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-hevc"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2248,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-interchange"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-cfb",
  "filmcraft-color",
@@ -2265,7 +2265,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-isobmff"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "craft-media",
  "filmcraft-testkit",
@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-matroska"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "craft-media",
  "filmcraft-testkit",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-media"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-dng",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-mp3enc"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-mpa"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-mpeg2v"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
  "rayon",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-mpegts"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
  "thiserror 2.0.21",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-mxf"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "filmcraft-testkit",
@@ -2343,21 +2343,21 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-ogg"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
 ]
 
 [[package]]
 name = "filmcraft-opus"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
 ]
 
 [[package]]
 name = "filmcraft-platform"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-codecs",
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-project"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-color",
  "filmcraft-geom",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-prores"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-render"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-audio-dsp",
  "filmcraft-captions",
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-scopes"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-color",
  "serde",
@@ -2437,7 +2437,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-speech"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -2456,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-testkit"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "png",
@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-text"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-color",
  "harfrust",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-time"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "proptest",
  "serde",
@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-tts"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -2501,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-tts-text"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2509,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-ui-egui"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "cpu-time",
  "craft-ui",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-vp8"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
  "thiserror 2.0.21",
@@ -2560,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-vp9"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-testkit",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "filmcraft-web"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "eframe",
  "egui",
@@ -5561,7 +5561,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rek-clipper"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "log",
@@ -8097,7 +8097,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "filmcraft-testkit",
  "serde_json",
