@@ -412,6 +412,12 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     if !spec.enabled || spec.transform.opacity <= 0.0 {
         return None;
     }
+    // 3D text has a drawing path of its own
+    if let (LayerContent::Text(t), Some(d)) = (&spec.content, &spec.three_d)
+        && let crate::title3d::Drawn::Done(r) = crate::title3d::raster(spec, t, d, m, cw, ch)
+    {
+        return r;
+    }
     let s = xform_scale(m).max(1e-6);
     let ap = &spec.appearance;
     let text = match &spec.content {

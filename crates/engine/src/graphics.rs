@@ -215,6 +215,7 @@ fn param_id(k: &str) -> &str {
         "boxHeight" => "box_height",
         "anchorPoint" => "anchor",
         "cornerRadius" => "corner_radius",
+        "threeD" | "3d" => graphic::three_d::THREE_D,
         other => other,
     }
 }
@@ -228,6 +229,7 @@ pub(crate) fn to_param(template: &ParamValue, id: &str, v: &Value) -> Option<Par
             "stroke_type" | "stroke2_type" => graphic::STROKE_OPTS,
             "fill_kind" => graphic::FILL_KIND_OPTS,
             "shape" => SHAPE_OPTS,
+            "d3_bevel" => graphic::three_d::BEVEL_OPTS,
             _ => &[],
         };
         let n = name.to_ascii_lowercase().replace('_', " ");
@@ -260,6 +262,17 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
         let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         let old = prm.value_at(mt);
         prm.set_at(mt, pv.clone());
+        // switching 3D on gives a layer saved before 3D existed all its settings, so that Effect
+        // Controls lists them and each can be keyframed
+        if id == graphic::three_d::THREE_D && pv.as_bool() == Some(true) {
+            let all: Vec<&str> = filmcraft_project::find_effect(&e.effect)
+                .into_iter()
+                .flat_map(|d| d.params.iter().map(|p| p.id).filter(|p| p.starts_with(graphic::three_d::PREFIX)))
+                .collect();
+            for d3 in all {
+                param_entry(e, d3);
+            }
+        }
         if let (ParamValue::Text(a), ParamValue::Text(b), "text") = (&old, &pv, id)
             && let Some(x) = e.layer.as_mut()
         {
@@ -1117,7 +1130,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Set Graphic Properties",
             &[],
             None,
-            r##"{"clip":id?,"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y],"scale":100,"rotation":0,"opacity":100,…},"time":ticks?,"merge":bool?,"begin":bool?}"##,
+            r##"{"clip":id?,"layer":n|name?,"props":{"font":"Inter","font_style":"Bold","size":120,"align":"center","tracking":50,"leading":0,"fill_color":"#ffcc00","stroke":true,"stroke_width":6,"background":true,"shadow":true,"position":[x,y],"scale":100,"rotation":0,"opacity":100,"three_d":true,"d3_depth":30,"d3_bevel":"angular","d3_swivel":20,…},"time":ticks?,"merge":bool?,"begin":bool?}"##,
             has_graphic,
             |s, p| {
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.set", "no graphic clip"))?;

@@ -1,5 +1,5 @@
 //! Legacy Title Properties: the panel on the right of the Title Designer, laid out as Premiere's Legacy Titler lays it out
-//! (Transform, Properties, Fill, Strokes, Shadow, Background). It edits the object picked in the picture, through
+//! (Transform, Properties, Fill, Strokes, Shadow, Background), with a second tab for 3D text. It edits the object picked in the picture, through
 //! `graphics.*` commands. Objects are picked, deleted, duplicated and stacked on the picture itself (click, Delete, Ctrl+D, the
 //! right-click menu) and aligned from the left of the window, not here.
 //!
@@ -28,6 +28,8 @@ struct Cx<'a> {
     /// The title's canvas size (a position still on "the middle of the canvas" is shown as that).
     canvas: (u32, u32),
     actions: &'a mut Vec<(String, Value)>,
+    /// Automation entries of the 3D tab's widgets: (id, where, label).
+    autos: Vec<(String, egui::Rect, String)>,
 }
 
 impl Cx<'_> {
@@ -61,6 +63,30 @@ impl Cx<'_> {
     fn set(&mut self, id: &str, v: Value, merge: bool) {
         self.actions.push(("graphics.set".into(), json!({"clip": self.clip.0, "layer": self.layer, "props": {id: v}, "merge": merge})));
     }
+    /// Make a widget of the 3D settings known to automation (`titler.3d.*`), when it is in view.
+    fn auto(&mut self, ui: &egui::Ui, id: &str, rect: egui::Rect, label: &str) {
+        let name = match id.strip_prefix(graphic::three_d::PREFIX) {
+            Some(rest) => rest,
+            None if id == graphic::three_d::THREE_D => "on",
+            None => return,
+        };
+        if ui.clip_rect().contains(rect.center()) {
+            self.autos.push((format!("titler.3d.{name}"), rect, label.to_string()));
+        }
+    }
+    /// An opaque colour (the surfaces and lights of 3D text have no transparency).
+    fn solid_color(&mut self, ui: &mut egui::Ui, label: &str, id: &str) {
+        let c = self.c(id);
+        let mut px = [(c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8];
+        ui.horizontal(|ui| {
+            self.label(ui, label);
+            let r = ui.color_edit_button_srgb(&mut px);
+            self.auto(ui, id, r.rect, label);
+            if r.changed() {
+                self.set(id, json!([px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, 1.0]), true);
+            }
+        });
+    }
     fn label(&self, ui: &mut egui::Ui, text: &str) {
         ui.add_sized([LABEL_W, 18.0], egui::Label::new(RichText::new(text).color(self.t.text_dim).size(12.0)));
     }
@@ -68,7 +94,9 @@ impl Cx<'_> {
         let mut v = self.f(id);
         ui.horizontal(|ui| {
             self.label(ui, label);
-            if ui.add(egui::DragValue::new(&mut v).speed(speed).range(range)).changed() {
+            let r = ui.add(egui::DragValue::new(&mut v).speed(speed).range(range));
+            self.auto(ui, id, r.rect, label);
+            if r.changed() {
                 self.set(id, json!(v), true);
             }
         });
@@ -96,13 +124,16 @@ impl Cx<'_> {
         let cur = self.n(id) as usize;
         ui.horizontal(|ui| {
             self.label(ui, label);
-            craft_ui::ComboBox::from_id_salt(("titler-choice", id)).selected_text(opts.get(cur).copied().unwrap_or("")).show_ui(ui, |ui| {
+            let combo = craft_ui::ComboBox::from_id_salt(("titler-choice", id)).selected_text(opts.get(cur).copied().unwrap_or("")).show_ui(ui, |ui| {
                 for (i, o) in opts.iter().enumerate() {
-                    if ui.selectable_label(i == cur, *o).clicked() {
+                    let r = ui.selectable_label(i == cur, *o);
+                    self.auto(ui, id, r.rect, o);
+                    if r.clicked() {
                         self.set(id, json!(i), false);
                     }
                 }
             });
+            self.auto(ui, id, combo.response.rect, label);
         });
     }
 }
@@ -143,17 +174,41 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
     };
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("titler-props-in"));
     bui.set_clip_rect(rect);
+    let mut tab_3d = app.rek.titler.tab_3d;
+    let mut autos = Vec::new();
     egui::ScrollArea::vertical().id_salt("titler-props-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
         ui.set_width(rect.width() - 14.0);
         ui.label(RichText::new("Legacy Title Properties").strong().color(t.text));
         ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (label, id, three_d) in [("Title", "titler.tab.title", false), ("3D", "titler.tab.3d", true)] {
+                let r = ui.selectable_label(tab_3d == three_d, RichText::new(label).strong());
+                autos.push((id.to_string(), r.rect, label.to_string()));
+                if r.clicked() {
+                    tab_3d = three_d;
+                }
+            }
+        });
+        ui.separator();
         let Some(l) = sel else {
             ui.label(RichText::new("Click an object in the picture to edit it.").color(t.text_faint));
             return;
         };
         let e = &it.effects[idx[l]];
         let is_text = e.effect == graphic::TEXT_LAYER;
-        let mut cx = Cx { clip, layer: l, e, mt, t, canvas, actions };
+        let mut cx = Cx { clip, layer: l, e, mt, t, canvas, actions, autos: Vec::new() };
+        if tab_3d {
+            if is_text {
+                three_d_tab(ui, &mut cx);
+            } else {
+                ui.label(RichText::new("3D works on text objects. Click a text object in the picture.").color(t.text_faint));
+            }
+            autos.append(&mut cx.autos);
+            return;
+        }
+        if cx.b(graphic::three_d::THREE_D) {
+            ui.label(RichText::new("3D is on: colors come from the 3D tab, and strokes are not drawn.").color(t.text_faint).size(11.5));
+        }
 
         section(ui, &mut cx, "Transform", None, true, |ui, cx| {
             cx.num(ui, "Opacity", "opacity", 0.5, 0.0..=100.0);
@@ -216,6 +271,84 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
             cx.num(ui, "Corner Radius", "background_radius", 0.25, 0.0..=1000.0);
         });
     });
+    app.rek.titler.tab_3d = tab_3d;
+    for (id, r, label) in autos {
+        app.auto.add(&id, r, &label);
+    }
+}
+
+/// The 3D tab: the switch, then thickness, angle and perspective, surfaces and lights.
+fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
+    let mut on = cx.b(graphic::three_d::THREE_D);
+    let r = ui.checkbox(&mut on, RichText::new("3D text").strong().color(cx.t.text));
+    cx.auto(ui, graphic::three_d::THREE_D, r.rect, "3D text");
+    if r.changed() {
+        cx.set(graphic::three_d::THREE_D, json!(on), false);
+    }
+    if !cx.b(graphic::three_d::THREE_D) {
+        ui.label(
+            RichText::new("Gives this text thickness, a viewing angle, surfaces and lights. Shadow and Background still apply.")
+                .color(cx.t.text_faint)
+                .size(11.5),
+        );
+        return;
+    }
+    section(ui, cx, "Depth and Bevel", None, true, |ui, cx| {
+        cx.num(ui, "Depth", "d3_depth", 0.5, 0.0..=2000.0);
+        cx.choice(ui, "Bevel Style", "d3_bevel", graphic::three_d::BEVEL_OPTS);
+        cx.num(ui, "Bevel Size", "d3_bevel_size", 0.1, 0.0..=200.0);
+    });
+    section(ui, cx, "Angle and Perspective", None, true, |ui, cx| {
+        cx.num(ui, "Tilt", "d3_tilt", 0.5, -360.0..=360.0);
+        cx.num(ui, "Swivel", "d3_swivel", 0.5, -360.0..=360.0);
+        cx.num(ui, "Perspective", "d3_perspective", 0.5, 0.0..=120.0);
+        cx.num(ui, "View Point X", "d3_view_x", 0.5, -500.0..=500.0);
+        cx.num(ui, "View Point Y", "d3_view_y", 0.5, -500.0..=500.0);
+    });
+    section(ui, cx, "Surface", None, true, |ui, cx| {
+        cx.solid_color(ui, "Front Color", "d3_front_color");
+        cx.solid_color(ui, "Bevel Color", "d3_bevel_color");
+        cx.solid_color(ui, "Side Color", "d3_side_color");
+        cx.num(ui, "Roughness", "d3_roughness", 0.5, 0.0..=100.0);
+        cx.num(ui, "Shine", "d3_shine", 0.5, 0.0..=100.0);
+    });
+    section(ui, cx, "Light 1", None, true, |ui, cx| {
+        cx.num(ui, "Angle", "d3_light_angle", 1.0, -360.0..=360.0);
+        cx.num(ui, "Height", "d3_light_height", 0.5, -90.0..=90.0);
+        cx.num(ui, "Intensity", "d3_light_strength", 0.5, 0.0..=1000.0);
+        cx.solid_color(ui, "Color", "d3_light_color");
+    });
+    section(ui, cx, "Light 2", None, true, |ui, cx| {
+        cx.num(ui, "Angle", "d3_light2_angle", 1.0, -360.0..=360.0);
+        cx.num(ui, "Height", "d3_light2_height", 0.5, -90.0..=90.0);
+        cx.num(ui, "Intensity", "d3_light2_strength", 0.5, 0.0..=1000.0);
+        cx.solid_color(ui, "Color", "d3_light2_color");
+    });
+    section(ui, cx, "Light From Everywhere", None, true, |ui, cx| {
+        cx.num(ui, "Intensity", "d3_ambient", 0.5, 0.0..=1000.0);
+    });
+    ui.add_space(6.0);
+    let r = ui.button("Reset 3D settings");
+    cx.auto(ui, "d3_reset", r.rect, "Reset 3D settings");
+    if r.clicked()
+        && let Some(def) = filmcraft_project::find_effect(graphic::TEXT_LAYER)
+    {
+        let props: serde_json::Map<String, Value> = def
+            .params
+            .iter()
+            .filter(|p| p.id.starts_with(graphic::three_d::PREFIX))
+            .filter_map(|p| {
+                let v = match &p.default {
+                    ParamValue::Float(v) => json!(v),
+                    ParamValue::Choice(c) => json!(c),
+                    ParamValue::Color(c) => json!(c),
+                    _ => return None,
+                };
+                Some((p.id.to_string(), v))
+            })
+            .collect();
+        cx.actions.push(("graphics.set".into(), json!({"clip": cx.clip.0, "layer": cx.layer, "props": props})));
+    }
 }
 
 /// Width and Height in canvas pixels, as the object is drawn (its own size times its scale).

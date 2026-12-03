@@ -758,3 +758,35 @@ fn distribute_by_edges_and_the_lower_third_and_duplicate() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(layers(&s, ClipId(clip)).len(), before);
 }
+
+#[test]
+fn three_d_is_switched_on_and_set_through_commands() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "3D", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let r = s.execute("graphics.newText", json!({"text": "Defiance"})).unwrap();
+    let clip = r["clip"].as_u64().unwrap();
+    assert!(layers(&s, ClipId(clip))[0].three_d.is_none(), "3D is off until asked for");
+    // a layer saved before 3D existed has none of the settings
+    let seq = s.state.active_sequence.unwrap();
+    s.edit("strip", |p, _| {
+        let q = p.sequence_mut(seq).unwrap();
+        let it = q.find_item_mut(ClipId(clip)).unwrap().1;
+        for e in &mut it.effects {
+            e.params.retain(|k, _| k != "three_d" && !k.starts_with("d3_"));
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"three_d": true}})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let it = q.find_item(ClipId(clip)).unwrap().1;
+    let e = &it.effects[layer_indices(&it.effects)[0]];
+    assert!(e.params.contains_key("d3_depth") && e.params.contains_key("d3_light2_color"), "every setting is there to keyframe");
+    s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"d3_depth": 60, "d3_bevel": "convex", "d3_swivel": -20}})).unwrap();
+    let d = layers(&s, ClipId(clip))[0].three_d.clone().unwrap();
+    assert_eq!((d.depth, d.bevel, d.swivel), (60.0, 3, -20.0));
+    assert!(s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"d3_bevel": "round"}})).is_err());
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(layers(&s, ClipId(clip))[0].three_d.is_none(), "undo switches it off again");
+}

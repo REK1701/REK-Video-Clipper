@@ -27,6 +27,8 @@ pub struct TitlerUi {
     pub open: bool,
     /// Hide the safe-title / safe-action margins.
     safe_off: bool,
+    /// The properties panel shows its 3D tab.
+    tab_3d: bool,
     /// The name typed for saving the title to the project, and the clip it belongs to.
     name: String,
     name_for: Option<u64>,

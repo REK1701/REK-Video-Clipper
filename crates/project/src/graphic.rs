@@ -17,6 +17,8 @@ use filmcraft_time::Tick;
 use crate::effect::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind};
 use crate::keyframe::{Param, ParamValue};
 
+pub mod three_d;
+
 pub const TEXT_LAYER: &str = "graphic_text";
 pub const SHAPE_LAYER: &str = "graphic_shape";
 
@@ -150,7 +152,7 @@ fn layer_def(id: &'static str, name: &'static str, mut params: Vec<ParamDef>) ->
 pub(crate) fn layer_defs() -> Vec<EffectDef> {
     const X: &str = "Text";
     const S: &str = "Shape";
-    vec![
+    let mut v = vec![
         layer_def(
             TEXT_LAYER,
             "Text",
@@ -188,7 +190,12 @@ pub(crate) fn layer_defs() -> Vec<EffectDef> {
                 p("points", "Path Points", ParamKind::Curve { hue: false }, ParamValue::Curve(vec![]), false, S),
             ],
         ),
-    ]
+    ];
+    // 3D is for text only, listed after the flat settings
+    if let Some(text) = v.first_mut() {
+        text.params.extend(three_d::params());
+    }
+    v
 }
 
 /// A linear fill across the layer's local bounds. Colours are sRGB-encoded straight RGBA.
@@ -326,6 +333,8 @@ pub struct LayerSpec {
     pub content: LayerContent,
     pub appearance: Appearance,
     pub transform: LayerTransform,
+    /// Set when the text layer is drawn as 3D text.
+    pub three_d: Option<Box<three_d::ThreeD>>,
 }
 
 fn val(e: &EffectInstance, id: &str, t: Tick) -> ParamValue {
@@ -460,6 +469,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
             rotation: ff(e, "rotation", t) as f64,
             opacity: (ff(e, "opacity", t) / 100.0).clamp(0.0, 1.0),
         },
+        three_d: if e.effect == TEXT_LAYER { three_d::eval(e, t, frame) } else { None },
     })
 }
 
