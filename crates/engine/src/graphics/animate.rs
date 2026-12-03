@@ -1,0 +1,266 @@
+//! 3D title animation: `graphics.keyframe` (one property of a text or shape object at one time) and
+//! `graphics.animate3d` (ready-made moves). A ready-made move is nothing but the ordinary settings
+//! and keyframes, so everything in it can be changed by hand afterwards.
+
+use filmcraft_project::graphic::{self, three_d};
+use filmcraft_project::graphic_design::GraphicMeta;
+use filmcraft_project::{EffectInstance, Interpolation, ItemKind, Keyframe, ParamValue};
+use filmcraft_time::Tick;
+use serde_json::{Value, json};
+
+use super::{layer_effect_index, param_entry, param_id, target_clip};
+use crate::commands::{bad, bool_p, f64_p, str_p, time_p};
+use crate::{Result, Session};
+
+/// The ready-made moves: (id, name).
+pub const PRESETS: &[(&str, &str)] = &[
+    ("flyIn", "Fly In From Camera"),
+    ("rise", "Rise Up"),
+    ("drop", "Drop In"),
+    ("spin", "Spin In"),
+    ("assemble", "Assemble From Pieces"),
+    ("swing", "Swing In"),
+    ("push", "Slow Push In"),
+];
+
+/// The settings that make up a letter animation (a move replaces them all).
+const LETTER_PARAMS: &[&str] = &[
+    "d3_from_x",
+    "d3_from_y",
+    "d3_from_z",
+    "d3_from_tilt",
+    "d3_from_swivel",
+    "d3_from_spin",
+    "d3_from_scale",
+    "d3_from_opacity",
+    "d3_stagger",
+    "d3_order",
+    "d3_ease",
+    "d3_scatter",
+    "d3_scatter_turn",
+];
+/// The settings a ready-made move may keyframe.
+const MOVED_PARAMS: &[&str] = &["d3_progress", "d3_distance", "d3_swivel"];
+
+/// `graphics.keyframe`: put a keyframe of a property at the playhead (or `time`), or take away the
+/// one that is there; with `all`, take away its whole animation, keeping its value at that time.
+pub(super) fn keyframe(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.keyframe";
+    let clip = target_clip(s, p).ok_or_else(|| bad(ID, "no graphic clip"))?;
+    let (_, ei) = layer_effect_index(s, clip, p)?;
+    let pid = param_id(str_p(p, "param").ok_or_else(|| bad(ID, "need `param`"))?).to_string();
+    let all = bool_p(p, "all").unwrap_or(false);
+    let at = time_p(s, p, "").unwrap_or_else(|| s.playhead());
+    s.edit_sequence(if all { "Remove Animation" } else { "Add/Remove Keyframe" }, |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let mt = it.source_time_at(at.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
+        let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
+        if !e.def().and_then(|d| d.param(&pid)).is_some_and(|d| d.animatable) {
+            return Err(bad(ID, format!("`{pid}` cannot be animated")));
+        }
+        let prm = param_entry(e, &pid).ok_or_else(|| bad(ID, format!("no property `{pid}`")))?;
+        let added = if all {
+            if prm.is_animated() {
+                prm.value = prm.value_at(mt);
+                prm.keyframes.clear();
+            }
+            false
+        } else {
+            let added = !prm.remove_keyframe_at(mt);
+            if added {
+                prm.add_keyframe(mt);
+            }
+            added
+        };
+        Ok(json!({"added": added, "keyframes": prm.keyframes.len(), "mediaTime": mt.0}))
+    })
+}
+
+fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
+    if let Some(p) = param_entry(e, id) {
+        p.value = v;
+        p.keyframes.clear();
+    }
+}
+
+fn num(e: &EffectInstance, id: &str) -> f64 {
+    e.params.get(id).and_then(|p| p.value.as_f64()).filter(|v| v.is_finite()).unwrap_or(0.0)
+}
+
+/// Take any 3D animation off a layer: the letters at rest with their start unset, and the moved
+/// settings standing still where they rest.
+fn clear(e: &mut EffectInstance) {
+    for id in MOVED_PARAMS {
+        if let Some(p) = e.params.get_mut(*id)
+            && p.is_animated()
+        {
+            // a move goes from away to rest (and may leave again): rest is its second keyframe
+            if let Some(k) = p.keyframes.get(1).or(p.keyframes.first()) {
+                p.value = k.value.clone();
+            }
+            p.keyframes.clear();
+        }
+    }
+    let def = filmcraft_project::find_effect(graphic::TEXT_LAYER);
+    for id in LETTER_PARAMS {
+        if let Some(d) = def.as_ref().and_then(|d| d.param(id)) {
+            let v = d.default.clone();
+            set(e, id, v);
+        }
+    }
+    set(e, "d3_progress", ParamValue::Float(100.0));
+}
+
+/// Where the move of a title happens in its clip.
+struct Timing {
+    first: Tick,
+    last: Tick,
+    /// How long the way in (and the way out) takes.
+    d: Tick,
+    out: bool,
+}
+
+/// Keyframe `id` from `away` to `rest`, and back again at the end when the move also leaves.
+/// `soft` slows the arrival and the departure.
+fn moving(e: &mut EffectInstance, id: &str, away: f64, rest: f64, t: &Timing, soft: bool) {
+    let Some(p) = param_entry(e, id) else { return };
+    let key = |time: Tick, v: f64, interp: Interpolation| {
+        let mut k = Keyframe::new(time, ParamValue::Float(v));
+        k.interp = interp;
+        k
+    };
+    let (arrive, leave) = if soft { (Interpolation::EaseIn, Interpolation::EaseOut) } else { (Interpolation::Linear, Interpolation::Linear) };
+    p.value = ParamValue::Float(rest);
+    p.keyframes = vec![key(t.first, away, Interpolation::Linear), key(t.first + t.d, rest, arrive)];
+    if t.out {
+        let go = t.last - t.d;
+        if go > t.first + t.d {
+            p.keyframes.push(key(go, rest, leave));
+        } else if let Some(k) = p.keyframes.last_mut() {
+            k.interp = if soft { Interpolation::Bezier } else { Interpolation::Linear };
+        }
+        p.keyframes.push(key(t.last, away, Interpolation::Linear));
+    }
+}
+
+/// Make layer `e` do move `preset` on a frame `frame` high.
+fn apply(e: &mut EffectInstance, preset: &str, frame_h: f64, t: &Timing) -> bool {
+    let fov = num(e, "d3_perspective");
+    let fov = if fov > 1.0 { fov.min(120.0) } else { 40.0 };
+    // from the camera to the screen
+    let camera = frame_h / 2.0 / (fov.to_radians() / 2.0).tan();
+    let float = ParamValue::Float;
+    let letters = |e: &mut EffectInstance, order: u32, ease: u32, stagger: f64, start: &[(&str, f64)]| {
+        set(e, "d3_order", ParamValue::Choice(order));
+        set(e, "d3_ease", ParamValue::Choice(ease));
+        set(e, "d3_stagger", float(stagger));
+        for (id, v) in start {
+            set(e, id, float(*v));
+        }
+        moving(e, "d3_progress", 0.0, 100.0, t, false);
+    };
+    let (first_to_last, center_out, random) = (0, 2, 4);
+    let (ease_out, ease_in_out, overshoot) = (1, 3, 4);
+    match preset {
+        "flyIn" => letters(
+            e,
+            random,
+            ease_out,
+            60.0,
+            &[("d3_from_z", -0.8 * camera), ("d3_scatter", 0.35 * frame_h), ("d3_scatter_turn", 90.0), ("d3_from_opacity", 0.0)],
+        ),
+        "rise" => letters(e, first_to_last, ease_out, 60.0, &[("d3_from_y", 0.2 * frame_h), ("d3_from_tilt", 90.0), ("d3_from_opacity", 0.0)]),
+        "drop" => letters(e, first_to_last, overshoot, 60.0, &[("d3_from_y", -0.4 * frame_h), ("d3_from_opacity", 0.0)]),
+        "spin" => letters(e, center_out, ease_out, 50.0, &[("d3_from_swivel", 270.0), ("d3_from_scale", 20.0), ("d3_from_opacity", 0.0)]),
+        "assemble" => letters(e, random, ease_in_out, 30.0, &[("d3_scatter", 0.6 * frame_h), ("d3_scatter_turn", 360.0), ("d3_from_opacity", 0.0)]),
+        "swing" => {
+            let rest = num(e, "d3_swivel");
+            moving(e, "d3_swivel", rest + 90.0, rest, t, true);
+        }
+        "push" => {
+            // one slow move over the whole title
+            let rest = num(e, "d3_distance");
+            let whole = Timing { first: t.first, last: t.last, d: t.last - t.first, out: false };
+            moving(e, "d3_distance", rest + 0.35 * camera, rest, &whole, false);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// `graphics.animate3d`: replace a text object's 3D animation with a ready-made move (`none`: take
+/// the animation off). The text is made 3D if it was not.
+pub(super) fn animate(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.animate3d";
+    let clip = target_clip(s, p).ok_or_else(|| bad(ID, "no graphic clip"))?;
+    let (_, ei) = layer_effect_index(s, clip, p)?;
+    let preset = str_p(p, "preset").ok_or_else(|| bad(ID, "need `preset`"))?.to_string();
+    if preset == "reset" {
+        // every 3D setting back to how it started, 3D itself left as it is
+        return s.edit_sequence("Reset 3D Settings", |q, _, _| {
+            let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+            let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
+            if let Some(def) = filmcraft_project::find_effect(&e.effect) {
+                for d in def.params.iter().filter(|d| d.id.starts_with(three_d::PREFIX)) {
+                    set(e, d.id, d.default.clone());
+                }
+            }
+            Ok(json!({"preset": "reset"}))
+        });
+    }
+    if preset != "none" && !PRESETS.iter().any(|(id, _)| *id == preset) {
+        let known: Vec<&str> = PRESETS.iter().map(|(id, _)| *id).collect();
+        return Err(bad(ID, format!("`preset` is one of {}, none or reset", known.join(", "))));
+    }
+    let out = bool_p(p, "out").unwrap_or(false);
+    let seconds = f64_p(p, "seconds").filter(|v| v.is_finite()).unwrap_or(1.5).clamp(0.1, 600.0);
+    let (rate, size) = {
+        let q = s.active_sequence().ok_or_else(|| bad(ID, "no sequence"))?;
+        let (_, it) = q.find_item(clip).ok_or_else(|| bad(ID, "no such clip"))?;
+        let size = match s.project.item(it.item).map(|i| &i.kind) {
+            Some(ItemKind::Graphic { height, .. }) => *height,
+            _ => q.settings.height,
+        };
+        (q.settings.frame_rate, size)
+    };
+    s.edit_sequence("Animate 3D Title", |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let first = it.source_time_at(it.start);
+        // the last frame the title is on screen
+        let last = it.source_time_at((it.end() - rate.frame_duration()).max(it.start));
+        let span = (last - first).max(Tick::ZERO);
+        let most = if out { Tick(span.0 / 2) } else { span };
+        let d = rate.snap(Tick::from_seconds_f64(seconds).min(most)).max(rate.frame_duration());
+        let (source_in, length) = (it.source_in, it.duration);
+        let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
+        if e.effect != graphic::TEXT_LAYER {
+            return Err(bad(ID, "3D animation works on text objects"));
+        }
+        clear(e);
+        if preset != "none" {
+            set(e, three_d::THREE_D, ParamValue::Bool(true));
+            let all: Vec<&str> = filmcraft_project::find_effect(&e.effect)
+                .into_iter()
+                .flat_map(|d| d.params.iter().map(|p| p.id).filter(|p| p.starts_with(three_d::PREFIX)))
+                .collect();
+            for id in all {
+                param_entry(e, id);
+            }
+            apply(e, &preset, f64::from(size), &Timing { first, last, d, out });
+            // the way in and the way out keep their length when the title is made longer or shorter
+            if out {
+                let meta = it.graphic.get_or_insert_with(|| Box::new(GraphicMeta::default()));
+                if !meta.has_responsive_time() {
+                    meta.design_in = source_in;
+                    meta.design_duration = length;
+                }
+                let (intro, outro) = (meta.intro.max(d), meta.outro.max(d));
+                if intro + outro <= meta.design_duration {
+                    meta.intro = intro;
+                    meta.outro = outro;
+                }
+            }
+        }
+        Ok(json!({"preset": preset, "seconds": d.seconds(), "out": out}))
+    })
+}

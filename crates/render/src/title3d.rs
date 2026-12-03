@@ -5,6 +5,9 @@
 //! This is the CPU reference renderer. At no turn the front faces lie on the layer plane, where
 //! flat text would be, at the same size, so on-canvas editing lines up with them.
 //!
+//! In a letter animation each solid has a pose of its own (see [`motion`]); what reaches the
+//! camera is cut off there.
+//!
 //! The existing drop shadow (cast by the letters' silhouette) and background box apply behind the
 //! letters; fill and strokes belong to flat text and are not used. A character with a fill colour
 //! of its own keeps it on its front face.
@@ -21,6 +24,7 @@ use crate::graphics::premul_linear;
 use crate::image::Image;
 
 mod mesh;
+mod motion;
 use mesh::{Bevel, Mesh, Surface};
 
 /// Past this much text or outline detail the layer is drawn flat.
@@ -32,12 +36,31 @@ const MAX_CONTOUR_POINTS: usize = 1500;
 const MAX_BEVEL_OF_SIZE: f64 = 0.035;
 /// Output rows drawn at a time (bounds the supersampled buffers).
 const BAND: usize = 24;
+/// Nearest anything comes to the camera, as a share of its distance to the screen.
+const NEAR: f64 = 0.1;
 
 /// One glyph (or underline) as a solid, in layer space.
 struct Letter {
     mesh: Mesh,
     /// The style run it was set in (0 = the layer's style).
     run: u16,
+    /// What it turns and grows about in a letter animation.
+    middle: [f64; 3],
+    /// Its place among the letters, for the order they move in.
+    place: usize,
+}
+
+/// The middle of a mesh's box.
+fn middle_of(m: &Mesh) -> [f64; 3] {
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for p in &m.positions {
+        for i in 0..3 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    std::array::from_fn(|i| if lo[i] <= hi[i] { (f64::from(lo[i]) + f64::from(hi[i])) / 2.0 } else { 0.0 })
 }
 
 /// What [`raster`] made of a layer.
@@ -113,15 +136,19 @@ fn letters(layout: &Layout, d: &ThreeD, detail: f32) -> Option<Vec<Letter>> {
     for g in &layout.glyphs {
         let m = solid(glyph_contours(g, detail), detail, &mut points, bevel, bevel_for(g.size), depth)?;
         if !m.triangles.is_empty() {
-            out.push(Letter { mesh: m, run: g.run });
+            let (middle, place) = (middle_of(&m), out.len());
+            out.push(Letter { mesh: m, run: g.run, middle, place });
         }
     }
+    // an underline moves with the middle letter
+    let halfway = out.len() / 2;
     let size = layout.glyphs.iter().map(|g| g.size).fold(0.0f32, f32::max);
     for (i, u) in layout.underlines.iter().enumerate() {
         let [x0, y0, x1, y1] = u.map(f64::from);
         let rect = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
         let m = solid(vec![rect], detail, &mut points, bevel, bevel_for(size).min((y1 - y0) * 0.3), depth)?;
-        out.push(Letter { mesh: m, run: layout.underline_runs.get(i).copied().unwrap_or(0) });
+        let middle = middle_of(&m);
+        out.push(Letter { mesh: m, run: layout.underline_runs.get(i).copied().unwrap_or(0), middle, place: halfway });
     }
     Some(out)
 }
@@ -135,6 +162,8 @@ struct Camera {
     /// Layer plane → frame.
     layer: filmcraft_geom::Affine,
     z_scale: f64,
+    /// The whole title moved away from the viewer, layer pixels.
+    away: f64,
     /// The point of the frame the camera faces.
     centre: [f64; 2],
     /// Distance from the camera to the screen plane (`None`: no perspective).
@@ -166,27 +195,39 @@ impl Camera {
         [x, y, z]
     }
 
-    fn vertex(&self, pos: [f32; 3], normal: [f32; 3]) -> Option<Vertex> {
-        let rel: [f64; 3] = std::array::from_fn(|i| f64::from(pos[i]) - self.pivot[i]);
+    /// A point of the layer (and its normal) in frame space, z away from the viewer.
+    fn place(&self, pos: [f64; 3], normal: [f64; 3]) -> Placed {
+        let rel: [f64; 3] = std::array::from_fn(|i| pos[i] - self.pivot[i]);
         let t = self.turn(rel);
-        let (x, y, z) = (t[0] + self.pivot[0], t[1] + self.pivot[1], (t[2] + self.pivot[2]) * self.z_scale);
+        let (x, y, z) = (t[0] + self.pivot[0], t[1] + self.pivot[1], (t[2] + self.pivot[2] + self.away) * self.z_scale);
         let a = &self.layer;
-        let (fx, fy) = (a.a * x + a.c * y + a.e, a.b * x + a.d * y + a.f);
+        // normals go by the inverse transpose of the same transform
+        let n = self.turn(normal);
+        let det = a.a * a.d - a.b * a.c;
+        let n = [(a.d * n[0] - a.b * n[1]) / det, (-a.c * n[0] + a.a * n[1]) / det, n[2] / self.z_scale];
+        Placed { p: [a.a * x + a.c * y + a.e, a.b * x + a.d * y + a.f, z], n }
+    }
+
+    /// The least z that can be seen (`None`: no perspective, everything can).
+    fn nearest(&self) -> Option<f64> {
+        self.distance.map(|d| d * (NEAR - 1.0))
+    }
+
+    /// Through the camera onto the device.
+    fn project(&self, q: &Placed) -> Option<Vertex> {
+        let [fx, fy, z] = q.p;
         let (sx, sy, near) = match self.distance {
             Some(dist) => {
                 let w = (dist + z) / dist;
                 // at or behind the camera
-                if w.is_nan() || w <= 0.05 {
+                if w.is_nan() || w <= NEAR * 0.5 {
                     return None;
                 }
                 (self.centre[0] + (fx - self.centre[0]) / w, self.centre[1] + (fy - self.centre[1]) / w, 1.0 / w)
             }
             None => (fx, fy, -z),
         };
-        // normals go by the inverse transpose of the same transform
-        let n = self.turn(normal.map(f64::from));
-        let det = a.a * a.d - a.b * a.c;
-        let n = [(a.d * n[0] - a.b * n[1]) / det, (-a.c * n[0] + a.a * n[1]) / det, n[2] / self.z_scale];
+        let n = q.n;
         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
         if len <= 0.0 || !len.is_finite() {
             return None;
@@ -200,6 +241,31 @@ impl Camera {
             n: n.map(|v| (v / len) as f32),
         })
     }
+
+    /// The part of a triangle that is not too near the camera, as a polygon.
+    fn cut(&self, tri: [Placed; 3], least: f64) -> Vec<Placed> {
+        let mut out = Vec::with_capacity(4);
+        for i in 0..3 {
+            let (a, b) = (tri[i], tri[(i + 1) % 3]);
+            let (ina, inb) = (a.p[2] >= least, b.p[2] >= least);
+            if ina {
+                out.push(a);
+            }
+            if ina != inb {
+                let u = ((least - a.p[2]) / (b.p[2] - a.p[2])).clamp(0.0, 1.0);
+                let mix = |x: [f64; 3], y: [f64; 3]| std::array::from_fn(|k| x[k] + (y[k] - x[k]) * u);
+                out.push(Placed { p: mix(a.p, b.p), n: mix(a.n, b.n) });
+            }
+        }
+        out
+    }
+}
+
+/// A point in frame space.
+#[derive(Clone, Copy)]
+struct Placed {
+    p: [f64; 3],
+    n: [f64; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +273,8 @@ struct Triangle {
     v: [Vertex; 3],
     /// Surface colour, linear.
     color: [f32; 3],
+    /// 1 = solid.
+    alpha: f32,
 }
 
 type V3 = [f32; 3];
@@ -318,6 +386,10 @@ fn draw(px: &mut [f32], w: usize, origin: (i32, i32), ss: usize, tris: &[Triangl
         let top = origin.1 as f32 + (band * BAND) as f32;
         let mut depth = vec![f32::NEG_INFINITY; sw * sh];
         let mut hit = vec![u32::MAX; sw * sh];
+        // the nearest see-through surface of each sample (a fading letter), over the solid ones
+        let faded = list.iter().any(|&i| tris.get(i as usize).is_some_and(|t| t.alpha < 1.0));
+        let mut faded_depth = vec![f32::NEG_INFINITY; if faded { sw * sh } else { 0 }];
+        let mut faded_hit = vec![u32::MAX; if faded { sw * sh } else { 0 }];
         for &i in list {
             let Some(t) = tris.get(i as usize) else { continue };
             // in sample units from the band's corner, sample centres at half integers
@@ -360,7 +432,8 @@ fn draw(px: &mut [f32], w: usize, origin: (i32, i32), ss: usize, tris: &[Triangl
                 for sx in x0..x1 {
                     let near = (f64::from(t.v[0].near) + gx * (sx as f64 + 0.5 - q[0].0) + gy * (y - q[0].1)) as f32;
                     let k = sy * sw + sx;
-                    if let (Some(d), Some(h)) = (depth.get_mut(k), hit.get_mut(k))
+                    let (at_depth, at_hit) = if t.alpha < 1.0 { (&mut faded_depth, &mut faded_hit) } else { (&mut depth, &mut hit) };
+                    if let (Some(d), Some(h)) = (at_depth.get_mut(k), at_hit.get_mut(k))
                         && near > *d
                     {
                         *d = near;
@@ -371,24 +444,40 @@ fn draw(px: &mut [f32], w: usize, origin: (i32, i32), ss: usize, tris: &[Triangl
         }
         // shade what is seen, then average the samples of each pixel
         let share = 1.0 / (ss * ss) as f32;
-        for (sy, row) in hit.chunks_exact(sw).enumerate() {
+        // the colour of triangle `i` at device point (x, y), and how solid it is
+        let seen = |i: u32, x: f32, y: f32| -> Option<(V3, f32)> {
+            let t = tris.get(i as usize)?;
+            let mut b = weights(t, x, y).map(|v| v.clamp(0.0, 1.0));
+            if light.perspective {
+                b = [b[0] * t.v[0].near, b[1] * t.v[1].near, b[2] * t.v[2].near];
+            }
+            let sum = (b[0] + b[1] + b[2]).max(1e-12);
+            let mix = |f: fn(&Vertex) -> V3| -> V3 {
+                let v = [f(&t.v[0]), f(&t.v[1]), f(&t.v[2])];
+                [0, 1, 2].map(|c| (v[0][c] * b[0] + v[1][c] * b[1] + v[2][c] * b[2]) / sum)
+            };
+            Some((light.shade(t.color, mix(|v| v.p), mix(|v| v.n)), t.alpha))
+        };
+        for sy in 0..sh {
             let y = top + (sy as f32 + 0.5) * step;
-            for (sx, &i) in row.iter().enumerate() {
-                let Some(t) = tris.get(i as usize) else { continue };
+            for sx in 0..sw {
+                let k = sy * sw + sx;
                 let x = left + (sx as f32 + 0.5) * step;
-                let mut b = weights(t, x, y).map(|v| v.clamp(0.0, 1.0));
-                if light.perspective {
-                    b = [b[0] * t.v[0].near, b[1] * t.v[1].near, b[2] * t.v[2].near];
+                let mut sample = hit.get(k).and_then(|&i| seen(i, x, y)).map_or([0.0; 4], |(c, _)| [c[0], c[1], c[2], 1.0]);
+                if faded
+                    && faded_depth.get(k).zip(depth.get(k)).is_some_and(|(f, s)| f > s)
+                    && let Some((c, a)) = faded_hit.get(k).and_then(|&i| seen(i, x, y))
+                {
+                    for (j, v) in sample.iter_mut().enumerate() {
+                        *v = c.get(j).copied().unwrap_or(1.0) * a + *v * (1.0 - a);
+                    }
                 }
-                let sum = (b[0] + b[1] + b[2]).max(1e-12);
-                let mix = |f: fn(&Vertex) -> V3| -> V3 {
-                    let v = [f(&t.v[0]), f(&t.v[1]), f(&t.v[2])];
-                    [0, 1, 2].map(|c| (v[0][c] * b[0] + v[1][c] * b[1] + v[2][c] * b[2]) / sum)
-                };
-                let c = light.shade(t.color, mix(|v| v.p), mix(|v| v.n));
+                if sample[3] <= 0.0 {
+                    continue;
+                }
                 let at = ((sy / ss) * w + sx / ss) * 4;
                 if let Some(p) = out.get_mut(at..at + 4) {
-                    for (o, v) in p.iter_mut().zip([c[0], c[1], c[2], 1.0]) {
+                    for (o, v) in p.iter_mut().zip(sample) {
                         *o += v * share;
                     }
                 }
@@ -455,6 +544,7 @@ pub(crate) fn raster(spec: &LayerSpec, text: &TextProps, d: &ThreeD, m: &Xform, 
         swivel: f64::from(d.swivel).to_radians().sin_cos(),
         layer,
         z_scale: f64::from(layer_scale).max(1e-6),
+        away: f64::from(d.distance),
         centre,
         distance,
         device,
@@ -463,18 +553,52 @@ pub(crate) fn raster(spec: &LayerSpec, text: &TextProps, d: &ThreeD, m: &Xform, 
     let linear = |c: [f32; 4]| [0, 1, 2].map(|i| srgb_to_linear(c[i]));
     let (front, bevel, side) = (linear(d.front), linear(d.bevel_color), linear(d.side));
     let mut tris: Vec<Triangle> = Vec::new();
+    let count = letters.iter().map(|l| l.place + 1).max().unwrap_or(0);
+    let least = camera.nearest();
     for letter in &letters {
         let own = usize::from(letter.run).checked_sub(1).and_then(|i| text.runs.get(i)).and_then(|(_, s)| s.fill).map(linear);
-        let verts: Vec<Option<Vertex>> = letter.mesh.positions.iter().zip(&letter.mesh.normals).map(|(p, n)| camera.vertex(*p, *n)).collect();
+        let pose = motion::pose(&d.letters, letter.place, count);
+        let alpha = pose.map_or(1.0, |p| p.opacity);
+        if alpha <= 0.002 {
+            continue;
+        }
+        let placed: Vec<Placed> = letter
+            .mesh
+            .positions
+            .iter()
+            .zip(&letter.mesh.normals)
+            .map(|(p, n)| {
+                let (mut p, mut n) = (p.map(f64::from), n.map(f64::from));
+                if let Some(pose) = &pose {
+                    (p, n) = (pose.point(p, letter.middle), pose.rotate(n));
+                }
+                camera.place(p, n)
+            })
+            .collect();
+        let verts: Vec<Option<Vertex>> = placed.iter().map(|q| camera.project(q)).collect();
         for (idx, surface) in &letter.mesh.triangles {
-            let v = idx.map(|i| verts.get(i as usize).copied().flatten());
-            let [Some(a), Some(b), Some(c)] = v else { continue };
             let color = match surface {
                 Surface::Front => own.unwrap_or(front),
                 Surface::Bevel => bevel,
                 Surface::Side | Surface::Back => side,
             };
-            tris.push(Triangle { v: [a, b, c], color });
+            let idx = idx.map(|i| i as usize);
+            let [Some(a), Some(b), Some(c)] = idx.map(|i| placed.get(i).copied()) else { continue };
+            match least {
+                // a letter flying past the camera: only what is still in front of it
+                Some(least) if [a, b, c].iter().any(|q| q.p[2] < least) => {
+                    let cut: Vec<Vertex> = camera.cut([a, b, c], least).iter().filter_map(|q| camera.project(q)).collect();
+                    for pair in cut.windows(2).skip(1) {
+                        if let (Some(&first), [second, third]) = (cut.first(), pair) {
+                            tris.push(Triangle { v: [first, *second, *third], color, alpha });
+                        }
+                    }
+                }
+                _ => {
+                    let [Some(a), Some(b), Some(c)] = idx.map(|i| verts.get(i).copied().flatten()) else { continue };
+                    tris.push(Triangle { v: [a, b, c], color, alpha });
+                }
+            }
         }
     }
     if tris.is_empty() {

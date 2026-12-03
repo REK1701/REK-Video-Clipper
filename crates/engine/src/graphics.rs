@@ -262,8 +262,8 @@ fn apply_props(e: &mut EffectInstance, props: &serde_json::Map<String, Value>, m
         let pv = to_param(&prm.value, id, v).ok_or_else(|| bad("graphics.set", format!("`{k}`: value has the wrong type")))?;
         let old = prm.value_at(mt);
         prm.set_at(mt, pv.clone());
-        // switching 3D on gives a layer saved before 3D existed all its settings, so that Effect
-        // Controls lists them and each can be keyframed
+        // switching 3D on gives a layer saved before 3D existed all its settings, so that each can
+        // be keyframed
         if id == graphic::three_d::THREE_D && pv.as_bool() == Some(true) {
             let all: Vec<&str> = filmcraft_project::find_effect(&e.effect)
                 .into_iter()
@@ -1147,6 +1147,24 @@ pub fn commands() -> Vec<CommandSpec> {
             },
         ),
         spec(
+            "graphics.keyframe",
+            "Graphic Keyframe",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n|name?,"param":str,"time":ticks?,"all":bool?} (adds a keyframe there, or takes away the one there; `all`: no animation)"#,
+            has_graphic,
+            animate::keyframe,
+        ),
+        spec(
+            "graphics.animate3d",
+            "Animate 3D Title",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n|name?,"preset":"flyIn|rise|drop|spin|assemble|swing|push|none (take it off)|reset (all 3D settings)","seconds":length of the move=1.5,"out":bool? (also leave the same way)}"#,
+            has_graphic,
+            animate::animate,
+        ),
+        spec(
             "graphics.setTextType",
             "Text Layer Type",
             &[],
@@ -1239,6 +1257,9 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(menu_commands());
     v
 }
+
+mod animate;
+pub use animate::PRESETS as ANIMATE_3D_PRESETS;
 
 #[cfg(test)]
 mod tests;

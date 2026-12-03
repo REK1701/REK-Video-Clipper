@@ -19,6 +19,32 @@ use crate::theme::Tokens;
 /// Width of the label column of a row.
 const LABEL_W: f32 = 112.0;
 
+/// The tabs of the panel.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Title,
+    ThreeD,
+    Animate,
+}
+
+/// What is picked among the ready-made moves.
+#[derive(Clone, Copy)]
+pub(super) struct MovePick {
+    /// Index into the engine's list of moves.
+    preset: usize,
+    /// How long the move takes.
+    seconds: f64,
+    /// The title also leaves the same way.
+    out: bool,
+}
+
+impl Default for MovePick {
+    fn default() -> Self {
+        Self { preset: 0, seconds: 1.5, out: false }
+    }
+}
+
 struct Cx<'a> {
     clip: ClipId,
     layer: usize,
@@ -101,6 +127,54 @@ impl Cx<'_> {
             }
         });
     }
+    /// A number that can be animated: the value, then its keyframe button.
+    fn keyed(&mut self, ui: &mut egui::Ui, label: &str, id: &str, speed: f64, range: std::ops::RangeInclusive<f64>) {
+        let mut v = self.f(id);
+        ui.horizontal(|ui| {
+            self.label(ui, label);
+            let r = ui.add(egui::DragValue::new(&mut v).speed(speed).range(range));
+            self.auto(ui, id, r.rect, label);
+            if !id.starts_with(graphic::three_d::PREFIX) {
+                self.autos.push((format!("titler.anim.{id}"), r.rect, label.to_string()));
+            }
+            if r.changed() {
+                self.set(id, json!(v), true);
+            }
+            self.key_button(ui, id);
+        });
+    }
+    /// The diamond beside a value: filled when there is a keyframe at this time, bright when the value is animated. A click
+    /// adds or takes away the keyframe here; its right-click menu takes the whole animation away.
+    fn key_button(&mut self, ui: &mut egui::Ui, id: &str) {
+        let (animated, here) = self.e.params.get(id).map_or((false, false), |p| (p.is_animated(), p.keyframes.iter().any(|k| k.time == self.mt)));
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+        let c = rect.center();
+        let s = 5.0;
+        let diamond = vec![c + egui::vec2(0.0, -s), c + egui::vec2(s, 0.0), c + egui::vec2(0.0, s), c + egui::vec2(-s, 0.0)];
+        let line = if r.hovered() {
+            self.t.text
+        } else if animated {
+            self.t.go_fill
+        } else {
+            self.t.text_faint
+        };
+        let fill = if here { self.t.go_fill } else { Color32::TRANSPARENT };
+        ui.painter().add(egui::Shape::convex_polygon(diamond, fill, egui::Stroke::new(1.2, line)));
+        let name = id.strip_prefix(graphic::three_d::PREFIX).unwrap_or(id);
+        if ui.clip_rect().contains(c) {
+            self.autos.push((format!("titler.key.{name}"), rect, "Keyframe".to_string()));
+        }
+        let r = r.on_hover_text(if here { "Take away the keyframe here" } else { "Add a keyframe here" });
+        if r.clicked() {
+            self.actions.push(("graphics.keyframe".into(), json!({"clip": self.clip.0, "layer": self.layer, "param": id})));
+        }
+        r.context_menu(|ui| {
+            if ui.add_enabled(animated, egui::Button::new("Remove all keyframes")).clicked() {
+                self.actions.push(("graphics.keyframe".into(), json!({"clip": self.clip.0, "layer": self.layer, "param": id, "all": true})));
+                ui.close();
+            }
+        });
+    }
     fn check(&mut self, ui: &mut egui::Ui, label: &str, id: &str) {
         let mut v = self.b(id);
         ui.horizontal(|ui| {
@@ -174,18 +248,22 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
     };
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("titler-props-in"));
     bui.set_clip_rect(rect);
-    let mut tab_3d = app.rek.titler.tab_3d;
+    let mut tab = app.rek.titler.tab;
+    let mut pick = app.rek.titler.pick;
+    let mut play = false;
     let mut autos = Vec::new();
     egui::ScrollArea::vertical().id_salt("titler-props-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
         ui.set_width(rect.width() - 14.0);
         ui.label(RichText::new("Legacy Title Properties").strong().color(t.text));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            for (label, id, three_d) in [("Title", "titler.tab.title", false), ("3D", "titler.tab.3d", true)] {
-                let r = ui.selectable_label(tab_3d == three_d, RichText::new(label).strong());
+            for (label, id, this) in
+                [("Title", "titler.tab.title", Tab::Title), ("3D", "titler.tab.3d", Tab::ThreeD), ("Animate", "titler.tab.animate", Tab::Animate)]
+            {
+                let r = ui.selectable_label(tab == this, RichText::new(label).strong());
                 autos.push((id.to_string(), r.rect, label.to_string()));
                 if r.clicked() {
-                    tab_3d = three_d;
+                    tab = this;
                 }
             }
         });
@@ -197,9 +275,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
         let e = &it.effects[idx[l]];
         let is_text = e.effect == graphic::TEXT_LAYER;
         let mut cx = Cx { clip, layer: l, e, mt, t, canvas, actions, autos: Vec::new() };
-        if tab_3d {
-            if is_text {
+        if tab != Tab::Title {
+            if is_text && tab == Tab::ThreeD {
                 three_d_tab(ui, &mut cx);
+            } else if is_text {
+                play = animate_tab(ui, &mut cx, &mut pick);
             } else {
                 ui.label(RichText::new("3D works on text objects. Click a text object in the picture.").color(t.text_faint));
             }
@@ -271,7 +351,12 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
             cx.num(ui, "Corner Radius", "background_radius", 0.25, 0.0..=1000.0);
         });
     });
-    app.rek.titler.tab_3d = tab_3d;
+    app.rek.titler.tab = tab;
+    app.rek.titler.pick = pick;
+    if play {
+        // a move that was just put on is played from the start (the command runs after this frame)
+        app.rek.titler.playing = Some(ui.input(|i| i.time) + 0.05);
+    }
     for (id, r, label) in autos {
         app.auto.add(&id, r, &label);
     }
@@ -294,16 +379,17 @@ fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         return;
     }
     section(ui, cx, "Depth and Bevel", None, true, |ui, cx| {
-        cx.num(ui, "Depth", "d3_depth", 0.5, 0.0..=2000.0);
+        cx.keyed(ui, "Depth", "d3_depth", 0.5, 0.0..=2000.0);
         cx.choice(ui, "Bevel Style", "d3_bevel", graphic::three_d::BEVEL_OPTS);
-        cx.num(ui, "Bevel Size", "d3_bevel_size", 0.1, 0.0..=200.0);
+        cx.keyed(ui, "Bevel Size", "d3_bevel_size", 0.1, 0.0..=200.0);
     });
     section(ui, cx, "Angle and Perspective", None, true, |ui, cx| {
-        cx.num(ui, "Tilt", "d3_tilt", 0.5, -360.0..=360.0);
-        cx.num(ui, "Swivel", "d3_swivel", 0.5, -360.0..=360.0);
-        cx.num(ui, "Perspective", "d3_perspective", 0.5, 0.0..=120.0);
-        cx.num(ui, "View Point X", "d3_view_x", 0.5, -500.0..=500.0);
-        cx.num(ui, "View Point Y", "d3_view_y", 0.5, -500.0..=500.0);
+        cx.keyed(ui, "Tilt", "d3_tilt", 0.5, -3600.0..=3600.0);
+        cx.keyed(ui, "Swivel", "d3_swivel", 0.5, -3600.0..=3600.0);
+        cx.keyed(ui, "Distance", "d3_distance", 2.0, -10_000.0..=10_000.0);
+        cx.keyed(ui, "Perspective", "d3_perspective", 0.5, 0.0..=120.0);
+        cx.keyed(ui, "View Point X", "d3_view_x", 0.5, -500.0..=500.0);
+        cx.keyed(ui, "View Point Y", "d3_view_y", 0.5, -500.0..=500.0);
     });
     section(ui, cx, "Surface", None, true, |ui, cx| {
         cx.solid_color(ui, "Front Color", "d3_front_color");
@@ -313,42 +399,133 @@ fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         cx.num(ui, "Shine", "d3_shine", 0.5, 0.0..=100.0);
     });
     section(ui, cx, "Light 1", None, true, |ui, cx| {
-        cx.num(ui, "Angle", "d3_light_angle", 1.0, -360.0..=360.0);
-        cx.num(ui, "Height", "d3_light_height", 0.5, -90.0..=90.0);
-        cx.num(ui, "Intensity", "d3_light_strength", 0.5, 0.0..=1000.0);
+        cx.keyed(ui, "Angle", "d3_light_angle", 1.0, -3600.0..=3600.0);
+        cx.keyed(ui, "Height", "d3_light_height", 0.5, -90.0..=90.0);
+        cx.keyed(ui, "Intensity", "d3_light_strength", 0.5, 0.0..=1000.0);
         cx.solid_color(ui, "Color", "d3_light_color");
     });
     section(ui, cx, "Light 2", None, true, |ui, cx| {
-        cx.num(ui, "Angle", "d3_light2_angle", 1.0, -360.0..=360.0);
-        cx.num(ui, "Height", "d3_light2_height", 0.5, -90.0..=90.0);
-        cx.num(ui, "Intensity", "d3_light2_strength", 0.5, 0.0..=1000.0);
+        cx.keyed(ui, "Angle", "d3_light2_angle", 1.0, -3600.0..=3600.0);
+        cx.keyed(ui, "Height", "d3_light2_height", 0.5, -90.0..=90.0);
+        cx.keyed(ui, "Intensity", "d3_light2_strength", 0.5, 0.0..=1000.0);
         cx.solid_color(ui, "Color", "d3_light2_color");
     });
     section(ui, cx, "Light From Everywhere", None, true, |ui, cx| {
-        cx.num(ui, "Intensity", "d3_ambient", 0.5, 0.0..=1000.0);
+        cx.keyed(ui, "Intensity", "d3_ambient", 0.5, 0.0..=1000.0);
     });
     ui.add_space(6.0);
     let r = ui.button("Reset 3D settings");
     cx.auto(ui, "d3_reset", r.rect, "Reset 3D settings");
-    if r.clicked()
-        && let Some(def) = filmcraft_project::find_effect(graphic::TEXT_LAYER)
-    {
-        let props: serde_json::Map<String, Value> = def
-            .params
-            .iter()
-            .filter(|p| p.id.starts_with(graphic::three_d::PREFIX))
-            .filter_map(|p| {
-                let v = match &p.default {
-                    ParamValue::Float(v) => json!(v),
-                    ParamValue::Choice(c) => json!(c),
-                    ParamValue::Color(c) => json!(c),
-                    _ => return None,
-                };
-                Some((p.id.to_string(), v))
-            })
-            .collect();
-        cx.actions.push(("graphics.set".into(), json!({"clip": cx.clip.0, "layer": cx.layer, "props": props})));
+    if r.clicked() {
+        cx.actions.push(("graphics.animate3d".into(), json!({"clip": cx.clip.0, "layer": cx.layer, "preset": "reset"})));
     }
+}
+
+/// The Animate tab: ready-made moves, then everything they are made of, to set and keyframe by hand.
+/// Returns whether a move was just put on (to be played).
+fn animate_tab(ui: &mut egui::Ui, cx: &mut Cx, pick: &mut MovePick) -> bool {
+    let mut play = false;
+    let moves = filmcraft_engine::graphics::ANIMATE_3D_PRESETS;
+    section(ui, cx, "Ready-Made Moves", None, true, |ui, cx| {
+        pick.preset = pick.preset.min(moves.len().saturating_sub(1));
+        ui.horizontal(|ui| {
+            cx.label(ui, "Move");
+            let name = moves.get(pick.preset).map_or("", |m| m.1);
+            let combo = craft_ui::ComboBox::from_id_salt("titler-move").width(150.0).selected_text(name).show_ui(ui, |ui| {
+                for (i, (id, name)) in moves.iter().enumerate() {
+                    let r = ui.selectable_label(i == pick.preset, *name);
+                    cx.autos.push((format!("titler.anim.move.{id}"), r.rect, (*name).to_string()));
+                    if r.clicked() {
+                        pick.preset = i;
+                    }
+                }
+            });
+            cx.autos.push(("titler.anim.move".into(), combo.response.rect, name.to_string()));
+        });
+        ui.horizontal(|ui| {
+            cx.label(ui, "Takes (seconds)");
+            let r = ui.add(egui::DragValue::new(&mut pick.seconds).speed(0.05).range(0.1..=60.0));
+            cx.autos.push(("titler.anim.seconds".into(), r.rect, "Takes".into()));
+        });
+        ui.horizontal(|ui| {
+            cx.label(ui, "Also leave");
+            let r = ui.checkbox(&mut pick.out, "");
+            cx.autos.push(("titler.anim.out".into(), r.rect, "Also leave the same way".into()));
+            r.on_hover_text("At the end of the title it goes out the way it came in");
+        });
+        ui.horizontal(|ui| {
+            let apply = ui.button("Apply and play");
+            cx.autos.push(("titler.anim.apply".into(), apply.rect, "Apply and play".into()));
+            if apply.clicked()
+                && let Some((id, _)) = moves.get(pick.preset)
+            {
+                let p = json!({"clip": cx.clip.0, "layer": cx.layer, "preset": id, "seconds": pick.seconds, "out": pick.out});
+                cx.actions.push(("graphics.animate3d".into(), p));
+                play = true;
+            }
+            let none = ui.button("Remove animation");
+            cx.autos.push(("titler.anim.none".into(), none.rect, "Remove animation".into()));
+            if none.clicked() {
+                cx.actions.push(("graphics.animate3d".into(), json!({"clip": cx.clip.0, "layer": cx.layer, "preset": "none"})));
+            }
+        });
+    });
+    if !cx.b(graphic::three_d::THREE_D) {
+        ui.label(RichText::new("Applying a move turns this text into 3D text.").color(cx.t.text_faint).size(11.5));
+        return play;
+    }
+    ui.label(
+        RichText::new("By hand: pick a time on the bar under the picture, click a diamond, change the value, pick another time and change it again.")
+            .color(cx.t.text_faint)
+            .size(11.5),
+    );
+    section(ui, cx, "Letters", None, true, |ui, cx| {
+        cx.keyed(ui, "Progress", "d3_progress", 0.5, 0.0..=100.0);
+        cx.choice(ui, "Order", "d3_order", graphic::three_d::ORDER_OPTS);
+        cx.choice(ui, "Easing", "d3_ease", graphic::three_d::EASE_OPTS);
+        cx.keyed(ui, "One by One", "d3_stagger", 0.5, 0.0..=100.0);
+    });
+    section(ui, cx, "Where Letters Start", None, true, |ui, cx| {
+        cx.keyed(ui, "Right", "d3_from_x", 2.0, -10_000.0..=10_000.0);
+        cx.keyed(ui, "Down", "d3_from_y", 2.0, -10_000.0..=10_000.0);
+        cx.keyed(ui, "Away", "d3_from_z", 2.0, -10_000.0..=10_000.0);
+        cx.keyed(ui, "Tilt", "d3_from_tilt", 1.0, -36_000.0..=36_000.0);
+        cx.keyed(ui, "Swivel", "d3_from_swivel", 1.0, -36_000.0..=36_000.0);
+        cx.keyed(ui, "Spin", "d3_from_spin", 1.0, -36_000.0..=36_000.0);
+        cx.keyed(ui, "Size %", "d3_from_scale", 0.5, 0.0..=1000.0);
+        cx.keyed(ui, "Opacity", "d3_from_opacity", 0.5, 0.0..=100.0);
+        cx.keyed(ui, "Scatter", "d3_scatter", 2.0, 0.0..=10_000.0);
+        cx.keyed(ui, "Scatter Turn", "d3_scatter_turn", 1.0, 0.0..=3600.0);
+    });
+    section(ui, cx, "Move the Whole Title", None, false, |ui, cx| {
+        let at = match pv(cx.e, "position", cx.mt) {
+            ParamValue::Vec2(v) => {
+                [if v.x.is_nan() { f64::from(cx.canvas.0) / 2.0 } else { v.x }, if v.y.is_nan() { f64::from(cx.canvas.1) / 2.0 } else { v.y }]
+            }
+            _ => [0.0; 2],
+        };
+        for (axis, label) in ["X Position", "Y Position"].into_iter().enumerate() {
+            let mut v = at[axis];
+            ui.horizontal(|ui| {
+                cx.label(ui, label);
+                if ui.add(egui::DragValue::new(&mut v).speed(1.0)).changed() {
+                    let p = if axis == 0 { [v, at[1]] } else { [at[0], v] };
+                    cx.set("position", json!(p), true);
+                }
+                // one keyframe holds both
+                if axis == 0 {
+                    cx.key_button(ui, "position");
+                }
+            });
+        }
+        cx.keyed(ui, "Distance", "d3_distance", 2.0, -10_000.0..=10_000.0);
+        cx.keyed(ui, "Tilt", "d3_tilt", 0.5, -3600.0..=3600.0);
+        cx.keyed(ui, "Swivel", "d3_swivel", 0.5, -3600.0..=3600.0);
+        cx.keyed(ui, "Rotation", "rotation", 0.5, -3600.0..=3600.0);
+        cx.keyed(ui, "Scale", "scale", 0.5, 0.0..=10_000.0);
+        cx.keyed(ui, "Opacity", "opacity", 0.5, 0.0..=100.0);
+    });
+    play
 }
 
 /// Width and Height in canvas pixels, as the object is drawn (its own size times its scale).

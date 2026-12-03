@@ -43,7 +43,8 @@ pub fn visible_layers(app: &FilmcraftApp, pic: Rect, frame: (u32, u32)) -> Vec<L
         let idx = layer_indices(&it.effects);
         for (li, &ei) in idx.iter().enumerate().rev() {
             // (the designer lays a title out at where its layers start: the picture it draws has them there too)
-            let layer_time = if app.gfx_authored { filmcraft_time::Tick::ZERO } else { mt };
+            // (a title with 3D text is the exception: it is shown at the designer's own time)
+            let layer_time = if app.gfx_authored && !filmcraft_project::graphic::three_d::is_3d(&it.effects) { filmcraft_time::Tick::ZERO } else { mt };
             if let Some(spec) = eval_layer(&it.effects[ei], layer_time, size).filter(|s| s.enabled) {
                 let local = layer_local_bounds(&spec);
                 out.push(LayerView { clip: it.id, layer: li, to_screen: base.then_apply(&layer_matrix(&spec)), canvas_to_screen: base, spec, local });

@@ -1,6 +1,7 @@
 //! 3D text: the settings that give a text layer thickness, a viewing angle, perspective,
 //! surfaces and lights. They are ordinary parameters of the text layer, so they serialize with the
-//! project, show in Effect Controls and can be keyframed. Off by default: a layer with
+//! project and can be keyframed, in the Title Designer or in Effect Controls (under Title Elements).
+//! Off by default: a layer with
 //! [`THREE_D`] off is drawn exactly as a flat layer.
 
 use filmcraft_time::Tick;
@@ -8,6 +9,11 @@ use filmcraft_time::Tick;
 use super::{bb, bo, cc, ch, chc, co, fl, p, val};
 use crate::effect::{EffectInstance, ParamDef, ParamKind};
 use crate::keyframe::ParamValue;
+
+/// How the letters follow one another.
+pub const ORDER_OPTS: &[&str] = &["First to Last", "Last to First", "Center Out", "Edges In", "Random"];
+/// How a letter's speed changes on its way.
+pub const EASE_OPTS: &[&str] = &["Linear", "Ease Out", "Ease In", "Ease In Out", "Overshoot"];
 
 /// The switch: the text layer is drawn as 3D text.
 pub const THREE_D: &str = "three_d";
@@ -28,6 +34,40 @@ pub struct Light {
     pub color: [f32; 4],
 }
 
+/// Letter-by-letter animation at one time: where each letter starts, and how far along the way
+/// from there to its resting place the title is. Keyframing [`Self::progress`] plays it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LetterMotion {
+    /// 0 every letter at its start … 1 every letter at rest.
+    pub progress: f32,
+    /// Start offset: right, down, away from the viewer (layer pixels).
+    pub from: [f32; 3],
+    /// Start rotation: tilt, swivel, spin in the screen plane (degrees; whole turns count).
+    pub turn: [f32; 3],
+    /// Start size, 1 = its own.
+    pub scale: f32,
+    /// Start opacity, 0 … 1.
+    pub opacity: f32,
+    /// 0 all letters move together … 1 one after another.
+    pub stagger: f32,
+    /// Index into [`ORDER_OPTS`].
+    pub order: u32,
+    /// Index into [`EASE_OPTS`].
+    pub ease: u32,
+    /// Each letter starts up to this far from the start offset, its own way (layer pixels).
+    pub scatter: f32,
+    /// … and turned up to this much, its own way (degrees).
+    pub scatter_turn: f32,
+}
+
+/// Whether any of these layers is 3D text at some time.
+pub fn is_3d(effects: &[EffectInstance]) -> bool {
+    effects.iter().any(|e| {
+        e.effect == super::TEXT_LAYER
+            && e.params.get(THREE_D).is_some_and(|p| p.value.as_bool() == Some(true) || p.keyframes.iter().any(|k| k.value.as_bool() == Some(true)))
+    })
+}
+
 /// The 3D settings of a text layer at one time. Lengths are layer pixels, colours sRGB-encoded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreeD {
@@ -45,6 +85,9 @@ pub struct ThreeD {
     /// Where the viewer looks from, as an offset from the middle of the frame in fractions of its
     /// width and height.
     pub view: [f32; 2],
+    /// The whole title moved away from the viewer (negative: toward), layer pixels.
+    pub distance: f32,
+    pub letters: LetterMotion,
     pub front: [f32; 4],
     pub bevel_color: [f32; 4],
     pub side: [f32; 4],
@@ -60,12 +103,21 @@ pub struct ThreeD {
 }
 
 const G: &str = "3D Text";
+const A: &str = "3D Animation";
 
 fn angle(id: &'static str, label: &'static str, def: f64) -> ParamDef {
     p(id, label, ParamKind::Angle, ParamValue::Float(def), true, G)
 }
 
-/// The 3D parameters of a text layer, in the order Effect Controls shows them.
+fn angle_in(id: &'static str, label: &'static str, group: &'static str) -> ParamDef {
+    p(id, label, ParamKind::Angle, ParamValue::Float(0.0), true, group)
+}
+
+fn percent_in(id: &'static str, label: &'static str, def: f64, max: f64, group: &'static str) -> ParamDef {
+    fl(id, label, def, (0.0, max), (0.0, 100.0), "%", group)
+}
+
+/// The 3D parameters of a text layer.
 pub(super) fn params() -> Vec<ParamDef> {
     let percent = |id, label, def, max| fl(id, label, def, (0.0, max), (0.0, 100.0), "%", G);
     vec![
@@ -77,7 +129,9 @@ pub(super) fn params() -> Vec<ParamDef> {
         angle("d3_swivel", "Swivel", 0.0),
         fl("d3_perspective", "Perspective", 40.0, (0.0, 120.0), (0.0, 90.0), "°", G),
         fl("d3_view_x", "View Point X", 0.0, (-500.0, 500.0), (-100.0, 100.0), "%", G),
-        fl("d3_view_y", "View Point Y", 0.0, (-500.0, 500.0), (-100.0, 100.0), "%", G),
+        // from a little below, so the thickness shows as soon as 3D is switched on
+        fl("d3_view_y", "View Point Y", 90.0, (-500.0, 500.0), (-100.0, 100.0), "%", G),
+        fl("d3_distance", "Distance", 0.0, (-10_000.0, 10_000.0), (-1000.0, 2000.0), "", G),
         co("d3_front_color", "Front Color", [0.72, 0.68, 0.60, 1.0], G),
         co("d3_bevel_color", "Bevel Color", [0.80, 0.76, 0.68, 1.0], G),
         co("d3_side_color", "Side Color", [0.46, 0.42, 0.36, 1.0], G),
@@ -92,6 +146,20 @@ pub(super) fn params() -> Vec<ParamDef> {
         percent("d3_light2_strength", "Light 2 Intensity", 40.0, 1000.0),
         co("d3_light2_color", "Light 2 Color", [0.72, 0.80, 1.0, 1.0], G),
         percent("d3_ambient", "Ambient Light", 30.0, 1000.0),
+        fl("d3_progress", "Letter Progress", 100.0, (0.0, 100.0), (0.0, 100.0), "%", A),
+        fl("d3_from_x", "Letter Start X", 0.0, (-10_000.0, 10_000.0), (-1000.0, 1000.0), "", A),
+        fl("d3_from_y", "Letter Start Y", 0.0, (-10_000.0, 10_000.0), (-1000.0, 1000.0), "", A),
+        fl("d3_from_z", "Letter Start Distance", 0.0, (-10_000.0, 10_000.0), (-1500.0, 1500.0), "", A),
+        angle_in("d3_from_tilt", "Letter Start Tilt", A),
+        angle_in("d3_from_swivel", "Letter Start Swivel", A),
+        angle_in("d3_from_spin", "Letter Start Spin", A),
+        fl("d3_from_scale", "Letter Start Scale", 100.0, (0.0, 1000.0), (0.0, 300.0), "%", A),
+        percent_in("d3_from_opacity", "Letter Start Opacity", 100.0, 100.0, A),
+        percent_in("d3_stagger", "Letter Stagger", 50.0, 100.0, A),
+        chc("d3_order", "Letter Order", ORDER_OPTS, 0, A),
+        chc("d3_ease", "Letter Easing", EASE_OPTS, 1, A),
+        fl("d3_scatter", "Letter Scatter", 0.0, (0.0, 10_000.0), (0.0, 1000.0), "", A),
+        fl("d3_scatter_turn", "Letter Scatter Turn", 0.0, (0.0, 3600.0), (0.0, 360.0), "°", A),
     ]
 }
 
@@ -125,6 +193,19 @@ pub(super) fn eval(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Box
         swivel: turn("d3_swivel"),
         perspective: num("d3_perspective", 0.0, 120.0),
         view: [num("d3_view_x", -500.0, 500.0) / 100.0, num("d3_view_y", -500.0, 500.0) / 100.0],
+        distance: num("d3_distance", -10_000.0, 10_000.0),
+        letters: LetterMotion {
+            progress: num("d3_progress", 0.0, 100.0) / 100.0,
+            from: [num("d3_from_x", -10_000.0, 10_000.0), num("d3_from_y", -10_000.0, 10_000.0), num("d3_from_z", -10_000.0, 10_000.0)],
+            turn: [num("d3_from_tilt", -36_000.0, 36_000.0), num("d3_from_swivel", -36_000.0, 36_000.0), num("d3_from_spin", -36_000.0, 36_000.0)],
+            scale: num("d3_from_scale", 0.0, 1000.0) / 100.0,
+            opacity: num("d3_from_opacity", 0.0, 100.0) / 100.0,
+            stagger: num("d3_stagger", 0.0, 100.0) / 100.0,
+            order: ch(e, "d3_order", t).min(ORDER_OPTS.len() as u32 - 1),
+            ease: ch(e, "d3_ease", t).min(EASE_OPTS.len() as u32 - 1),
+            scatter: num("d3_scatter", 0.0, 10_000.0),
+            scatter_turn: num("d3_scatter_turn", 0.0, 3600.0),
+        },
         front: color("d3_front_color"),
         bevel_color: color("d3_bevel_color"),
         side: color("d3_side_color"),

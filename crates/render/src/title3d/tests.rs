@@ -75,6 +75,7 @@ fn perspective_and_the_view_point_show_the_undersides() {
     let mut e = title("HIT", true);
     set(&mut e, "d3_depth", ParamValue::Float(120.0));
     set(&mut e, "d3_perspective", ParamValue::Float(60.0));
+    set(&mut e, "d3_view_y", ParamValue::Float(0.0));
     let level = ink_bounds(&draw(&e)).unwrap();
     set(&mut e, "d3_view_y", ParamValue::Float(200.0));
     let below = ink_bounds(&draw(&e)).unwrap();
@@ -158,4 +159,45 @@ fn hostile_settings_do_not_panic() {
     let mut e = title(&"M".repeat(2500), true);
     set(&mut e, "size", ParamValue::Float(10.0));
     assert!(ink(&draw(&e)) > 100.0);
+}
+
+#[test]
+fn letters_fly_in_and_end_where_a_still_title_is() {
+    let still = draw(&title("HIT", true));
+    let mut e = title("HIT", true);
+    set(&mut e, "d3_from_y", ParamValue::Float(-300.0));
+    set(&mut e, "d3_from_opacity", ParamValue::Float(0.0));
+    set(&mut e, "d3_stagger", ParamValue::Float(60.0));
+    // arrived: the very same picture
+    assert_eq!(draw(&e).px, still.px);
+    set(&mut e, "d3_progress", ParamValue::Float(0.0));
+    assert_eq!(ink(&draw(&e)), 0.0, "invisible at the start");
+    set(&mut e, "d3_progress", ParamValue::Float(55.0));
+    let half = draw(&e);
+    assert!(ink(&half) > 100.0 && ink(&half) < ink(&still) * 0.95, "{} {}", ink(&half), ink(&still));
+    assert!(ink_bounds(&half).unwrap()[1] < ink_bounds(&still).unwrap()[1], "still above its place");
+}
+
+#[test]
+fn the_title_moves_away_and_what_passes_the_camera_is_cut_off() {
+    let width = |i: &Image| ink_bounds(i).map(|b| b[2] - b[0]).unwrap();
+    let mut e = title("HIT", true);
+    let rest = width(&draw(&e));
+    set(&mut e, "d3_distance", ParamValue::Float(500.0));
+    assert!(width(&draw(&e)) < rest * 3 / 4);
+    set(&mut e, "d3_distance", ParamValue::Float(-200.0));
+    assert!(width(&draw(&e)) > rest);
+    // all the way past the camera: nothing, and no trouble
+    set(&mut e, "d3_distance", ParamValue::Float(-5000.0));
+    assert_eq!(ink(&draw(&e)), 0.0);
+    // letters turning as they cross the camera
+    let mut e = title("HIT", true);
+    set(&mut e, "d3_from_z", ParamValue::Float(-900.0));
+    set(&mut e, "d3_from_swivel", ParamValue::Float(400.0));
+    set(&mut e, "d3_scatter", ParamValue::Float(300.0));
+    set(&mut e, "d3_scatter_turn", ParamValue::Float(180.0));
+    for p in [0.0, 12.0, 30.0, 47.0, 80.0] {
+        set(&mut e, "d3_progress", ParamValue::Float(p));
+        assert!(draw(&e).px.iter().all(|v| v.is_finite() && (-0.001..=1.001).contains(v)), "{p}");
+    }
 }

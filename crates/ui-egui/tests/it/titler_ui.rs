@@ -738,3 +738,99 @@ fn a_click_on_scrolled_text_still_picks_it() {
     d.frames(4);
     assert!(!d.harness.state().session.state.graphic_layers.is_empty(), "the click picked the text");
 }
+
+/// 3D text: switched on in the 3D tab, a ready-made move put on in the Animate tab plays, and the time bar and the keyframe
+/// buttons work on it.
+#[test]
+fn a_3d_title_is_animated_and_played_in_the_designer() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Move me", "seconds": 4}))["clip"].as_u64().unwrap();
+    open_on(&mut d, clip);
+    d.frames(6);
+    assert!(d.label_of("titler.time.play").is_none(), "a flat title has no time bar");
+    d.call("ui.click", json!({"id": "titler.tab.3d"}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "titler.3d.on"}));
+    d.frames(3);
+    assert!(d.label_of("titler.time.play").is_some(), "{:?}", d.elements("titler."));
+    d.call("ui.click", json!({"id": "titler.tab.animate"}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "titler.anim.apply"}));
+    d.frames(30);
+    assert!(
+        d.harness
+            .state()
+            .session
+            .active_sequence()
+            .unwrap()
+            .find_item(filmcraft_project::ClipId(clip))
+            .unwrap()
+            .1
+            .effects
+            .iter()
+            .any(|e| { e.params.get("d3_progress").is_some_and(|p| p.keyframes.len() == 2) })
+    );
+    assert_eq!(d.label_of("titler.time.play").as_deref(), Some("Stop"), "it plays at once");
+    d.call("ui.click", json!({"id": "titler.time.play"}));
+    d.frames(3);
+    assert_eq!(d.label_of("titler.time.play").as_deref(), Some("Play"));
+    let start = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.start;
+    let into = |d: &Driver| (d.harness.state().session.playhead() - start).seconds();
+    // to the keyframes before and after
+    d.call("ui.click", json!({"id": "titler.time.bar", "fx": 0.9}));
+    d.frames(3);
+    assert!(into(&d) > 3.0, "{}", into(&d));
+    d.call("ui.click", json!({"id": "titler.time.prev"}));
+    d.frames(3);
+    assert!((into(&d) - 1.5).abs() < 0.05, "{}", into(&d));
+    d.call("ui.click", json!({"id": "titler.time.prev"}));
+    d.frames(3);
+    assert!(into(&d).abs() < 0.05, "{}", into(&d));
+    // a keyframe by hand
+    d.call("ui.click", json!({"id": "titler.key.stagger"}));
+    d.frames(3);
+    let q = d.harness.state().session.active_sequence().unwrap();
+    let effects = &q.find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects;
+    assert!(effects.iter().any(|e| e.params.get("d3_stagger").is_some_and(|p| p.keyframes.len() == 1)));
+}
+
+/// The 3D settings of a title element are in Effect Controls too, in two groups, with stopwatches like any other property.
+#[test]
+fn effect_controls_lists_the_3d_settings_of_a_title_element() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Deep", "seconds": 4}))["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.call("ui.click", json!({"id": "panel.tab.EffectControls"}));
+    d.frames(4);
+    // (the rows of a title element are below the panel's edge: wheel each into view before clicking it)
+    let click = |d: &mut Driver, id: String| {
+        for _ in 0..40 {
+            let el = d.call("ui.elements", json!({"prefix": "effectControls."}));
+            let find = |want: &str| el.as_array().unwrap().iter().find(|e| e["id"] == json!(want)).map(|e| e["rect"].clone());
+            let lane = find("effectControls.lane").expect("Effect Controls is showing");
+            let n = |r: &Value, i: usize| r[i].as_f64().unwrap();
+            let bottom = n(&lane, 1) + n(&lane, 3);
+            if let Some(r) = find(&id)
+                && n(&r, 1) + n(&r, 3) < bottom
+            {
+                d.call("ui.click", json!({"id": id}));
+                d.frames(3);
+                return;
+            }
+            d.call("ui.scroll", json!({"x": 150.0, "y": bottom - 100.0, "dy": -80.0}));
+            d.frames(8);
+        }
+        panic!("`{id}` never came into view: {:?}", d.elements("effectControls."));
+    };
+    click(&mut d, "effectControls.titleElements".into());
+    let effects = |d: &Driver| d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.clone();
+    let idx = filmcraft_project::graphic::layer_indices(&effects(&d))[0];
+    click(&mut d, format!("effectControls.element.{idx}"));
+    let group = format!("effectControls.element.{idx}.group.3dText");
+    assert!(d.label_of(&group).is_none(), "a flat title shows only the switch");
+    d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"three_d": true}}));
+    d.frames(3);
+    click(&mut d, group);
+    click(&mut d, format!("effectControls.element.{idx}.d3_depth.stopwatch"));
+    assert!(effects(&d)[idx].params.get("d3_depth").is_some_and(|p| p.keyframes.len() == 1), "{:?}", d.elements("effectControls.element"));
+}

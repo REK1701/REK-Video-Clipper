@@ -507,15 +507,67 @@ fn title_elements(
         }
         for id in ["position", "scale", "rotation", "opacity"] {
             let Some(pd) = def.params.iter().find(|p| p.id == id) else { continue };
-            param_row(app, bui, body, clip, idx, e, None, pd, layer_mt, actions, lane, lx, it, keys);
-            if app.ui.expanded_fx.contains(&graph_key(clip, idx, pd.id))
-                && let Some(param) = e.params.get(pd.id)
-                && param.is_animated()
-                && graphable(&param.value)
-            {
-                graph_rows(app, bui, body, clip, idx, None, pd, param, lane, it, actions);
+            element_param(app, bui, body, lane, lx, clip, it, idx, e, pd, layer_mt, actions, keys);
+        }
+        // 3D text: its switch, then (when on) its settings and its letter animation, each in a group of its own
+        let Some(switch) = def.params.iter().find(|p| p.id == filmcraft_project::graphic::three_d::THREE_D) else { continue };
+        // (a title saved before a setting existed shows its default)
+        let mut e = e.clone();
+        for pd in &def.params {
+            e.params.entry(pd.id.to_string()).or_insert_with(|| filmcraft_project::Param::new(pd.default.clone()));
+        }
+        element_param(app, bui, body, lane, lx, clip, it, idx, &e, switch, layer_mt, actions, keys);
+        if e.params.get(switch.id).and_then(|p| p.value_at(layer_mt).as_bool()) != Some(true) {
+            continue;
+        }
+        for (group, auto) in [("3D Text", "3dText"), ("3D Animation", "3dAnimation")] {
+            let gkey = format!("element3d:{}:{}:{auto}", clip.0, idx);
+            let gopen = app.ui.expanded_fx.contains(&gkey);
+            let (r, resp) = bui.allocate_exact_size(vec2(body.width(), ROW_H), Sense::click());
+            row_line(bui, r, lane, &t);
+            if resp.hovered() {
+                bui.painter().rect_filled(row_fill(r), 0.0, t.hover);
+            }
+            let tw = Rect::from_center_size(pos2(r.min.x + 40.0, r.center().y), vec2(10.0, 10.0));
+            icons::paint(bui.painter(), tw, if gopen { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
+            row_label(bui, pos2(r.min.x + 52.0, r.center().y), crate::i18n::t(group), r.max.x - 12.0 - (r.min.x + 52.0), Tokens::ui(12.0), t.text);
+            app.auto.add(&format!("effectControls.element.{idx}.group.{auto}"), r, group);
+            if resp.clicked() {
+                toggle(app, &gkey, gopen);
+            }
+            if gopen {
+                for pd in def.params.iter().filter(|p| p.group == Some(group)).filter(|p| p.id != switch.id) {
+                    element_param(app, bui, body, lane, lx, clip, it, idx, &e, pd, layer_mt, actions, keys);
+                }
             }
         }
+    }
+}
+
+/// One property of a title element, with its graphs when they are open.
+#[allow(clippy::too_many_arguments)]
+fn element_param(
+    app: &mut FilmcraftApp,
+    bui: &mut egui::Ui,
+    body: Rect,
+    lane: &Rect,
+    lx: &dyn Fn(Tick) -> f32,
+    clip: ClipId,
+    it: &TrackItem,
+    idx: usize,
+    e: &filmcraft_project::EffectInstance,
+    pd: &filmcraft_project::ParamDef,
+    mt: Tick,
+    actions: &mut Vec<(String, Value)>,
+    keys: &mut Interaction,
+) {
+    param_row(app, bui, body, clip, idx, e, None, pd, mt, actions, lane, lx, it, keys);
+    if app.ui.expanded_fx.contains(&graph_key(clip, idx, pd.id))
+        && let Some(param) = e.params.get(pd.id)
+        && param.is_animated()
+        && graphable(&param.value)
+    {
+        graph_rows(app, bui, body, clip, idx, None, pd, param, lane, it, actions);
     }
 }
 /// The thin line under a row, across the names, the values and the keyframe lane, so a row can be

@@ -17,6 +17,7 @@ use crate::panels::graphics::{color32, selected_graphic};
 use crate::panels::rek::{Kind, pill};
 mod align;
 mod props;
+mod timebar;
 
 use crate::state::Tool;
 use crate::theme::Tokens;
@@ -27,8 +28,14 @@ pub struct TitlerUi {
     pub open: bool,
     /// Hide the safe-title / safe-action margins.
     safe_off: bool,
-    /// The properties panel shows its 3D tab.
-    tab_3d: bool,
+    /// The tab of the properties panel.
+    tab: props::Tab,
+    /// What the Animate tab has picked.
+    pick: props::MovePick,
+    /// Playing the title: the window's clock at the title's start. `None`: standing still.
+    playing: Option<f64>,
+    /// The picture of the time the designer is at has been drawn (playing waits for it before moving on).
+    frame_ready: bool,
     /// The name typed for saving the title to the project, and the clip it belongs to.
     name: String,
     name_for: Option<u64>,
@@ -275,6 +282,7 @@ fn finish_close(app: &mut FilmcraftApp) {
     app.rek.titler.scratch = None;
     app.rek.titler.authored = None;
     app.rek.titler.close_prompt = false;
+    app.rek.titler.playing = None;
     app.ui.gfx_edit = None;
 }
 
@@ -480,9 +488,21 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let head_bottom = top.max.y + 34.0;
     let tools = Rect::from_min_max(pos2(full.min.x, head_bottom + 6.0), pos2(full.min.x + 64.0, full.max.y - 108.0));
     let props = Rect::from_min_max(pos2(full.max.x - 320.0, head_bottom + 6.0), pos2(full.max.x, full.max.y - 108.0));
-    let canvas = Rect::from_min_max(pos2(tools.max.x + 8.0, head_bottom + 6.0), pos2(props.min.x - 8.0, full.max.y - 108.0));
+    let mut canvas = Rect::from_min_max(pos2(tools.max.x + 8.0, head_bottom + 6.0), pos2(props.min.x - 8.0, full.max.y - 108.0));
     let styles = Rect::from_min_max(pos2(full.min.x, canvas.max.y + 8.0), full.max);
+    // (before the title is read: playing moves the time everything below is shown at)
+    timebar::advance(app, ui.ctx());
     let sel = selected_graphic(app);
+    // a title with 3D text has a time bar under the picture
+    let timed = sel.as_ref().is_some_and(|(_, it)| graphic::three_d::is_3d(&it.effects));
+    let bar = timed.then(|| {
+        let bar = Rect::from_min_max(pos2(canvas.min.x, canvas.max.y - 34.0), canvas.max);
+        canvas.max.y = bar.min.y - 4.0;
+        bar
+    });
+    if !timed {
+        app.rek.titler.playing = None;
+    }
     if let (Some((clip, _)), Some(sc)) = (&sel, app.rek.titler.scratch.as_mut()) {
         sc.clip = *clip;
     }
@@ -495,6 +515,10 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         && app.rek.titler.picked_for != Some(clip.0)
     {
         app.rek.titler.picked_for = Some(clip.0);
+        // an animated 3D title opens in its middle, where it is at rest, not at a start it may not have arrived at
+        if timebar::is_animated_3d(it) {
+            timebar::go_to(app, it, filmcraft_time::Tick(it.duration.0 / 2));
+        }
         let idx = layer_indices(&it.effects);
         if !app.session.state.graphic_layers.first().is_some_and(|l| *l < idx.len())
             && let Some(l) = idx.iter().rposition(|&ei| it.effects[ei].effect == graphic::TEXT_LAYER).or(idx.len().checked_sub(1))
@@ -714,6 +738,14 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
     }
     ui.painter().rect_stroke(pic.expand(2.0), 4.0, Stroke::new(2.0, t.btn_fill), StrokeKind::Outside);
+
+    if let (Some(bar), Some((_, it))) = (bar, &sel) {
+        if ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| pic.contains(p))) {
+            // working on the picture stops the playing
+            app.rek.titler.playing = None;
+        }
+        timebar::show(app, ui, bar, it);
+    }
 
     // ---- properties
     let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(props).id_salt("titler-props"));
@@ -961,8 +993,14 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
             let (track, it) = q.find_item(clip).map(|(t, it)| (t, it.clone()))?;
             *q.find_item_mut(clip)?.1 = crate::panels::graphics::authored_clip(&it, frame, size);
             // the designer lays a title out: its layers stand where they start (a roll's scroll and other animation are the
-            // clip's, not the layout), scrolled by the view
-            shift_layers(q.find_item_mut(clip)?.1, f64::from(view), frame);
+            // clip's, not the layout), scrolled by the view. A title with 3D text is shown as it is at the designer's time,
+            // for its animation to be worked on.
+            let item = q.find_item_mut(clip)?.1;
+            if graphic::three_d::is_3d(&item.effects) {
+                scroll_layers(item, f64::from(view));
+            } else {
+                shift_layers(item, f64::from(view), frame);
+            }
             q.track_mut(track)?.enabled = true;
             if hidden {
                 // the title alone: no other picture, no bars, timecode, scene labels or captions
@@ -995,6 +1033,7 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
         draft: false,
     };
     app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
+    app.rek.titler.frame_ready = app.frames.get(&key).is_some();
     crate::panels::monitor::cpu_texture_as(app, ctx, "titler-picture", key, &[], crate::state::DisplayMode::Composite, hidden).0
 }
 
@@ -1071,6 +1110,21 @@ fn content_extent(app: &FilmcraftApp, clip: ClipId, frame: (u32, u32)) -> Option
         }
     }
     (lo <= hi).then_some((lo, hi))
+}
+
+/// Move every layer of `item` up by `dy` frame pixels, its animation kept.
+fn scroll_layers(item: &mut filmcraft_project::TrackItem, dy: f64) {
+    if dy == 0.0 {
+        return;
+    }
+    for e in item.effects.iter_mut().filter(|e| graphic::is_layer(e)) {
+        if let Some(p) = e.params.get_mut("position") {
+            p.map_values(|v| match v {
+                filmcraft_project::ParamValue::Vec2(at) => filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(at.x, at.y - dy)),
+                other => other,
+            });
+        }
+    }
 }
 
 /// Move every layer of `item` up by `dy` frame pixels (the picture scrolled down by that much).

@@ -790,3 +790,86 @@ fn three_d_is_switched_on_and_set_through_commands() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(layers(&s, ClipId(clip))[0].three_d.is_none(), "undo switches it off again");
 }
+
+/// The first layer of a clip as it is at the playhead.
+fn at_playhead(s: &Session, clip: u64) -> filmcraft_project::graphic::LayerSpec {
+    let q = s.active_sequence().unwrap();
+    let it = q.find_item(ClipId(clip)).unwrap().1;
+    let mt = it.source_time_at(s.playhead());
+    eval_layer(&it.effects[layer_indices(&it.effects)[0]], mt, (q.settings.width, q.settings.height)).unwrap()
+}
+
+#[test]
+fn ready_made_3d_moves_are_ordinary_keyframes() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "3D", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let clip = s.execute("graphics.newText", json!({"text": "Defiance", "seconds": 5})).unwrap()["clip"].as_u64().unwrap();
+    let progress = |s: &mut Session, seconds: f64| {
+        s.set_playhead(filmcraft_time::Tick::from_seconds_f64(seconds));
+        at_playhead(s, clip).three_d.as_ref().unwrap().letters.progress
+    };
+    s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "flyIn", "seconds": 1.0})).unwrap();
+    assert_eq!((progress(&mut s, 0.0), progress(&mut s, 1.0), progress(&mut s, 4.9)), (0.0, 1.0, 1.0));
+    assert!((progress(&mut s, 0.5) - 0.5).abs() < 0.01);
+    // leaving too: back at the start on the last frame, and kept to the ends when trimmed
+    s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "rise", "seconds": 1.0, "out": true})).unwrap();
+    assert_eq!((progress(&mut s, 0.0), progress(&mut s, 2.5), progress(&mut s, 119.0 / 24.0)), (0.0, 1.0, 0.0));
+    let q = s.active_sequence().unwrap();
+    let meta = q.find_item(ClipId(clip)).unwrap().1.graphic.clone().unwrap();
+    assert_eq!((meta.intro.seconds(), meta.outro.seconds()), (1.0, 1.0));
+    // a whole-title move keeps where it rests, and replaces the letters' move
+    s.set_playhead(filmcraft_time::Tick::ZERO);
+    s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "swing"})).unwrap();
+    let d = at_playhead(&s, clip).three_d.clone().unwrap();
+    assert_eq!((d.swivel, d.letters.progress, d.letters.from), (90.0, 1.0, [0.0; 3]));
+    s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "none"})).unwrap();
+    let d = at_playhead(&s, clip).three_d.clone().unwrap();
+    assert_eq!((d.swivel, d.letters.progress), (0.0, 1.0));
+    for p in &filmcraft_project::find_effect(filmcraft_project::graphic::TEXT_LAYER).unwrap().params {
+        let q = s.active_sequence().unwrap();
+        let e = &q.find_item(ClipId(clip)).unwrap().1.effects;
+        assert!(e[layer_indices(e)[0]].params.get(p.id).is_none_or(|p| !p.is_animated()), "{}", p.id);
+    }
+    for (id, _) in crate::graphics::ANIMATE_3D_PRESETS {
+        s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": id, "seconds": 100.0, "out": true})).unwrap();
+    }
+    assert!(s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "explode"})).is_err());
+    s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"d3_depth": 90}})).unwrap();
+    s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "reset"})).unwrap();
+    let d = at_playhead(&s, clip).three_d.unwrap();
+    assert_eq!((d.depth, d.letters.progress, d.view[1]), (30.0, 1.0, 0.9), "settings back, 3D still on");
+}
+
+#[test]
+fn keyframes_of_a_title_property_are_added_removed_and_survive_saving() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "3D", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let clip = s.execute("graphics.newText", json!({"text": "A", "seconds": 5})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"three_d": true}})).unwrap();
+    let key = |s: &mut Session, extra: serde_json::Value| {
+        let mut p = json!({"clip": clip, "layer": 0, "param": "d3_swivel"});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("graphics.keyframe", p).unwrap()
+    };
+    assert_eq!(key(&mut s, json!({}))["added"], json!(true));
+    s.set_playhead(filmcraft_time::Tick::from_seconds_f64(2.0));
+    // a value set on an animated property makes a keyframe where the playhead is
+    s.execute("graphics.set", json!({"clip": clip, "layer": 0, "props": {"d3_swivel": 40}})).unwrap();
+    s.set_playhead(filmcraft_time::Tick::from_seconds_f64(1.0));
+    assert_eq!(at_playhead(&s, clip).three_d.as_ref().unwrap().swivel, 20.0);
+    assert_eq!(key(&mut s, json!({}))["keyframes"], json!(3));
+    assert_eq!(key(&mut s, json!({}))["keyframes"], json!(2));
+    // saved to the Project panel and placed again, the animation starts with the clip
+    let q = s.active_sequence().unwrap();
+    let it = q.find_item(ClipId(clip)).unwrap().1;
+    let layers_now: Vec<_> = it.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).cloned().collect();
+    let item = s.execute("graphics.saveTitle", json!({"name": "Spin", "layers": layers_now})).unwrap()["item"].as_u64().unwrap();
+    s.set_playhead(filmcraft_time::Tick::from_seconds_f64(10.0));
+    let placed = s.execute("timeline.place", json!({"item": item})).unwrap()["clips"][0].as_u64().unwrap();
+    let q = s.active_sequence().unwrap();
+    let it = q.find_item(ClipId(placed)).unwrap().1;
+    assert_eq!(it.source_time_at(it.start), filmcraft_time::Tick::ZERO);
+    assert_eq!(key(&mut s, json!({"all": true}))["keyframes"], json!(0));
+    assert!(s.execute("graphics.keyframe", json!({"clip": clip, "layer": 0, "param": "d3_bevel"})).is_err(), "a choice is not animated");
+    assert!(s.execute("graphics.keyframe", json!({"clip": clip, "layer": 0, "param": "nothing"})).is_err());
+}
