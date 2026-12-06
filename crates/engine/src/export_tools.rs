@@ -607,6 +607,7 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).recording();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
+    let silent = s.export_silent.entry(id).or_default().clone();
     if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
         let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -618,6 +619,8 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     let run = move || {
         let r = filmcraft_export::export(&project, seq, &settings, &provider, &prog).map_err(|e| e.to_string());
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
+        // set before the result: whoever sees the export finished sees this too
+        *silent.lock().unwrap_or_else(|x| x.into_inner()) = provider.incomplete_audio_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
             prog.finished.store(true, Ordering::Relaxed);
@@ -718,6 +721,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
         }
         out["result"] = v["result"].clone();
         out["offlineMedia"] = offline_media_json(s, id);
+        out["undecodedAudio"] = json!(undecoded_audio(s, id));
     }
     Ok(out)
 }
@@ -778,8 +782,14 @@ pub(crate) fn job_json(s: &Session, j: &crate::Job) -> Value {
     let mut v = j.to_json();
     if s.export_offline.contains_key(&j.id) {
         v["offlineMedia"] = offline_media_json(s, j.id);
+        v["undecodedAudio"] = json!(undecoded_audio(s, j.id));
     }
     v
+}
+
+/// The media export job `job` could not decode all the sound of (empty while it runs or when none).
+pub(crate) fn undecoded_audio(s: &Session, job: u64) -> Vec<String> {
+    s.export_silent.get(&job).map(|o| o.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default()
 }
 
 /// The offline items export job `job` drew the slate for, as JSON (`[]` while it runs or when none).

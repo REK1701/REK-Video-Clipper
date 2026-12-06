@@ -90,6 +90,8 @@ pub struct Mp4Source {
     snap: bool,
     /// The playable audio tracks in file order: `info.audio_streams[k]` describes `audios[k]`.
     audios: Vec<Mp4Audio>,
+    /// Sound that would not decode.
+    damage: filmcraft_media::AudioDamage,
 }
 
 pub fn sniff(b: &[u8]) -> bool {
@@ -416,7 +418,16 @@ impl Mp4Source {
             let t = &file.tracks[i];
             crate::gop::snap_coarse_units(t.samples.iter().map(|s| s.pts.saturating_add(t.edit_offset)), 1, i64::from(t.timescale), v.frame_rate)
         });
-        Ok(Self { info, bytes, file, vtrack, video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture), snap, audios })
+        Ok(Self {
+            info,
+            bytes,
+            file,
+            vtrack,
+            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture),
+            snap,
+            audios,
+            damage: Default::default(),
+        })
     }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
@@ -466,10 +477,17 @@ impl Mp4Source {
                     }
                 }
                 let result = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, pk_start.max(0) as u64);
+                // right after a seek a good stream can fail a packet; only count those read in order
+                let in_order = i == 0 || st.last_decoded.is_some_and(|l| l.checked_add(1) == Some(i));
                 st.last_decoded = Some(i);
                 match result {
                     Ok(samples) => (samples, false),
-                    Err(_) => (Vec::new(), true),
+                    Err(_) => {
+                        if in_order {
+                            self.damage.packet_failed(ti, i);
+                        }
+                        (Vec::new(), true)
+                    }
                 }
             }
         };
@@ -507,6 +525,10 @@ impl VideoSamples for Mp4Video<'_> {
 }
 
 impl MediaSource for Mp4Source {
+    fn audio_incomplete(&self) -> bool {
+        self.damage.is_incomplete()
+    }
+
     fn info(&self) -> &MediaInfo {
         &self.info
     }
@@ -559,7 +581,11 @@ impl MediaSource for Mp4Source {
             if pk_start >= s0.saturating_add(need_i64) {
                 break;
             }
-            let pk = self.audio_packet(a, ainfo, &mut st, i)?;
+            let pk = self.audio_packet(a, ainfo, &mut st, i).inspect_err(|_| {
+                if !filmcraft_media::pending::is_set() {
+                    self.damage.cannot_decode();
+                }
+            })?;
             if pk.failed {
                 let range = failed_audio_span(pk_start, s0, sample.duration, src.first().map_or(0, Vec::len));
                 for dst in &mut src {
@@ -1123,6 +1149,22 @@ mod corrupt_audio_tests {
         let window = source.audio(0, 128, 48_000).unwrap();
         assert_eq!(window.channels.len(), 2);
         assert!(window.channels.iter().all(|ch| ch.len() == 128 && ch.iter().all(|&v| v == 0.0)));
+    }
+
+    #[test]
+    fn sound_that_will_not_decode_marks_the_source_incomplete() {
+        // empty AAC access units cannot decode
+        let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let track = mux.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48_000), 48_000)).unwrap();
+        for _ in 0..8 {
+            mux.write_sample(track, WriteSample { data: &[], duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let source = super::Mp4Source::open("unreadable.m4a", mux.finish().unwrap().into_inner().into()).unwrap();
+        assert!(!source.audio_incomplete(), "nothing has been read yet");
+        assert!(source.audio(0, 48_000, 48_000).unwrap().channels[0].iter().all(|&v| v == 0.0));
+        assert!(source.audio_incomplete());
+        assert_eq!(filmcraft_media::audio_decodes(&source, &mut || true), Some(false));
+        assert_eq!(filmcraft_media::audio_decodes(&source, &mut || false), None, "a stop is obeyed");
     }
 
     #[test]

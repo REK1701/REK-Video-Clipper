@@ -208,6 +208,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   sequences (#828): scan-line, uncompressed / RLE / ZIPS / ZIP, half / float / uint, RGB(A) or
   luminance, decoded to linear float frames and bit-exact against ffmpeg; PXR24 (lossy 24-bit
   float, 16 lines per chunk) decodes too, bit-exact against OpenEXR (via OpenImageIO, #828).
+  Sound that will not decode (MP4, MOV, Matroska, MPEG-TS / PS, AVI) plays as silence, and an export
+  that used such a file ends with a warning naming it. Not covered by the warning: standalone audio
+  files, Ogg, MXF, and faults a decoder conceals by itself.
 - **Missing:** free-format MPEG audio, E-AC-3 enhanced coupling and the extra channels of 7.1 dependent substreams (played as the
   5.1 core), AVI (#598; listed as an extension but no
   demuxer), WMV / ASF, DV / DVCPRO / DV100, MPEG-4 Part 2, FLAC in MP4 (#603), camera RAW (R3D

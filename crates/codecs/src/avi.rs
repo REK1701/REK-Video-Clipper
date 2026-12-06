@@ -143,6 +143,8 @@ pub struct AviSource {
     bottom_up: bool,
     video: GopCache,
     audios: Vec<AviAudio>,
+    /// Sound that would not decode.
+    damage: filmcraft_media::AudioDamage,
 }
 
 /// Whether an Annex B access unit holds an H.264 IDR or HEVC IRAP picture.
@@ -419,7 +421,22 @@ impl AviSource {
         let mut vorder: Vec<usize> = (0..vframes.len()).collect();
         vorder.sort_by_key(|&i| vframes.get(i).map_or(0, |f| f.pts));
         let vorder_pts = vorder.iter().map(|&i| vframes.get(i).map_or(0, |f| f.pts)).collect();
-        Ok(Self { info, bytes, file, vstream, vcodec, vframes, vorder, vorder_pts, vslots, rate, bottom_up, video: GopCache::new(None), audios })
+        Ok(Self {
+            info,
+            bytes,
+            file,
+            vstream,
+            vcodec,
+            vframes,
+            vorder,
+            vorder_pts,
+            vslots,
+            rate,
+            bottom_up,
+            video: GopCache::new(None),
+            audios,
+            damage: Default::default(),
+        })
     }
 
     fn read(&self, stream: usize, chunk: usize) -> crate::Result<Vec<u8>> {
@@ -469,7 +486,11 @@ impl AviSource {
                 }
                 let start = a.starts.get(i).copied().unwrap_or(0).max(0) as u64;
                 let r = d.decode(&data, start);
+                let in_order = i == 0 || st.last_decoded.is_some_and(|l| l.checked_add(1) == Some(i));
                 st.last_decoded = Some(i);
+                if r.is_err() && in_order {
+                    self.damage.packet_failed(a.stream, i);
+                }
                 r.unwrap_or_default()
             }
         };
@@ -522,6 +543,10 @@ impl VideoSamples for AviVideo<'_> {
 }
 
 impl MediaSource for AviSource {
+    fn audio_incomplete(&self) -> bool {
+        self.damage.is_incomplete()
+    }
+
     fn info(&self) -> &MediaInfo {
         &self.info
     }
@@ -545,6 +570,7 @@ impl MediaSource for AviSource {
         let a = self.audios.get(stream).ok_or(MediaError::NoStream("audio"))?;
         let ainfo = self.info.audio_streams.get(stream).ok_or(MediaError::NoStream("audio"))?;
         if let ACodec::Unsupported(name) = &a.codec {
+            self.damage.cannot_decode();
             return Err(MediaError::Unsupported(format!("{name} audio")));
         }
         let ch = ainfo.channels.max(1) as usize;
@@ -562,7 +588,11 @@ impl MediaSource for AviSource {
             if pk_start >= s0.saturating_add(need_i64) {
                 break;
             }
-            let pk = self.audio_packet(a, &mut st, ainfo, i)?;
+            let pk = self.audio_packet(a, &mut st, ainfo, i).inspect_err(|_| {
+                if !filmcraft_media::pending::is_set() {
+                    self.damage.cannot_decode();
+                }
+            })?;
             for (c, dst) in src.iter_mut().enumerate() {
                 let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                 for (k, v) in chan.iter().enumerate() {

@@ -108,6 +108,7 @@ impl EventLog {
 /// Report background jobs that started or finished since the last call.
 pub fn log_jobs(s: &mut Session) {
     let mut out = Vec::new();
+    let mut silent = Vec::new();
     for j in &s.jobs {
         let finished = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let known = s.log.jobs.get(&j.id).copied();
@@ -118,6 +119,9 @@ pub fn log_jobs(s: &mut Session) {
             && let Some(r) = finished
         {
             let cancelled = j.progress.cancel.load(std::sync::atomic::Ordering::Relaxed);
+            if r.is_ok() {
+                silent.extend(crate::export_tools::undecoded_audio(s, j.id));
+            }
             out.push(match r {
                 Ok(_) => (Level::Info, format!("Finished: {}", j.label)),
                 Err(_) if cancelled => (Level::Warning, format!("Cancelled: {}", j.label)),
@@ -130,6 +134,12 @@ pub fn log_jobs(s: &mut Session) {
     }
     for (l, m) in out {
         s.log.push(l, "job", m);
+    }
+    // after the job's own lines, so the warning is the last thing said
+    if !silent.is_empty() {
+        let message = format!("Check the export: some of the sound in {} could not be decoded and is silent", silent.join(", "));
+        s.log.push(Level::Warning, "export", message.clone());
+        s.events.push(crate::Event::Toast { message, error: true });
     }
 }
 

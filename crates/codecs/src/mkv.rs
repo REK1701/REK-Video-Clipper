@@ -67,6 +67,8 @@ pub struct MkvSource {
     alpha: Option<Arc<crate::webm_alpha::AlphaLayer>>,
     /// The playable audio tracks in file order: `info.audio_streams[k]` describes `audios[k]`.
     audios: Vec<MkvAudio>,
+    /// Sound that would not decode.
+    damage: filmcraft_media::AudioDamage,
 }
 
 /// Audio packet start positions in source sample frames.
@@ -488,7 +490,18 @@ impl MkvSource {
             let (n, d) = tb(t);
             crate::gop::snap_coarse_units(t.samples.iter().map(|s| s.pts), n, d, v.frame_rate)
         });
-        Ok(Self { info, bytes, file, vtrack, ventry, video: GopCache::new(explicit_color).with_rotation(rotation), snap, alpha, audios })
+        Ok(Self {
+            info,
+            bytes,
+            file,
+            vtrack,
+            ventry,
+            video: GopCache::new(explicit_color).with_rotation(rotation),
+            snap,
+            alpha,
+            audios,
+            damage: Default::default(),
+        })
     }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
@@ -572,7 +585,11 @@ impl MkvSource {
                     }
                 }
                 let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, pk_start.max(0) as u64);
+                let in_order = i == 0 || st.last_decoded.is_some_and(|l| l.checked_add(1) == Some(i));
                 st.last_decoded = Some(i);
+                if r.is_err() && in_order {
+                    self.damage.packet_failed(ti, i);
+                }
                 r.unwrap_or_default()
             }
         };
@@ -632,6 +649,10 @@ impl VideoSamples for MkvVideo<'_> {
 }
 
 impl MediaSource for MkvSource {
+    fn audio_incomplete(&self) -> bool {
+        self.damage.is_incomplete()
+    }
+
     fn info(&self) -> &MediaInfo {
         &self.info
     }
@@ -680,7 +701,11 @@ impl MediaSource for MkvSource {
             if pk_start >= s0.saturating_add(need_i64) {
                 break;
             }
-            let pk = self.audio_packet(a, ainfo, &mut st, i)?;
+            let pk = self.audio_packet(a, ainfo, &mut st, i).inspect_err(|_| {
+                if !filmcraft_media::pending::is_set() {
+                    self.damage.cannot_decode();
+                }
+            })?;
             for (c, dst) in src.iter_mut().enumerate() {
                 let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                 for (k, v) in chan.iter().enumerate() {

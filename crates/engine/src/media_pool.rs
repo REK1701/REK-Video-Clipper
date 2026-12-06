@@ -422,12 +422,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), project, services, full_res: false, used: None, handed: Mutex::default(), own: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), project, services, full_res: true, used: None, handed: Mutex::default(), own: None }
     }
 }
 
@@ -440,6 +440,8 @@ pub struct PoolProvider {
     pub full_res: bool,
     /// Items asked for so far, when recording ([`PoolProvider::recording`]).
     used: Option<Mutex<BTreeSet<ItemId>>>,
+    /// The source handed out for each of those items, to ask afterwards how its sound decoded.
+    handed: Mutex<HashMap<ItemId, SharedSource>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<SharedSource>>>>,
 }
@@ -480,13 +482,17 @@ impl PoolProvider {
             })
             .collect()
     }
-}
 
-impl filmcraft_render::SourceProvider for PoolProvider {
-    fn source(&self, item: ItemId) -> Option<SharedSource> {
-        if let Some(used) = &self.used {
-            used.lock().unwrap_or_else(PoisonError::into_inner).insert(item);
-        }
+    /// The names of the media asked for since [`PoolProvider::recording`] whose sound did not all
+    /// decode (that sound played as silence), once each.
+    pub fn incomplete_audio_used(&self) -> Vec<String> {
+        let handed: Vec<(ItemId, SharedSource)> = self.handed.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(i, s)| (*i, s.clone())).collect();
+        let media: BTreeSet<ItemId> =
+            handed.into_iter().filter(|(_, s)| s.audio_incomplete()).filter_map(|(i, _)| self.project.resolve_media(i).map(|(id, _, _)| id)).collect();
+        media.into_iter().filter_map(|id| self.project.item(id).map(|i| i.name.clone())).collect()
+    }
+
+    fn open(&self, item: ItemId) -> Option<SharedSource> {
         if let Some(own) = &self.own
             && let Some((media, _, _)) = self.project.resolve_media(item)
         {
@@ -508,6 +514,19 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             }
         }
         if self.full_res { self.pool.full_res_source(&self.project, item, &*self.services) } else { self.pool.source_for(&self.project, item, &*self.services) }
+    }
+}
+
+impl filmcraft_render::SourceProvider for PoolProvider {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        let src = self.open(item);
+        if let Some(used) = &self.used {
+            used.lock().unwrap_or_else(PoisonError::into_inner).insert(item);
+            if let Some(src) = &src {
+                self.handed.lock().unwrap_or_else(PoisonError::into_inner).entry(item).or_insert_with(|| src.clone());
+            }
+        }
+        src
     }
 }
 
@@ -546,6 +565,9 @@ impl MediaSource for UnsupportedAsSlate {
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+    fn audio_incomplete(&self) -> bool {
+        self.inner.audio_incomplete()
     }
 }
 
@@ -595,6 +617,9 @@ impl MediaSource for DamagedAsSlate {
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
     }
+    fn audio_incomplete(&self) -> bool {
+        self.inner.audio_incomplete()
+    }
 }
 
 /// A proxy standing in for its full-resolution media: reports the full-resolution info and hands
@@ -637,6 +662,9 @@ impl MediaSource for ProxySource {
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio_stream(stream, start, frames, sample_rate)
+    }
+    fn audio_incomplete(&self) -> bool {
+        self.audio_from.as_ref().unwrap_or(&self.proxy).audio_incomplete()
     }
 }
 

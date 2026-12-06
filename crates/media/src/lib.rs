@@ -12,6 +12,7 @@
 pub mod animated;
 pub mod cache;
 pub mod cancel;
+pub mod damage;
 pub mod digits;
 pub mod dpx;
 pub mod generators;
@@ -31,6 +32,7 @@ use filmcraft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 
 pub use cache::FrameCache;
+pub use damage::{AudioDamage, audio_decodes};
 pub use generators::{DemoScene, Generator};
 pub use reader::{ByteReader, ReaderOpener, SharedReader};
 
@@ -230,6 +232,11 @@ pub trait MediaSource: Send + Sync {
     /// stream 0 is `audio`, any other index is [`MediaError::NoStream`].
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer> {
         if stream == 0 { self.audio(start, frames, sample_rate) } else { Err(MediaError::NoStream("audio")) }
+    }
+    /// True once some of this source's sound would not decode and was played as silence (see
+    /// [damage]). A source that wraps another passes this on.
+    fn audio_incomplete(&self) -> bool {
+        false
     }
 }
 

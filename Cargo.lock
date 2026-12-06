@@ -2073,6 +2073,7 @@ version = "1.8.0"
 dependencies = [
  "chrono",
  "craft-docpath",
+ "filmcraft-aac",
  "filmcraft-audio-dsp",
  "filmcraft-captions",
  "filmcraft-codecs",

@@ -110,6 +110,8 @@ pub struct MpegSource {
     /// Why the video or audio stream cannot be decoded.
     unsupported_video: Option<String>,
     unsupported_audio: Option<String>,
+    /// Sound that would not decode.
+    damage: filmcraft_media::AudioDamage,
 }
 
 fn vkind(c: &Codec) -> Option<VKind> {
@@ -226,6 +228,7 @@ impl MpegSource {
             audios: Vec::new(),
             unsupported_video: None,
             unsupported_audio: None,
+            damage: Default::default(),
         };
         // video
         let origin;
@@ -332,6 +335,7 @@ impl MpegSource {
             audios: Vec::new(),
             unsupported_video: None,
             unsupported_audio: None,
+            damage: Default::default(),
         };
         src.describe_video(None)?;
         // the first GOP's time code (non-drop-frame count at the nominal rate)
@@ -669,7 +673,12 @@ impl MpegSource {
         };
         let out = match dec.decode(&data) {
             Ok(v) => v,
-            Err(_) => vec![vec![0.0; a.lens[i] as usize]; a.channels],
+            Err(_) => {
+                if i == 0 || st.last.is_some_and(|l| l.checked_add(1) == Some(i)) {
+                    self.damage.packet_failed(a.stream, i);
+                }
+                vec![vec![0.0; a.lens[i] as usize]; a.channels]
+            }
         };
         st.last = Some(i);
         let p = Arc::new(out);
@@ -800,6 +809,10 @@ impl VideoSamples for MpegVideo<'_> {
 }
 
 impl MediaSource for MpegSource {
+    fn audio_incomplete(&self) -> bool {
+        self.damage.is_incomplete()
+    }
+
     fn info(&self) -> &MediaInfo {
         &self.info
     }
@@ -826,6 +839,7 @@ impl MediaSource for MpegSource {
         if self.audios.is_empty()
             && let Some(why) = &self.unsupported_audio
         {
+            self.damage.cannot_decode();
             return Err(MediaError::Unsupported(why.clone()));
         }
         let a = self.audios.get(stream).ok_or(MediaError::NoStream("audio"))?;
@@ -840,7 +854,11 @@ impl MediaSource for MpegSource {
         let mut i = a.starts.partition_point(|&s| s <= s0).saturating_sub(1);
         while i < a.starts.len() && a.starts[i] < s0 + need {
             if a.starts[i] + a.lens[i] as i64 > s0 {
-                let pk = self.audio_unit(a, &mut st, i)?;
+                let pk = self.audio_unit(a, &mut st, i).inspect_err(|_| {
+                    if !filmcraft_media::pending::is_set() {
+                        self.damage.cannot_decode();
+                    }
+                })?;
                 for (c, dst) in src.iter_mut().enumerate() {
                     let Some(chan) = pk.get(c.min(pk.len().saturating_sub(1))) else { continue };
                     for (k, v) in chan.iter().enumerate() {
