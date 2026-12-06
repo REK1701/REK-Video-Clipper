@@ -2,6 +2,7 @@
 //! the audio frame (§E2.2.3) and spectral extension (§E2.2.4, §E3.6). The audio blocks share the
 //! AC-3 decoder (`Decoder::audio_block`), which reads the E-AC-3 differences from [`FrameInfo`].
 
+use crate::aht::Aht;
 use crate::{Bits, Error, Header, NFCHANS, Result};
 
 /// Sample rates by fscod, and by fscod2 when fscod is 3 (Tables E2.2, E2.3).
@@ -261,6 +262,8 @@ pub(crate) struct FrameInfo {
     /// Coupling band structure by absolute coupling sub-band.
     pub cplbndstrc: [bool; 18],
     pub spx: Spx,
+    /// The adaptive hybrid transform, when any channel of the syncframe uses it.
+    pub aht: Option<Box<Aht>>,
 }
 
 impl FrameInfo {
@@ -295,6 +298,7 @@ impl FrameInfo {
             firstcplleak: true,
             cplbndstrc: DEFAULT_CPLBNDSTRC,
             spx: Spx::new(),
+            aht: None,
         };
         let spxattene = r.bit();
         if acmod > 1 {
@@ -335,20 +339,18 @@ impl FrameInfo {
             r.skip(5 * nf); // convexpstr
         }
         if ahte {
-            // AHT flags exist for channels whose exponents are sent once in the frame (§E3.4.2)
-            let unsupported = || Err(Error::Unsupported("E-AC-3 adaptive hybrid transform".into()));
+            // AHT flags exist for channels whose exponents are sent once in the frame (§E3.4.2);
+            // in the decoder's numbering of exponent sets: channels, then LFE (5), coupling (6)
+            let mut inu = [false; 7];
             let ncplblks = e.cplinu.iter().filter(|&&c| c).count();
             let ncplregs = (0..6).filter(|&b| e.cplstre[b] || e.cplexpstr[b] != 0).count();
-            if ncplblks == 6 && ncplregs == 1 && r.bit() {
-                return unsupported();
-            }
+            inu[6] = ncplblks == 6 && ncplregs == 1 && r.bit();
             for ch in 0..nf {
-                if (0..6).filter(|&b| e.chexpstr[b][ch] != 0).count() == 1 && r.bit() {
-                    return unsupported();
-                }
+                inu[ch] = (0..6).filter(|&b| e.chexpstr[b][ch] != 0).count() == 1 && r.bit();
             }
-            if lfeon && e.lfeexpstr.iter().filter(|&&s| s != 0).count() == 1 && r.bit() {
-                return unsupported();
+            inu[5] = lfeon && e.lfeexpstr.iter().filter(|&&s| s != 0).count() == 1 && r.bit();
+            if inu.contains(&true) {
+                e.aht = Some(Box::new(Aht::new(inu)));
             }
         }
         if snroffststr == 0 {

@@ -172,10 +172,10 @@ fn eac3_headers() {
     assert_eq!(parse_header(&eac3_frame(3, 0, 64, 3, 2, |_| {})), Err(Error::Unsupported("reserved E-AC-3 stream type 3".into())));
 }
 
-#[test]
-fn eac3_tools_we_do_not_decode_are_refused() {
-    // mono, six blocks, AHT enabled and used: chexpstr D15 then reuse, so chahtinu is sent
-    let aht = eac3_frame(0, 0, 64, 3, 1, |w| {
+/// A mono six-block syncframe whose one channel uses the adaptive hybrid transform: exponents
+/// all 10 sent once, SNR offset `snr`, and every mantissa bit zero (so no gains, vector 0).
+fn aht_frame(snr: u32) -> Vec<u8> {
+    eac3_frame(0, 0, 512, 3, 1, |w| {
         w.put(1, 1); // expstre
         w.put(1, 1); // ahte
         w.put(2, 0); // snroffststr
@@ -184,8 +184,59 @@ fn eac3_tools_we_do_not_decode_are_refused() {
         w.put(10, 0); // chexpstr[1..6] = reuse
         w.put(5, 0); // convexpstr
         w.put(1, 1); // chahtinu
-    });
-    assert_eq!(Decoder::new().decode(&aht).unwrap_err(), Error::Unsupported("E-AC-3 adaptive hybrid transform".into()));
+        w.put(6, snr); // frmcsnroffst
+        w.put(4, 0); // frmfsnroffst
+        w.put(1, 0); // blkstrtinfoe
+        w.put(1, 0); // dynrnge
+        w.put(1, 0); // spxinu
+        w.put(6, 0); // chbwcod → 73 coefficients
+        w.put(4, 10); // absolute exponent
+        for _ in 0..24 {
+            w.put(7, 62); // three zero deltas
+        }
+        w.put(2, 0); // gainrng
+        w.put(1, 0); // convsnroffste
+    })
+}
+
+#[test]
+fn eac3_adaptive_hybrid_transform_decodes_all_six_blocks() {
+    let decode = |snr: u32| Decoder::new().decode(&aht_frame(snr)).unwrap().channels.swap_remove(0);
+    let energy = |c: &[f32]| c.iter().map(|v| v * v).sum::<f32>();
+    // a few bits: vector quantized values, sent with the first block and heard in all six
+    let (vectors, dither) = (decode(12), decode(0));
+    assert_eq!(vectors.len(), 1536);
+    assert!(vectors.iter().all(|v| v.is_finite()));
+    assert!(vectors.chunks(256).all(|block| energy(block) > 0.0));
+    assert_ne!(vectors, dither, "allocated bits give table values rather than dither");
+    // many bits: gain adaptive words, here all zero, so every block is silent (not dithered)
+    assert_eq!(energy(&decode(30)), 0.0);
+}
+
+#[test]
+fn eac3_damaged_hybrid_transform_data_never_panics() {
+    let good = aht_frame(63);
+    let mut x = 0x00AB_CDEFu32;
+    let mut rnd = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    let mut d = Decoder::new();
+    for _ in 0..3000 {
+        let mut f = good.clone();
+        // keep the header, the audio frame and the exponents; damage what follows them
+        let from = 20 + rnd() as usize % 40;
+        for b in f.iter_mut().skip(from) {
+            *b = rnd() as u8;
+        }
+        let _ = d.decode(&f);
+    }
+}
+
+#[test]
+fn eac3_tools_we_do_not_decode_are_refused() {
     // stereo with coupling in block 0 using enhanced coupling
     let ecpl = eac3_frame(0, 0, 64, 3, 2, |w| {
         w.put(1, 1); // expstre

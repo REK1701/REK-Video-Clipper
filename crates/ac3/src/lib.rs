@@ -14,12 +14,15 @@
 //!
 //! E-AC-3 (bsid 11-16, Annex E): independent substream 0 (dependent substreams and further
 //! programs are skipped), 1 / 2 / 3 / 6 blocks per syncframe, the reduced sample rates, frame-based
-//! exponent strategies and the other frame-level syntax, and spectral extension (§E3.6). The
-//! adaptive hybrid transform and enhanced coupling are refused with [`Error::Unsupported`];
+//! exponent strategies and the other frame-level syntax, spectral extension (§E3.6) and the
+//! adaptive hybrid transform (§E3.4; vector quantization tables from ETSI TS 102 366 Annex E,
+//! the same specification). Enhanced coupling is refused with [`Error::Unsupported`];
 //! transient pre-noise processing data is read and not applied.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
+mod aht;
+mod aht_tables;
 mod eac3;
 mod tables;
 
@@ -359,6 +362,8 @@ struct AllocParams {
 
     /// Delta bit allocation segments (offset, length, ba) when in use.
     dba: Option<Vec<(u8, u8, u8)>>,
+    /// The finer allocation of E-AC-3's adaptive hybrid transform: `bap` gets hebap values.
+    high_efficiency: bool,
 }
 
 /// The parametric bit allocation of §7.2.2 for one exponent set.
@@ -471,7 +476,7 @@ fn bit_allocation(exp: &[u8; 256], p: &AllocParams, g: &Globals, bap: &mut [u8; 
         m += floor;
         while i < lastbin {
             let addr = ((psd[i] - m) >> 5).clamp(0, 63) as usize;
-            bap[i] = tables::BAPTAB[addr];
+            bap[i] = if p.high_efficiency { aht::HEBAPTAB[addr] } else { tables::BAPTAB[addr] };
             i += 1;
         }
         j += 1;
@@ -1158,12 +1163,24 @@ impl Decoder {
             r.skip(l * 8);
         }
         // bit allocation for every exponent set
+        let hybrid = |set: usize| x.as_deref().and_then(|e| e.aht.as_deref()).is_some_and(|a| a.uses(set));
         let all_zero = f.csnroffst == 0 && (0..7).all(|c| f.fsnroffst[c] == 0);
         let snr = |fine: i32| (((f.csnroffst - 15) << 4) + fine) << 2;
         let mut sets: Vec<(usize, AllocParams)> = Vec::new();
         for ch in 0..nf {
             let dba = (f.deltbae[ch] <= 1).then(|| f.deltsegs[ch].clone());
-            sets.push((ch, AllocParams { start: 0, end: f.endmant[ch], fgain: FASTGAIN[f.fgaincod[ch]], snroffset: snr(f.fsnroffst[ch]), leak: None, dba }));
+            sets.push((
+                ch,
+                AllocParams {
+                    start: 0,
+                    end: f.endmant[ch],
+                    fgain: FASTGAIN[f.fgaincod[ch]],
+                    snroffset: snr(f.fsnroffst[ch]),
+                    leak: None,
+                    dba,
+                    high_efficiency: hybrid(ch),
+                },
+            ));
         }
         if f.cplinu {
             let dba = (f.deltbae[CPL] <= 1).then(|| f.deltsegs[CPL].clone());
@@ -1176,11 +1193,23 @@ impl Decoder {
                     snroffset: snr(f.fsnroffst[CPL]),
                     leak: Some(f.cplleak),
                     dba,
+                    high_efficiency: hybrid(CPL),
                 },
             ));
         }
         if lfeon {
-            sets.push((LFE, AllocParams { start: 0, end: 7, fgain: FASTGAIN[f.fgaincod[LFE]], snroffset: snr(f.fsnroffst[LFE]), leak: None, dba: None }));
+            sets.push((
+                LFE,
+                AllocParams {
+                    start: 0,
+                    end: 7,
+                    fgain: FASTGAIN[f.fgaincod[LFE]],
+                    snroffset: snr(f.fsnroffst[LFE]),
+                    leak: None,
+                    dba: None,
+                    high_efficiency: hybrid(LFE),
+                },
+            ));
         }
         for (ch, p) in &sets {
             f.bap[*ch] = [0; 256];
@@ -1193,26 +1222,53 @@ impl Decoder {
         let mut gr = Groups::default();
         let mut cpl = [0f32; 256];
         let mut got_cpl = false;
+        // (with the adaptive hybrid transform the first block carries all six blocks of a set)
+        let mut aht = x.as_deref_mut().and_then(|e| e.aht.as_deref_mut());
         for ch in 0..nf {
-            for bin in 0..f.endmant[ch] {
-                let b = f.bap[ch][bin];
-                let m = if b == 0 { if f.dithflag[ch] { self.dither() } else { 0.0 } } else { mantissa(r, b, &mut gr) };
-                coefs[ch][bin] = m * 2f32.powi(-(f.exps[ch][bin] as i32));
+            if let Some(a) = aht.as_deref_mut().filter(|a| a.uses(ch)) {
+                a.read(r, ch, &f.bap[ch], 0, f.endmant[ch])?;
+                for bin in 0..f.endmant[ch] {
+                    let v = a.value(ch, bin, blk);
+                    let m = if v.is_nan() { if f.dithflag[ch] { self.dither() } else { 0.0 } } else { v };
+                    coefs[ch][bin] = m * 2f32.powi(-(f.exps[ch][bin] as i32));
+                }
+            } else {
+                for bin in 0..f.endmant[ch] {
+                    let b = f.bap[ch][bin];
+                    let m = if b == 0 { if f.dithflag[ch] { self.dither() } else { 0.0 } } else { mantissa(r, b, &mut gr) };
+                    coefs[ch][bin] = m * 2f32.powi(-(f.exps[ch][bin] as i32));
+                }
             }
             if f.cplinu && f.chincpl[ch] && !got_cpl {
                 got_cpl = true;
-                for bin in f.cplstrtmant()..f.cplendmant() {
-                    let b = f.bap[CPL][bin];
-                    // zero-bit coupling mantissas are dithered per channel when decoupling
-                    cpl[bin] = if b == 0 { f32::NAN } else { mantissa(r, b, &mut gr) };
+                let (from, to) = (f.cplstrtmant(), f.cplendmant());
+                if let Some(a) = aht.as_deref_mut().filter(|a| a.uses(CPL)) {
+                    a.read(r, CPL, &f.bap[CPL], from, to)?;
+                    for bin in from..to {
+                        cpl[bin] = a.value(CPL, bin, blk);
+                    }
+                } else {
+                    for bin in from..to {
+                        let b = f.bap[CPL][bin];
+                        // zero-bit coupling mantissas are dithered per channel when decoupling
+                        cpl[bin] = if b == 0 { f32::NAN } else { mantissa(r, b, &mut gr) };
+                    }
                 }
             }
         }
         if lfeon {
-            for bin in 0..7 {
-                let b = f.bap[LFE][bin];
-                let m = if b == 0 { 0.0 } else { mantissa(r, b, &mut gr) };
-                coefs[LFE][bin] = m * 2f32.powi(-(f.exps[LFE][bin] as i32));
+            if let Some(a) = aht.filter(|a| a.uses(LFE)) {
+                a.read(r, LFE, &f.bap[LFE], 0, 7)?;
+                for bin in 0..7 {
+                    let v = a.value(LFE, bin, blk);
+                    coefs[LFE][bin] = if v.is_nan() { 0.0 } else { v * 2f32.powi(-(f.exps[LFE][bin] as i32)) };
+                }
+            } else {
+                for bin in 0..7 {
+                    let b = f.bap[LFE][bin];
+                    let m = if b == 0 { 0.0 } else { mantissa(r, b, &mut gr) };
+                    coefs[LFE][bin] = m * 2f32.powi(-(f.exps[LFE][bin] as i32));
+                }
             }
         }
         // decoupling
