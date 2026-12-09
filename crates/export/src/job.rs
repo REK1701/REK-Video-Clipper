@@ -461,7 +461,7 @@ impl Exporter {
 
     /// Render, encode and mux the next batch (or finish the file).
     pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
-        if progress.cancel.load(Ordering::Relaxed) {
+        if progress.checkpoint() {
             self.ahead = None;
             return Err(ExportError::Cancelled);
         }
@@ -472,7 +472,7 @@ impl Exporter {
             }
             let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
             let settings = &self.settings;
-            timed(Stage::Loudness, || a.measure(settings, sources, &|| progress.cancel.load(Ordering::Relaxed)))?;
+            timed(Stage::Loudness, || a.measure(settings, sources, &|| progress.checkpoint()))?;
             if filmcraft_media::pending::take() {
                 return Ok(Step::Pending);
             }
@@ -565,8 +565,8 @@ impl Exporter {
             return Err(ExportError::Encode("internal: an empty batch was rendered".into()));
         }
         // the batch after this one, when the pool can render it while this one is encoded
-        let plan =
-            (end < self.f1 && self.overlapping() && !progress.cancel.load(Ordering::Relaxed)).then(|| (end, end.saturating_add(self.batch_len()).min(self.f1)));
+        let plan = (end < self.f1 && self.overlapping() && !progress.cancel.load(Ordering::Relaxed) && !progress.pause.load(Ordering::Relaxed))
+            .then(|| (end, end.saturating_add(self.batch_len()).min(self.f1)));
         let Some((a, b)) = plan else {
             return match self.encode_batch(f, frames, sources)? {
                 Encoded::Pending => Ok(Step::Pending),

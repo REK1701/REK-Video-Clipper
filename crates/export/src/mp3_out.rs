@@ -23,7 +23,7 @@ pub(crate) fn export(
     sources: &dyn SourceProvider,
     progress: &Progress,
 ) -> Result<(u64, u64)> {
-    let cancelled = || progress.cancel.load(Ordering::Relaxed);
+    let cancelled = || progress.checkpoint();
     let seq_sr = project.sequence(seq).ok_or(ExportError::NoSequence)?.settings.sample_rate;
     let (rate, channels, kbps) = settings.mp3_stream(seq_sr);
     let mut s = settings.clone();

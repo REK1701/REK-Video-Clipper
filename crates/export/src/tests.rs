@@ -89,6 +89,32 @@ fn wav_png_gif() {
     assert!(std::path::Path::new(&tmp("seq005.png")).exists());
 }
 
+#[test]
+fn a_paused_export_writes_nothing_until_it_is_let_go_or_cancelled() {
+    let (p, seq, m) = project();
+    for (format, name) in [(Format::Mjpeg, "held.mov"), (Format::Wav, "held.wav"), (Format::PngSequence, "held.png")] {
+        let settings = ExportSettings { format, path: tmp(name), ..Default::default() };
+        for cancel in [false, true] {
+            let prog = Progress::default();
+            prog.pause.store(true, Ordering::Relaxed);
+            let result = std::thread::scope(|s| {
+                let worker = s.spawn(|| export(&p, seq, &settings, &m, &prog));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                assert!(!worker.is_finished(), "{format:?} went on while paused");
+                assert_eq!(prog.done.load(Ordering::Relaxed), 0, "{format:?}");
+                if cancel {
+                    prog.cancel.store(true, Ordering::Relaxed);
+                } else {
+                    prog.pause.store(false, Ordering::Relaxed);
+                }
+                worker.join().unwrap()
+            });
+            assert_eq!(matches!(result, Err(ExportError::Cancelled)), cancel, "{format:?}: {result:?}");
+            assert_eq!(result.is_ok(), !cancel, "{format:?}: {result:?}");
+        }
+    }
+}
+
 /// GIF delays are whole centiseconds (#854): at 24 fps they alternate 4/4/5 cs so a second of
 /// frames lasts 1000 ms, not 24 × 40 ms = 960 ms.
 #[test]

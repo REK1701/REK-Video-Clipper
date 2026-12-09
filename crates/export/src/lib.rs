@@ -106,6 +106,9 @@ pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
     pub cancel: AtomicBool,
+    /// Set to hold the export where it is, clear to let it carry on (`cancel` still ends it). The
+    /// export stops at its next check between batches, so what it is working on is finished first.
+    pub pause: AtomicBool,
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
@@ -138,6 +141,17 @@ impl Progress {
         }
         pace.eta(total - done)
     }
+
+    /// Where an export looks between batches: waits here while `pause` is set, then says whether to
+    /// give up. (The web build has no thread to put to sleep, so it does not wait.)
+    fn checkpoint(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        while self.pause.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        self.cancel.load(Ordering::Relaxed)
+    }
+
     fn set_status(&self, s: impl Into<String>) {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = s.into();
     }

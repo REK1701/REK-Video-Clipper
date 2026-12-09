@@ -91,7 +91,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     }
     let t0 = web_time::Instant::now();
     let range = export_range(project, seq, settings)?;
-    let cancelled = || progress.cancel.load(Ordering::Relaxed);
+    let cancelled = || progress.checkpoint();
     let batch = rayon::current_num_threads().clamp(2, 16) as i64;
     let (bytes, nframes) = match settings.format {
         Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
