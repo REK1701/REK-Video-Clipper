@@ -26,6 +26,7 @@ mod pace;
 mod pcm;
 mod pipeline;
 pub mod presets;
+mod preview;
 mod raster;
 pub mod settings;
 pub mod still;
@@ -35,6 +36,7 @@ pub use mxf_out::opatom_audio_paths;
 pub use pcm::{image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
 pub use presets::{ExportPreset, builtin_presets};
+pub use preview::{PREVIEW_HEIGHT, PREVIEW_WIDTH, Preview};
 pub use settings::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -109,6 +111,10 @@ pub struct Progress {
     /// Set to hold the export where it is, clear to let it carry on (`cancel` still ends it). The
     /// export stops at its next check between batches, so what it is working on is finished first.
     pub pause: AtomicBool,
+    /// Set to ask for a small copy of a picture being encoded; the export clears it when it puts
+    /// one in `preview`.
+    pub want_preview: AtomicBool,
+    pub preview: Mutex<Option<Preview>>,
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,

@@ -561,6 +561,9 @@ impl Exporter {
             }
         };
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
+        if let Some((rgba, hdr)) = frames.first() {
+            progress.offer_preview(self.pipe.w, self.pipe.h, rgba, hdr);
+        }
         if end <= f {
             return Err(ExportError::Encode("internal: an empty batch was rendered".into()));
         }
