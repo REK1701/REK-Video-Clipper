@@ -29,11 +29,9 @@ pub(super) enum Tab {
     Animate,
 }
 
-/// What is picked among the ready-made moves.
+/// How the ready-made moves are put on.
 #[derive(Clone, Copy)]
 pub(super) struct MovePick {
-    /// Index into the engine's list of moves.
-    preset: usize,
     /// How long the move takes.
     seconds: f64,
     /// The title also leaves the same way.
@@ -42,7 +40,7 @@ pub(super) struct MovePick {
 
 impl Default for MovePick {
     fn default() -> Self {
-        Self { preset: 0, seconds: 1.5, out: false }
+        Self { seconds: 1.5, out: false }
     }
 }
 
@@ -100,6 +98,20 @@ impl Cx<'_> {
         if ui.clip_rect().contains(rect.center()) {
             self.autos.push((format!("titler.3d.{name}"), rect, label.to_string()));
         }
+    }
+    /// Make a widget known to automation under `id`, when it is in view.
+    fn auto_id(&mut self, ui: &egui::Ui, id: String, rect: egui::Rect, label: &str) {
+        if ui.clip_rect().contains(rect.center()) {
+            self.autos.push((id, rect, label.to_string()));
+        }
+    }
+    /// A command on this text object.
+    fn run(&mut self, command: &str, mut p: Value) {
+        if let Some(o) = p.as_object_mut() {
+            o.insert("clip".into(), json!(self.clip.0));
+            o.insert("layer".into(), json!(self.layer));
+        }
+        self.actions.push((command.into(), p));
     }
     /// An opaque colour (the surfaces and lights of 3D text have no transparency).
     fn solid_color(&mut self, ui: &mut egui::Ui, label: &str, id: &str) {
@@ -253,22 +265,23 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
     let mut pick = app.rek.titler.pick;
     let mut play = false;
     let mut autos = Vec::new();
-    egui::ScrollArea::vertical().id_salt("titler-props-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
-        ui.set_width(rect.width() - 14.0);
-        ui.label(RichText::new("Legacy Title Properties").strong().color(t.text));
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            for (label, id, this) in
-                [("Title", "titler.tab.title", Tab::Title), ("3D", "titler.tab.3d", Tab::ThreeD), ("Animate", "titler.tab.animate", Tab::Animate)]
-            {
-                let r = ui.selectable_label(tab == this, RichText::new(label).strong());
-                autos.push((id.to_string(), r.rect, label.to_string()));
-                if r.clicked() {
-                    tab = this;
-                }
+    // the heading and the tabs stay put while what is under them scrolls
+    bui.label(RichText::new("Legacy Title Properties").strong().color(t.text));
+    bui.add_space(4.0);
+    bui.horizontal(|ui| {
+        for (label, id, this) in
+            [("Title", "titler.tab.title", Tab::Title), ("3D", "titler.tab.3d", Tab::ThreeD), ("Animate", "titler.tab.animate", Tab::Animate)]
+        {
+            let r = ui.selectable_label(tab == this, RichText::new(label).strong());
+            autos.push((id.to_string(), r.rect, label.to_string()));
+            if r.clicked() {
+                tab = this;
             }
-        });
-        ui.separator();
+        }
+    });
+    bui.separator();
+    egui::ScrollArea::vertical().id_salt(("titler-props-scroll", tab as u8)).auto_shrink([false, false]).show(&mut bui, |ui| {
+        ui.set_width(rect.width() - 14.0);
         let Some(l) = sel else {
             ui.label(RichText::new("Click an object in the picture to edit it.").color(t.text_faint));
             return;
@@ -278,7 +291,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
         let mut cx = Cx { clip, layer: l, e, mt, t, canvas, actions, autos: Vec::new() };
         if tab != Tab::Title {
             if is_text && tab == Tab::ThreeD {
-                three_d_tab(ui, &mut cx);
+                play = three_d_tab(ui, &mut cx, &pick);
             } else if is_text {
                 play = animate_tab(ui, &mut cx, &mut pick);
             } else {
@@ -363,8 +376,72 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
     }
 }
 
-/// The 3D tab: the switch, then thickness, angle and perspective, surfaces and lights.
-fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
+/// The picture of "Aa" in a look and lighting, as an egui texture (made once).
+fn preview_texture(ctx: &egui::Context, look: &str, lighting: &str) -> egui::TextureHandle {
+    let px = filmcraft_engine::graphics::preview_3d(look, lighting);
+    let (w, h) = filmcraft_engine::graphics::PREVIEW_3D_SIZE;
+    let key = egui::Id::unique(("titler-3d-preview", look, lighting, std::sync::Arc::as_ptr(&px) as usize));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return t;
+    }
+    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+    let t = ctx.load_texture(format!("titler-3d-{look}-{lighting}"), img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, t.clone()));
+    t
+}
+
+/// Clickable tiles in rows that fill the width: a picture (if any) over a name. `min_w`: the narrowest a tile gets.
+/// Returns the index of the tile clicked.
+fn tiles(ui: &mut egui::Ui, cx: &mut Cx, items: &[(String, String, Option<egui::TextureHandle>)], min_w: f32) -> Option<usize> {
+    const GAP: f32 = 6.0;
+    let avail = ui.available_width().max(min_w);
+    let cols = (((avail + GAP) / (min_w + GAP)).floor() as usize).clamp(1, 8);
+    let w = ((avail - GAP * (cols - 1) as f32) / cols as f32).floor();
+    let pic_h = if items.iter().any(|i| i.2.is_some()) { (w * 9.0 / 16.0).round() } else { 0.0 };
+    let h = pic_h + 22.0;
+    let mut clicked = None;
+    for (row, chunk) in items.chunks(cols).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for (k, (id, name, tex)) in chunk.iter().enumerate() {
+                let (rect, r) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+                let hover = r.hovered();
+                let p = ui.painter();
+                p.rect_filled(rect, 6.0, if hover { cx.t.btn_fill.gamma_multiply(1.4) } else { cx.t.btn_fill });
+                if hover {
+                    p.rect_stroke(rect, 6.0, egui::Stroke::new(1.5, cx.t.accent), egui::StrokeKind::Inside);
+                }
+                if let Some(tex) = tex {
+                    let pic = egui::Rect::from_min_size(rect.min + egui::vec2(3.0, 3.0), egui::vec2(w - 6.0, pic_h - 3.0));
+                    p.rect_filled(pic, 4.0, Color32::from_gray(24));
+                    p.image(tex.id(), pic, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                let at = egui::pos2(rect.center().x, rect.max.y - 11.0);
+                p.text(at, egui::Align2::CENTER_CENTER, name, Tokens::semibold(11.5), cx.t.text);
+                cx.auto_id(ui, id.clone(), rect, name);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    clicked = Some(row * cols + k);
+                }
+            }
+        });
+        ui.add_space(GAP - ui.spacing().item_spacing.y);
+    }
+    clicked
+}
+
+/// The 3D templates: each puts on a look, its lighting and a move, and plays it. Returns whether one was put on.
+fn templates(ui: &mut egui::Ui, cx: &mut Cx, pick: &MovePick) -> bool {
+    use graphic::three_d::TEMPLATES;
+    let items: Vec<_> =
+        TEMPLATES.iter().map(|t| (format!("titler.3d.template.{}", t.id), t.name.to_string(), Some(preview_texture(ui.ctx(), t.look, t.lighting)))).collect();
+    let Some(t) = tiles(ui, cx, &items, 118.0).and_then(|i| TEMPLATES.get(i)) else { return false };
+    cx.run("graphics.template3d", json!({"template": t.id, "seconds": pick.seconds, "out": pick.out}));
+    true
+}
+
+/// The 3D tab: the switch and the templates, then looks and lighting, thickness, angle and perspective, surfaces and lights.
+/// Returns whether a template was just put on (to be played).
+fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx, pick: &MovePick) -> bool {
     // the switch is a large button, so it is not missed: teal to turn 3D on, and once on a plain line saying so with a way off
     let on = cx.b(graphic::three_d::THREE_D);
     ui.add_space(4.0);
@@ -393,8 +470,32 @@ fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
                 .color(cx.t.text_faint)
                 .size(11.5),
         );
-        return;
+        ui.add_space(10.0);
+        ui.label(RichText::new("Or start from a 3D template").strong().size(14.0).color(cx.t.text));
+        ui.label(RichText::new("Click one: the text becomes 3D with that look, lighting and move, and plays.").color(cx.t.text_faint).size(11.5));
+        ui.add_space(4.0);
+        return templates(ui, cx, pick);
     }
+    let mut play = false;
+    section(ui, cx, "Templates", None, true, |ui, cx| {
+        ui.label(RichText::new("Look, lighting and move together; it plays at once.").color(cx.t.text_faint).size(11.5));
+        play = templates(ui, cx, pick);
+    });
+    section(ui, cx, "Looks", None, true, |ui, cx| {
+        use graphic::three_d::LOOKS;
+        let items: Vec<_> =
+            LOOKS.iter().map(|(id, name)| (format!("titler.3d.look.{id}"), (*name).to_string(), Some(preview_texture(ui.ctx(), id, "studio")))).collect();
+        if let Some((id, _)) = tiles(ui, cx, &items, 92.0).and_then(|i| LOOKS.get(i)) {
+            cx.run("graphics.style3d", json!({"look": id}));
+        }
+    });
+    section(ui, cx, "Lighting", None, true, |ui, cx| {
+        use graphic::three_d::LIGHTINGS;
+        let items: Vec<_> = LIGHTINGS.iter().map(|(id, name)| (format!("titler.3d.lighting.{id}"), (*name).to_string(), None)).collect();
+        if let Some((id, _)) = tiles(ui, cx, &items, 92.0).and_then(|i| LIGHTINGS.get(i)) {
+            cx.run("graphics.style3d", json!({"lighting": id}));
+        }
+    });
     section(ui, cx, "Depth and Bevel", None, true, |ui, cx| {
         cx.keyed(ui, "Depth", "d3_depth", 0.5, 0.0..=2000.0);
         cx.choice(ui, "Bevel Style", "d3_bevel", graphic::three_d::BEVEL_OPTS);
@@ -414,6 +515,12 @@ fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         cx.solid_color(ui, "Side Color", "d3_side_color");
         cx.num(ui, "Roughness", "d3_roughness", 0.5, 0.0..=100.0);
         cx.num(ui, "Shine", "d3_shine", 0.5, 0.0..=100.0);
+        cx.num(ui, "Metal", "d3_metal", 0.5, 0.0..=100.0);
+        cx.choice(ui, "Texture", "d3_texture", graphic::three_d::TEXTURE_OPTS);
+        ui.add_enabled_ui(cx.n("d3_texture") != 0, |ui| {
+            cx.num(ui, "Texture Amount", "d3_texture_amount", 0.5, 0.0..=100.0);
+            cx.num(ui, "Texture Scale", "d3_texture_scale", 1.0, 1.0..=1000.0);
+        });
     });
     section(ui, cx, "Light 1", None, true, |ui, cx| {
         cx.keyed(ui, "Angle", "d3_light_angle", 1.0, -3600.0..=3600.0);
@@ -436,6 +543,7 @@ fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     if r.clicked() {
         cx.actions.push(("graphics.animate3d".into(), json!({"clip": cx.clip.0, "layer": cx.layer, "preset": "reset"})));
     }
+    play
 }
 
 /// The Animate tab: ready-made moves, then everything they are made of, to set and keyframe by hand.
@@ -444,21 +552,6 @@ fn animate_tab(ui: &mut egui::Ui, cx: &mut Cx, pick: &mut MovePick) -> bool {
     let mut play = false;
     let moves = filmcraft_engine::graphics::ANIMATE_3D_PRESETS;
     section(ui, cx, "Ready-Made Moves", None, true, |ui, cx| {
-        pick.preset = pick.preset.min(moves.len().saturating_sub(1));
-        ui.horizontal(|ui| {
-            cx.label(ui, "Move");
-            let name = moves.get(pick.preset).map_or("", |m| m.1);
-            let combo = craft_ui::ComboBox::from_id_salt("titler-move").width(150.0).selected_text(name).show_ui(ui, |ui| {
-                for (i, (id, name)) in moves.iter().enumerate() {
-                    let r = ui.selectable_label(i == pick.preset, *name);
-                    cx.autos.push((format!("titler.anim.move.{id}"), r.rect, (*name).to_string()));
-                    if r.clicked() {
-                        pick.preset = i;
-                    }
-                }
-            });
-            cx.autos.push(("titler.anim.move".into(), combo.response.rect, name.to_string()));
-        });
         ui.horizontal(|ui| {
             cx.label(ui, "Takes (seconds)");
             let r = ui.add(egui::DragValue::new(&mut pick.seconds).speed(0.05).range(0.1..=60.0));
@@ -470,22 +563,18 @@ fn animate_tab(ui: &mut egui::Ui, cx: &mut Cx, pick: &mut MovePick) -> bool {
             cx.autos.push(("titler.anim.out".into(), r.rect, "Also leave the same way".into()));
             r.on_hover_text("At the end of the title it goes out the way it came in");
         });
-        ui.horizontal(|ui| {
-            let apply = ui.button("Apply and play");
-            cx.autos.push(("titler.anim.apply".into(), apply.rect, "Apply and play".into()));
-            if apply.clicked()
-                && let Some((id, _)) = moves.get(pick.preset)
-            {
-                let p = json!({"clip": cx.clip.0, "layer": cx.layer, "preset": id, "seconds": pick.seconds, "out": pick.out});
-                cx.actions.push(("graphics.animate3d".into(), p));
-                play = true;
-            }
-            let none = ui.button("Remove animation");
-            cx.autos.push(("titler.anim.none".into(), none.rect, "Remove animation".into()));
-            if none.clicked() {
-                cx.actions.push(("graphics.animate3d".into(), json!({"clip": cx.clip.0, "layer": cx.layer, "preset": "none"})));
-            }
-        });
+        ui.label(RichText::new("Click a move to put it on and play it.").color(cx.t.text_faint).size(11.5));
+        ui.add_space(2.0);
+        let items: Vec<_> = moves.iter().map(|(id, name)| (format!("titler.anim.move.{id}"), (*name).to_string(), None)).collect();
+        if let Some((id, _)) = tiles(ui, cx, &items, 92.0).and_then(|i| moves.get(i)) {
+            cx.run("graphics.animate3d", json!({"preset": id, "seconds": pick.seconds, "out": pick.out}));
+            play = true;
+        }
+        let none = ui.button("Remove animation");
+        cx.autos.push(("titler.anim.none".into(), none.rect, "Remove animation".into()));
+        if none.clicked() {
+            cx.run("graphics.animate3d", json!({"preset": "none"}));
+        }
     });
     if !cx.b(graphic::three_d::THREE_D) {
         ui.label(RichText::new("Applying a move turns this text into 3D text.").color(cx.t.text_faint).size(11.5));

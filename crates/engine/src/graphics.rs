@@ -1160,9 +1160,27 @@ pub fn commands() -> Vec<CommandSpec> {
             "Animate 3D Title",
             &[],
             None,
-            r#"{"clip":id?,"layer":n|name?,"preset":"flyIn|rise|drop|spin|assemble|swing|push|none (take it off)|reset (all 3D settings)","seconds":length of the move=1.5,"out":bool? (also leave the same way)}"#,
+            r#"{"clip":id?,"layer":n|name?,"preset":"flyIn|rise|drop|spin|assemble|swing|push|sweep|none (take it off)|reset (all 3D settings)","seconds":length of the move=1.5,"out":bool? (also leave the same way),"look":id?,"lighting":id?}"#,
             has_graphic,
             animate::animate,
+        ),
+        spec(
+            "graphics.style3d",
+            "3D Look or Lighting",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n|name?,"look":"stone|matte|gloss|chrome|gold|steel|rust|amber|rustic"?,"lighting":"studio|dramatic|rim|warm|cold|top"?} (makes the text 3D)"#,
+            has_graphic,
+            animate::style,
+        ),
+        spec(
+            "graphics.template3d",
+            "Apply 3D Title Template",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n|name?,"template":"stoneFly|rustRise|steelPush|chromeSpin|goldDrop|woodSwing|amberAssemble|chromeSweep|glossDrop","seconds":length of the move=1.5,"out":bool?} (look, lighting and move in one step)"#,
+            has_graphic,
+            animate::template,
         ),
         spec(
             "graphics.setTextType",
@@ -1259,7 +1277,7 @@ pub fn commands() -> Vec<CommandSpec> {
 }
 
 mod animate;
-pub use animate::PRESETS as ANIMATE_3D_PRESETS;
+pub use animate::{PRESETS as ANIMATE_3D_PRESETS, PREVIEW_SIZE as PREVIEW_3D_SIZE, preview as preview_3d};
 
 #[cfg(test)]
 mod tests;

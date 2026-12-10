@@ -21,6 +21,7 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("assemble", "Assemble From Pieces"),
     ("swing", "Swing In"),
     ("push", "Slow Push In"),
+    ("sweep", "Light Sweep"),
 ];
 
 /// The settings that make up a letter animation (a move replaces them all).
@@ -40,7 +41,7 @@ const LETTER_PARAMS: &[&str] = &[
     "d3_scatter_turn",
 ];
 /// The settings a ready-made move may keyframe.
-const MOVED_PARAMS: &[&str] = &["d3_progress", "d3_distance", "d3_swivel"];
+const MOVED_PARAMS: &[&str] = &["d3_progress", "d3_distance", "d3_swivel", "d3_light_angle"];
 
 /// `graphics.keyframe`: put a keyframe of a property at the playhead (or `time`), or take away the
 /// one that is there; with `all`, take away its whole animation, keeping its value at that time.
@@ -85,6 +86,77 @@ fn set(e: &mut EffectInstance, id: &str, v: ParamValue) {
 
 fn num(e: &EffectInstance, id: &str) -> f64 {
     e.params.get(id).and_then(|p| p.value.as_f64()).filter(|v| v.is_finite()).unwrap_or(0.0)
+}
+
+/// Put look and/or lighting `ids` on layer `e` (each `None`: left as it is). False when one is unknown.
+fn put_style(e: &mut EffectInstance, look: Option<&str>, lighting: Option<&str>) -> bool {
+    let mut settings = Vec::new();
+    if let Some(id) = look {
+        let Some(v) = three_d::look(id) else { return false };
+        settings.extend(v);
+    }
+    if let Some(id) = lighting {
+        let Some(v) = three_d::lighting(id) else { return false };
+        settings.extend(v);
+    }
+    for (id, v) in settings {
+        set(e, id, v);
+    }
+    true
+}
+
+/// The ids of the looks or lightings, for an error message.
+fn ids(list: &[(&str, &str)]) -> String {
+    list.iter().map(|(id, _)| *id).collect::<Vec<_>>().join(", ")
+}
+
+/// `graphics.style3d`: put a ready-made look and/or lighting on a text object (made 3D if it was not).
+pub(super) fn style(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.style3d";
+    let clip = target_clip(s, p).ok_or_else(|| bad(ID, "no graphic clip"))?;
+    let (_, ei) = layer_effect_index(s, clip, p)?;
+    let (look, lighting) = (str_p(p, "look").map(str::to_string), str_p(p, "lighting").map(str::to_string));
+    if look.is_none() && lighting.is_none() {
+        return Err(bad(ID, "need `look` or `lighting`"));
+    }
+    if look.as_deref().is_some_and(|l| three_d::look(l).is_none()) {
+        return Err(bad(ID, format!("`look` is one of {}", ids(three_d::LOOKS))));
+    }
+    if lighting.as_deref().is_some_and(|l| three_d::lighting(l).is_none()) {
+        return Err(bad(ID, format!("`lighting` is one of {}", ids(three_d::LIGHTINGS))));
+    }
+    let label = if look.is_some() { "3D Look" } else { "3D Lighting" };
+    s.edit_sequence(label, |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
+        if e.effect != graphic::TEXT_LAYER {
+            return Err(bad(ID, "3D looks work on text objects"));
+        }
+        set(e, three_d::THREE_D, ParamValue::Bool(true));
+        put_style(e, look.as_deref(), lighting.as_deref());
+        Ok(json!({"look": look, "lighting": lighting}))
+    })
+}
+
+/// `graphics.template3d`: a whole 3D title at once: its look, lighting and ready-made move, in one undo step.
+pub(super) fn template(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.template3d";
+    let id = str_p(p, "template").ok_or_else(|| bad(ID, "need `template`"))?;
+    let Some(t) = three_d::TEMPLATES.iter().find(|t| t.id == id) else {
+        let known: Vec<&str> = three_d::TEMPLATES.iter().map(|t| t.id).collect();
+        return Err(bad(ID, format!("`template` is one of {}", known.join(", "))));
+    };
+    let mut q = p.clone();
+    if let Some(o) = q.as_object_mut() {
+        o.insert("preset".into(), json!(t.motion));
+        o.insert("look".into(), json!(t.look));
+        o.insert("lighting".into(), json!(t.lighting));
+    }
+    let mut out = animate_as(s, &q, "Apply 3D Template")?;
+    if let Some(o) = out.as_object_mut() {
+        o.insert("template".into(), json!(t.id));
+    }
+    Ok(out)
 }
 
 /// Take any 3D animation off a layer: the letters at rest with their start unset, and the moved
@@ -183,6 +255,12 @@ fn apply(e: &mut EffectInstance, preset: &str, frame_h: f64, t: &Timing) -> bool
             let whole = Timing { first: t.first, last: t.last, d: t.last - t.first, out: false };
             moving(e, "d3_distance", rest + 0.35 * camera, rest, &whole, false);
         }
+        "sweep" => {
+            // the main light passes across the letters over the whole title, so its highlight runs along them
+            let rest = num(e, "d3_light_angle");
+            let whole = Timing { first: t.first, last: t.last, d: t.last - t.first, out: false };
+            moving(e, "d3_light_angle", rest + 150.0, rest, &whole, true);
+        }
         _ => return false,
     }
     true
@@ -191,6 +269,11 @@ fn apply(e: &mut EffectInstance, preset: &str, frame_h: f64, t: &Timing) -> bool
 /// `graphics.animate3d`: replace a text object's 3D animation with a ready-made move (`none`: take
 /// the animation off). The text is made 3D if it was not.
 pub(super) fn animate(s: &mut Session, p: &Value) -> Result<Value> {
+    animate_as(s, p, "Animate 3D Title")
+}
+
+/// [`animate`], with a `look` and `lighting` put on in the same undo step named `label`.
+fn animate_as(s: &mut Session, p: &Value, label: &str) -> Result<Value> {
     const ID: &str = "graphics.animate3d";
     let clip = target_clip(s, p).ok_or_else(|| bad(ID, "no graphic clip"))?;
     let (_, ei) = layer_effect_index(s, clip, p)?;
@@ -212,6 +295,10 @@ pub(super) fn animate(s: &mut Session, p: &Value) -> Result<Value> {
         let known: Vec<&str> = PRESETS.iter().map(|(id, _)| *id).collect();
         return Err(bad(ID, format!("`preset` is one of {}, none or reset", known.join(", "))));
     }
+    let (look, lighting) = (str_p(p, "look").map(str::to_string), str_p(p, "lighting").map(str::to_string));
+    if look.as_deref().is_some_and(|l| three_d::look(l).is_none()) || lighting.as_deref().is_some_and(|l| three_d::lighting(l).is_none()) {
+        return Err(bad(ID, "unknown `look` or `lighting`"));
+    }
     let out = bool_p(p, "out").unwrap_or(false);
     let seconds = f64_p(p, "seconds").filter(|v| v.is_finite()).unwrap_or(1.5).clamp(0.1, 600.0);
     let (rate, size) = {
@@ -223,7 +310,7 @@ pub(super) fn animate(s: &mut Session, p: &Value) -> Result<Value> {
         };
         (q.settings.frame_rate, size)
     };
-    s.edit_sequence("Animate 3D Title", |q, _, _| {
+    s.edit_sequence(label, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let first = it.source_time_at(it.start);
         // the last frame the title is on screen
@@ -246,6 +333,7 @@ pub(super) fn animate(s: &mut Session, p: &Value) -> Result<Value> {
             for id in all {
                 param_entry(e, id);
             }
+            put_style(e, look.as_deref(), lighting.as_deref());
             apply(e, &preset, f64::from(size), &Timing { first, last, d, out });
             // the way in and the way out keep their length when the title is made longer or shorter
             if out {
@@ -263,4 +351,53 @@ pub(super) fn animate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(json!({"preset": preset, "seconds": d.seconds(), "out": out}))
     })
+}
+
+/// Width and height of the pictures [`preview`] makes.
+pub const PREVIEW_SIZE: (u32, u32) = (192, 108);
+
+/// A small picture of "Aa" as 3D text with look and lighting `ids`, turned a little so its depth
+/// shows: straight RGBA8, [`PREVIEW_SIZE`], see-through around the letters. Made once for each pair.
+pub fn preview(look: &str, lighting: &str) -> std::sync::Arc<Vec<u8>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), Arc<Vec<u8>>>>> = OnceLock::new();
+    let key = (look.to_string(), lighting.to_string());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(v) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        return v.clone();
+    }
+    let v = Arc::new(draw_preview(look, lighting));
+    let mut c = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if c.len() > 128 {
+        c.clear();
+    }
+    c.insert(key, v.clone());
+    v
+}
+
+fn draw_preview(look: &str, lighting: &str) -> Vec<u8> {
+    let (w, h) = PREVIEW_SIZE;
+    // drawn on a frame four times the size, then scaled down onto the picture
+    let canvas = (w * 4, h * 4);
+    let mut e = graphic::new_text_layer("Aa", filmcraft_geom::Vec2::new(0.0, 0.0), 290.0);
+    set(&mut e, three_d::THREE_D, ParamValue::Bool(true));
+    put_style(&mut e, Some(look), Some(lighting));
+    set(&mut e, "d3_swivel", ParamValue::Float(-24.0));
+    set(&mut e, "d3_tilt", ParamValue::Float(8.0));
+    set(&mut e, "d3_depth", ParamValue::Float(44.0));
+    // put the letters in the middle of the frame
+    let frame = (canvas.0, canvas.1);
+    let specs = filmcraft_render::graphic_clip::graphic_specs(std::slice::from_ref(&e), Tick::ZERO, frame);
+    if let Some(b) = specs.first().map(filmcraft_render::graphic_clip::layer_bounds) {
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        if cx.is_finite() && cy.is_finite() {
+            let at = filmcraft_geom::Vec2::new(f64::from(canvas.0) / 2.0 - cx, f64::from(canvas.1) / 2.0 - cy);
+            set(&mut e, "position", ParamValue::Vec2(at));
+        }
+    }
+    let mut img = filmcraft_render::image::Image::new(w as usize, h as usize);
+    let k = f64::from(w) / f64::from(canvas.0);
+    filmcraft_render::graphic_clip::render_graphic_layers(std::slice::from_ref(&e), Tick::ZERO, frame, &filmcraft_geom::Affine::scale(k, k), &mut img);
+    img.to_rgba8()
 }

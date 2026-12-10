@@ -201,3 +201,52 @@ fn the_title_moves_away_and_what_passes_the_camera_is_cut_off() {
         assert!(draw(&e).px.iter().all(|v| v.is_finite() && (-0.001..=1.001).contains(v)), "{p}");
     }
 }
+
+/// How much the colour changes from pixel to pixel across the letters: a texture makes it vary.
+fn grain(img: &Image) -> f32 {
+    let px = img.px.as_chunks::<4>().0;
+    let mut sum = 0.0;
+    for (i, p) in px.iter().enumerate().skip(1) {
+        if let Some(q) = px.get(i - 1)
+            && p[3] > 0.99
+            && q[3] > 0.99
+        {
+            sum += (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>();
+        }
+    }
+    sum
+}
+
+#[test]
+fn a_texture_lies_over_the_letters_and_none_leaves_them_plain() {
+    let plain = draw(&title("HIT", true));
+    let mut e = title("HIT", true);
+    set(&mut e, "d3_texture", ParamValue::Choice(1));
+    let rusty = draw(&e);
+    assert!(grain(&rusty) > grain(&plain) * 1.3, "{} {}", grain(&rusty), grain(&plain));
+    // the same letters, only their surface changed
+    assert_eq!(ink_bounds(&rusty), ink_bounds(&plain));
+    // none of it: the colours alone
+    set(&mut e, "d3_texture_amount", ParamValue::Float(0.0));
+    assert_eq!(draw(&e).px, plain.px);
+    // every built-in texture draws, and a stored index past the list is held to it
+    for i in [14, 19, 20, 999] {
+        set(&mut e, "d3_texture", ParamValue::Choice(i));
+        set(&mut e, "d3_texture_amount", ParamValue::Float(100.0));
+        set(&mut e, "d3_texture_scale", ParamValue::Float(if i == 999 { 1.0 } else { 250.0 }));
+        assert!(ink(&draw(&e)) > 0.0, "{i}");
+    }
+}
+
+#[test]
+fn metal_mirrors_the_studio_and_changes_the_letters_look() {
+    let mut e = title("HIT", true);
+    set(&mut e, "d3_tilt", ParamValue::Float(20.0));
+    let plain = draw(&e);
+    set(&mut e, "d3_metal", ParamValue::Float(100.0));
+    set(&mut e, "d3_roughness", ParamValue::Float(10.0));
+    let metal = draw(&e);
+    assert_eq!(ink_bounds(&metal), ink_bounds(&plain));
+    assert!((light_of(&metal) - light_of(&plain)).abs() > light_of(&plain) * 0.05, "{} {}", light_of(&metal), light_of(&plain));
+    assert!(metal.px.iter().all(|v| v.is_finite() && *v <= 1.0 + 1e-4));
+}

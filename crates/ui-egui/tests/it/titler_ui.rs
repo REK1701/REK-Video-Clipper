@@ -739,6 +739,43 @@ fn a_click_on_scrolled_text_still_picks_it() {
     assert!(!d.harness.state().session.state.graphic_layers.is_empty(), "the click picked the text");
 }
 
+/// Scroll the properties down until `id` is in view.
+fn scroll_to(d: &mut Driver, id: &str) {
+    for _ in 0..30 {
+        if d.label_of(id).is_some() {
+            return;
+        }
+        let Some((at, _)) = d.elements("titler.3d.").last().cloned() else { return };
+        d.call("ui.scroll", json!({"id": at, "dy": -150.0}));
+        d.frames(2);
+    }
+}
+
+/// A 3D template tile on a flat title makes it 3D with the template's look and move, and plays it.
+#[test]
+fn a_3d_template_tile_makes_the_title_and_plays_it() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Gold", "seconds": 4}))["clip"].as_u64().unwrap();
+    open_on(&mut d, clip);
+    d.frames(6);
+    d.call("ui.click", json!({"id": "titler.tab.3d"}));
+    d.frames(3);
+    assert_eq!(d.label_of("titler.3d.template.goldDrop").as_deref(), Some("Gold Drop"), "templates show while 3D is off");
+    d.call("ui.click", json!({"id": "titler.3d.template.goldDrop"}));
+    d.frames(30);
+    let effects = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.clone();
+    let text = effects.iter().find(|e| e.effect == filmcraft_project::graphic::TEXT_LAYER).unwrap();
+    assert_eq!(text.params.get("three_d").map(|p| p.value.clone()), Some(filmcraft_project::ParamValue::Bool(true)));
+    assert_eq!(text.params.get("d3_metal").map(|p| p.value.clone()), Some(filmcraft_project::ParamValue::Float(100.0)));
+    assert!(text.params.get("d3_progress").is_some_and(|p| p.keyframes.len() == 2));
+    assert_eq!(d.label_of("titler.time.play").as_deref(), Some("Stop"), "it plays at once");
+    // looks and lighting are there once it is 3D, below the templates
+    scroll_to(&mut d, "titler.3d.look.chrome");
+    assert!(d.label_of("titler.3d.look.chrome").is_some(), "{:?}", d.elements("titler.3d."));
+    scroll_to(&mut d, "titler.3d.lighting.rim");
+    assert!(d.label_of("titler.3d.lighting.rim").is_some(), "{:?}", d.elements("titler.3d."));
+}
+
 /// 3D text: switched on in the 3D tab, a ready-made move put on in the Animate tab plays, and the time bar and the keyframe
 /// buttons work on it.
 #[test]
@@ -757,7 +794,7 @@ fn a_3d_title_is_animated_and_played_in_the_designer() {
     assert_eq!(d.label_of("titler.3d.on").as_deref(), Some("Turn Off 3D"));
     d.call("ui.click", json!({"id": "titler.tab.animate"}));
     d.frames(3);
-    d.call("ui.click", json!({"id": "titler.anim.apply"}));
+    d.call("ui.click", json!({"id": "titler.anim.move.flyIn"}));
     d.frames(30);
     assert!(
         d.harness
@@ -862,5 +899,20 @@ fn the_3d_switch_screenshots() {
     save(&mut d, "titler-3d-off");
     d.call("ui.click", json!({"id": "titler.3d.on"}));
     save(&mut d, "titler-3d-on");
+    d.call("ui.click", json!({"id": "titler.3d.template.rustRise"}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "titler.time.play"}));
+    d.frames(3);
+    d.call("ui.click", json!({"id": "titler.time.bar", "fx": 0.5}));
+    save(&mut d, "titler-3d-rust");
+    scroll_to(&mut d, "titler.3d.look.chrome");
+    d.call("ui.click", json!({"id": "titler.3d.look.chrome"}));
+    save(&mut d, "titler-3d-chrome");
+    scroll_to(&mut d, "titler.3d.look.amber");
+    d.call("ui.click", json!({"id": "titler.3d.look.amber"}));
+    save(&mut d, "titler-3d-amber");
+    // the tabs stay in view however far down the 3D tab is scrolled
+    d.call("ui.click", json!({"id": "titler.tab.animate"}));
+    save(&mut d, "titler-3d-moves");
     eprintln!("screenshots: {}", dir.display());
 }

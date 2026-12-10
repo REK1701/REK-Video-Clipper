@@ -25,6 +25,7 @@ use crate::image::Image;
 
 mod mesh;
 mod motion;
+mod textures;
 use mesh::{Bevel, Mesh, Surface};
 
 /// Past this much text or outline detail the layer is drawn flat.
@@ -183,6 +184,8 @@ struct Vertex {
     /// Position in frame space (z away from the viewer).
     p: [f32; 3],
     n: [f32; 3],
+    /// Where on the texture it is.
+    uv: [f32; 2],
 }
 
 impl Camera {
@@ -205,7 +208,7 @@ impl Camera {
         let n = self.turn(normal);
         let det = a.a * a.d - a.b * a.c;
         let n = [(a.d * n[0] - a.b * n[1]) / det, (-a.c * n[0] + a.a * n[1]) / det, n[2] / self.z_scale];
-        Placed { p: [a.a * x + a.c * y + a.e, a.b * x + a.d * y + a.f, z], n }
+        Placed { p: [a.a * x + a.c * y + a.e, a.b * x + a.d * y + a.f, z], n, uv: [0.0; 2] }
     }
 
     /// The least z that can be seen (`None`: no perspective, everything can).
@@ -239,6 +242,7 @@ impl Camera {
             near: near as f32,
             p: [fx as f32, fy as f32, z as f32],
             n: n.map(|v| (v / len) as f32),
+            uv: q.uv.map(|v| v as f32),
         })
     }
 
@@ -254,7 +258,8 @@ impl Camera {
             if ina != inb {
                 let u = ((least - a.p[2]) / (b.p[2] - a.p[2])).clamp(0.0, 1.0);
                 let mix = |x: [f64; 3], y: [f64; 3]| std::array::from_fn(|k| x[k] + (y[k] - x[k]) * u);
-                out.push(Placed { p: mix(a.p, b.p), n: mix(a.n, b.n) });
+                let uv = std::array::from_fn(|k| a.uv[k] + (b.uv[k] - a.uv[k]) * u);
+                out.push(Placed { p: mix(a.p, b.p), n: mix(a.n, b.n), uv });
             }
         }
         out
@@ -266,6 +271,7 @@ impl Camera {
 struct Placed {
     p: [f64; 3],
     n: [f64; 3],
+    uv: [f64; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -275,6 +281,8 @@ struct Triangle {
     color: [f32; 3],
     /// 1 = solid.
     alpha: f32,
+    /// How bright the texture is on this surface (the sides are darker).
+    tex_shade: f32,
 }
 
 type V3 = [f32; 3];
@@ -299,6 +307,35 @@ struct Lighting {
     /// Where the camera is (`None`: it looks straight along z).
     eye: Option<V3>,
     perspective: bool,
+    /// How much the surfaces mirror the studio around them, 0 … 1.
+    metal: f32,
+    roughness: f32,
+    /// The colour of the light the studio is lit with (linear).
+    studio: V3,
+    texture: Option<&'static textures::Texture>,
+    texture_amount: f32,
+}
+
+/// How bright the studio around a 3D title is in direction `r` (y down, z away from the viewer): a
+/// bright ceiling, a dark floor, a glowing horizon and two tall soft boxes either side. Rougher
+/// surfaces see it more blurred.
+fn studio(r: V3, roughness: f32) -> f32 {
+    let up = (-r[1]).clamp(-1.0, 1.0);
+    let side = r[0].atan2(-r[2]);
+    let soft = 0.03 + 0.4 * roughness;
+    let sky = 0.35 + 0.65 * up.max(0.0);
+    let floor = 0.04 + 0.06 * (1.0 + up).max(0.0);
+    let k = ((up + soft) / (2.0 * soft)).clamp(0.0, 1.0);
+    let k = k * k * (3.0 - 2.0 * k);
+    let mut v = floor + (sky - floor) * k;
+    let width = 0.12 + 0.8 * roughness;
+    v += 0.6 * (-(up / (0.08 + width * 0.5)).powi(2)).exp();
+    if up > -0.15 {
+        for at in [-0.9f32, 0.9] {
+            v += 1.6 * (-((side - at) / width).powi(2)).exp();
+        }
+    }
+    v.clamp(0.0, 3.0)
 }
 
 impl Lighting {
@@ -313,7 +350,35 @@ impl Lighting {
         });
         let exponent = 2.0f32.powf(1.0 + 10.0 * (1.0 - d.roughness));
         let gloss = d.shine * ((exponent + 8.0) / 32.0).min(4.0);
-        Lighting { lights, ambient: d.ambient, exponent, gloss, perspective: eye.is_some(), eye }
+        // the studio is lit by the same lights: dim lights, dim reflections
+        let mut studio = [d.ambient; 3];
+        for (_, c) in &lights {
+            for i in 0..3 {
+                studio[i] += c[i] * 0.5;
+            }
+        }
+        let texture = textures::get(d.texture).filter(|_| d.texture_amount > 0.0);
+        Lighting {
+            lights,
+            ambient: d.ambient,
+            exponent,
+            gloss,
+            perspective: eye.is_some(),
+            eye,
+            metal: d.metal.clamp(0.0, 1.0),
+            roughness: d.roughness.clamp(0.0, 1.0),
+            studio: studio.map(|v| v.clamp(0.0, 1.5)),
+            texture,
+            texture_amount: d.texture_amount.clamp(0.0, 1.0),
+        }
+    }
+
+    /// The surface colour at texture point `uv`: the colour, with as much of the texture over it as asked.
+    fn base(&self, color: V3, uv: [f32; 2], tex_shade: f32) -> V3 {
+        let Some(tex) = self.texture else { return color };
+        let c = tex.sample(uv[0], uv[1]);
+        let a = self.texture_amount;
+        std::array::from_fn(|i| color[i] * (1.0 - a) + c[i] * tex_shade * a)
     }
 
     fn shade(&self, base: V3, p: V3, n: V3) -> V3 {
@@ -326,7 +391,10 @@ impl Lighting {
         if dot(n, view) < 0.0 {
             n = n.map(|v| -v);
         }
-        let mut out = base.map(|c| c * self.ambient);
+        // metal shows little colour of its own in the light; it mirrors, tinted by its colour
+        let m = self.metal;
+        let diffuse = 1.0 - 0.85 * m;
+        let mut out = base.map(|c| c * self.ambient * diffuse);
         for (dir, color) in &self.lights {
             let lambert = dot(n, *dir).max(0.0);
             if lambert <= 0.0 {
@@ -335,7 +403,18 @@ impl Lighting {
             let half = unit([dir[0] + view[0], dir[1] + view[1], dir[2] + view[2]]);
             let spec = if self.gloss > 0.0 { self.gloss * dot(n, half).max(0.0).powf(self.exponent) } else { 0.0 };
             for i in 0..3 {
-                out[i] += (base[i] + spec) * color[i] * lambert;
+                let highlight = spec * (1.0 - m + m * base[i]);
+                out[i] += (base[i] * diffuse + highlight) * color[i] * lambert;
+            }
+        }
+        if m > 0.0 {
+            // the direction the surface mirrors: the view reflected about the normal
+            let back = [-view[0], -view[1], -view[2]];
+            let k = 2.0 * dot(n, back);
+            let r = [back[0] - k * n[0], back[1] - k * n[1], back[2] - k * n[2]];
+            let env = studio(r, self.roughness);
+            for i in 0..3 {
+                out[i] += m * base[i] * env * self.studio[i];
             }
         }
         out.map(|v| v.clamp(0.0, 1.0))
@@ -456,7 +535,9 @@ fn draw(px: &mut [f32], w: usize, origin: (i32, i32), ss: usize, tris: &[Triangl
                 let v = [f(&t.v[0]), f(&t.v[1]), f(&t.v[2])];
                 [0, 1, 2].map(|c| (v[0][c] * b[0] + v[1][c] * b[1] + v[2][c] * b[2]) / sum)
             };
-            Some((light.shade(t.color, mix(|v| v.p), mix(|v| v.n)), t.alpha))
+            let uv = [0, 1].map(|c| (t.v[0].uv[c] * b[0] + t.v[1].uv[c] * b[1] + t.v[2].uv[c] * b[2]) / sum);
+            let base = light.base(t.color, uv, t.tex_shade);
+            Some((light.shade(base, mix(|v| v.p), mix(|v| v.n)), t.alpha))
         };
         for sy in 0..sh {
             let y = top + (sy as f32 + 0.5) * step;
@@ -550,6 +631,19 @@ pub(crate) fn raster(spec: &LayerSpec, text: &TextProps, d: &ThreeD, m: &Xform, 
         device,
     };
 
+    // the texture lies over the whole text block, one picture across it at 100 %
+    let tile = ((b[2] - b[0]).max(b[3] - b[1]).max(1.0) * f64::from(d.texture_scale)).max(1e-3);
+    let uv_of = |p: [f64; 3], n: [f64; 3]| -> [f64; 2] {
+        let (x, y, z) = ((p[0] - b[0]) / tile, (p[1] - b[1]) / tile, p[2] / tile);
+        let (ax, ay, az) = (n[0].abs(), n[1].abs(), n[2].abs());
+        if az >= ax.max(ay) {
+            [x, y]
+        } else if ax > ay {
+            [y, z]
+        } else {
+            [x, z]
+        }
+    };
     let linear = |c: [f32; 4]| [0, 1, 2].map(|i| srgb_to_linear(c[i]));
     let (front, bevel, side) = (linear(d.front), linear(d.bevel_color), linear(d.side));
     let mut tris: Vec<Triangle> = Vec::new();
@@ -569,18 +663,20 @@ pub(crate) fn raster(spec: &LayerSpec, text: &TextProps, d: &ThreeD, m: &Xform, 
             .zip(&letter.mesh.normals)
             .map(|(p, n)| {
                 let (mut p, mut n) = (p.map(f64::from), n.map(f64::from));
+                // the texture stays on the letter as it moves
+                let uv = uv_of(p, n);
                 if let Some(pose) = &pose {
                     (p, n) = (pose.point(p, letter.middle), pose.rotate(n));
                 }
-                camera.place(p, n)
+                Placed { uv, ..camera.place(p, n) }
             })
             .collect();
         let verts: Vec<Option<Vertex>> = placed.iter().map(|q| camera.project(q)).collect();
         for (idx, surface) in &letter.mesh.triangles {
-            let color = match surface {
-                Surface::Front => own.unwrap_or(front),
-                Surface::Bevel => bevel,
-                Surface::Side | Surface::Back => side,
+            let (color, tex_shade) = match surface {
+                Surface::Front => (own.unwrap_or(front), 1.0),
+                Surface::Bevel => (bevel, 0.92),
+                Surface::Side | Surface::Back => (side, 0.7),
             };
             let idx = idx.map(|i| i as usize);
             let [Some(a), Some(b), Some(c)] = idx.map(|i| placed.get(i).copied()) else { continue };
@@ -590,13 +686,13 @@ pub(crate) fn raster(spec: &LayerSpec, text: &TextProps, d: &ThreeD, m: &Xform, 
                     let cut: Vec<Vertex> = camera.cut([a, b, c], least).iter().filter_map(|q| camera.project(q)).collect();
                     for pair in cut.windows(2).skip(1) {
                         if let (Some(&first), [second, third]) = (cut.first(), pair) {
-                            tris.push(Triangle { v: [first, *second, *third], color, alpha });
+                            tris.push(Triangle { v: [first, *second, *third], color, alpha, tex_shade });
                         }
                     }
                 }
                 _ => {
                     let [Some(a), Some(b), Some(c)] = idx.map(|i| verts.get(i).copied().flatten()) else { continue };
-                    tris.push(Triangle { v: [a, b, c], color, alpha });
+                    tris.push(Triangle { v: [a, b, c], color, alpha, tex_shade });
                 }
             }
         }

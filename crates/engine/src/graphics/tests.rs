@@ -873,3 +873,70 @@ fn keyframes_of_a_title_property_are_added_removed_and_survive_saving() {
     assert!(s.execute("graphics.keyframe", json!({"clip": clip, "layer": 0, "param": "d3_bevel"})).is_err(), "a choice is not animated");
     assert!(s.execute("graphics.keyframe", json!({"clip": clip, "layer": 0, "param": "nothing"})).is_err());
 }
+
+#[test]
+fn a_3d_template_puts_on_its_look_lighting_and_move_in_one_undo_step() {
+    use filmcraft_project::graphic::three_d;
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "3D", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let clip = s.execute("graphics.newText", json!({"text": "Rust", "seconds": 5})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("graphics.template3d", json!({"clip": clip, "layer": 0, "template": "rustRise", "seconds": 1.0})).unwrap();
+    s.set_playhead(filmcraft_time::Tick::from_seconds_f64(2.0));
+    let d = at_playhead(&s, clip).three_d.clone().expect("made 3D");
+    assert_eq!(three_d::TEXTURE_OPTS[d.texture as usize], "Rusted Metal 1");
+    assert_eq!(d.lights[0].angle, 300.0, "warm lighting");
+    s.set_playhead(filmcraft_time::Tick::ZERO);
+    assert_eq!(at_playhead(&s, clip).three_d.as_ref().unwrap().letters.progress, 0.0, "the letters rise");
+    // one step back: flat again
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(at_playhead(&s, clip).three_d.is_none());
+    // every template applies
+    for t in three_d::TEMPLATES {
+        s.execute("graphics.template3d", json!({"clip": clip, "layer": 0, "template": t.id})).unwrap();
+    }
+    assert!(s.execute("graphics.template3d", json!({"clip": clip, "layer": 0, "template": "nope"})).is_err());
+}
+
+#[test]
+fn a_look_or_a_lighting_alone_changes_only_its_own_settings() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "3D", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let clip = s.execute("graphics.newText", json!({"text": "Gold", "seconds": 5})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("graphics.style3d", json!({"clip": clip, "layer": 0, "lighting": "dramatic"})).unwrap();
+    s.execute("graphics.style3d", json!({"clip": clip, "layer": 0, "look": "gold"})).unwrap();
+    let d = at_playhead(&s, clip).three_d.clone().expect("made 3D");
+    assert_eq!((d.metal, d.lights[0].angle), (1.0, 270.0), "the gold look kept the dramatic lighting");
+    assert!(s.execute("graphics.style3d", json!({"clip": clip, "layer": 0})).is_err());
+    assert!(s.execute("graphics.style3d", json!({"clip": clip, "layer": 0, "look": "plaid"})).is_err());
+}
+
+#[test]
+fn the_light_sweep_moves_the_main_light_over_the_whole_title() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "3D", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let clip = s.execute("graphics.newText", json!({"text": "Shine", "seconds": 4})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "sweep"})).unwrap();
+    let angle = |s: &mut Session, sec: f64| {
+        s.set_playhead(filmcraft_time::Tick::from_seconds_f64(sec));
+        at_playhead(s, clip).three_d.as_ref().unwrap().lights[0].angle
+    };
+    let (start, middle, end) = (angle(&mut s, 0.0), angle(&mut s, 2.0), angle(&mut s, 95.0 / 24.0));
+    assert!((start - (470.0 % 360.0)).abs() < 0.01, "{start}");
+    assert!(middle != start && middle != end, "{middle}");
+    assert!((end - 320.0).abs() < 0.5, "{end}");
+    // taking it off leaves the light where it rests
+    s.execute("graphics.animate3d", json!({"clip": clip, "layer": 0, "preset": "none"})).unwrap();
+    assert_eq!(angle(&mut s, 0.0), 320.0);
+}
+
+#[test]
+fn a_template_preview_shows_lit_letters() {
+    let px = crate::graphics::preview_3d("chrome", "studio");
+    let (w, h) = crate::graphics::PREVIEW_3D_SIZE;
+    assert_eq!(px.len(), (w * h * 4) as usize);
+    let solid = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 200).count();
+    assert!(solid > (w * h / 20) as usize, "{solid}");
+    // not see-through at the edges: the letters sit in the middle
+    assert!(px.as_chunks::<4>().0.iter().take(w as usize).all(|p| p[3] == 0));
+    assert!(std::sync::Arc::ptr_eq(&px, &crate::graphics::preview_3d("chrome", "studio")), "made once");
+}
