@@ -321,7 +321,7 @@ have no identity, so relinking them skips the fingerprint check.
 | `media.relink {item, path, force?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
-| `media.replaceFootage {item, path}` | relink without checks (Replace Footage) |
+| `media.replaceFootage {item, path}` | Replace Footage: the item and every clip of it take another file, no checks; names that were the old file's follow the new one (Project panel right-click ▸ Replace Footage…) |
 | `media.offlineAll` | close the dialog and leave the rest offline |
 
 `match` selects which properties must agree. Each defaults as shown:

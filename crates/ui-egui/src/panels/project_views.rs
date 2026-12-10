@@ -357,6 +357,15 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
             actions.push(("projectPanel.sendToLite".into(), json!({"items": group})));
             ui.close();
         }
+        let b = ui
+            .button(tl!("Replace Footage…"))
+            .on_hover_text(tl!("Choose another file for this clip. Every use of it in every sequence changes to the new file; its in and out points stay."));
+        app.auto.add("project.itemMenu.replaceFootage", b.rect, "Replace Footage…");
+        if b.clicked() {
+            actions.push(("project.select".into(), json!({"items": [id.0]})));
+            actions.push(("media.replaceFootage".into(), json!({})));
+            ui.close();
+        }
         for (label, cmd) in [(tl!("Link Media…"), "media.linkMedia"), (tl!("Make Offline…"), "media.makeOffline")] {
             if ui.button(label).clicked() {
                 actions.push(("project.select".into(), sel()));

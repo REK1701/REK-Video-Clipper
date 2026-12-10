@@ -418,6 +418,43 @@ impl Project {
     /// (a relink with Align Timecode, a consolidated file that starts later). Moves the source
     /// in-points, frame holds and keyframes of every track item that shows the item or one of its
     /// subclips, the subclip ranges, and the clip's own marks and markers.
+    /// After `item` took another file: it, and its clips in every sequence, that are named after the old file
+    /// (`old`, or `old` without its extension) are named after the new one (`new`, likewise). Names the user
+    /// gave are kept.
+    pub fn rename_media_users(&mut self, item: ItemId, old: &str, new: &str) {
+        let stem = |n: &str| -> String { n.rfind('.').filter(|&i| i > 0).map_or(n, |i| &n[..i]).to_string() };
+        let (old_stem, new_stem) = (stem(old), stem(new));
+        let renamed = |name: &str| -> Option<String> {
+            if name == old {
+                Some(new.to_string())
+            } else if name == old_stem {
+                Some(new_stem.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(it) = self.items.get_mut(&item)
+            && let Some(n) = renamed(&it.name)
+        {
+            it.name = n;
+        }
+        for it in self.items.values_mut() {
+            if let ItemKind::Sequence(seq) = &mut it.kind {
+                if !seq.all_tracks().any(|t| t.items.iter().any(|ti| ti.item == item && renamed(&ti.name).is_some())) {
+                    continue;
+                }
+                let seq = std::sync::Arc::make_mut(seq);
+                for t in seq.all_tracks_mut() {
+                    for ti in t.items.iter_mut().filter(|ti| ti.item == item) {
+                        if let Some(n) = renamed(&ti.name) {
+                            ti.name = n;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn shift_media_time(&mut self, item: ItemId, delta: Tick) {
         if delta == Tick::ZERO {
             return;

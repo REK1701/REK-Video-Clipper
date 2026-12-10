@@ -459,3 +459,65 @@ fn new_offline_file_keeps_only_the_file_name() {
         assert_eq!(m.media, filmcraft_project::MediaRef::File { path: want.to_string() }, "{given}");
     }
 }
+
+#[test]
+fn replace_footage_changes_every_use_of_the_clip_and_undoes_in_one_step() {
+    let root = tmp_dir("replace-footage");
+    let (a, b, c) = (root.join("a.mov"), root.join("b.mov"), root.join("dunes.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    make_movie(&c, DemoScene::Dunes, W, H, 24);
+    // what the new file looks like at that frame
+    let expected = frame_rgba(&mut session_with(&[&c]).0, 3, 1.0);
+    let (mut s, items, seq) = session_with(&[&a, &b]);
+    let before = frame_rgba(&mut s, 3, 1.0);
+    let names = |s: &Session, item: ItemId| -> Vec<String> {
+        let q = s.project.sequence(seq).unwrap();
+        q.all_tracks().flat_map(|t| t.items.iter()).filter(|ti| ti.item == item).map(|ti| ti.name.clone()).collect()
+    };
+    assert!(names(&s, items[0]).iter().all(|n| n.starts_with('a')), "{:?}", names(&s, items[0]));
+    let r = s.execute("media.replaceFootage", json!({"item": items[0].0, "path": c.to_string_lossy()})).unwrap();
+    assert_eq!(r["name"], json!("dunes.mov"));
+    assert!(psnr(&frame_rgba(&mut s, 3, 1.0).2, &expected.2) > 40.0, "the clip in the sequence shows the new file");
+    let m = s.project.item(items[0]).unwrap().as_media().unwrap().clone();
+    assert_eq!(m.media, filmcraft_project::MediaRef::File { path: c.to_string_lossy().into_owned() });
+    let clip_names = names(&s, items[0]);
+    assert_eq!(clip_names.len(), 2, "its video and its audio");
+    assert!(clip_names.iter().all(|n| n.starts_with("dunes")), "{clip_names:?}");
+    assert!(names(&s, items[1]).iter().all(|n| n.starts_with('b')), "the other clip is untouched");
+    // one undo step puts it all back
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(items[0]).unwrap().name, "a.mov");
+    assert!(names(&s, items[0]).iter().all(|n| n.starts_with('a')));
+    assert_eq!(frame_rgba(&mut s, 3, 1.0), before);
+    // a name the user gave is kept
+    let mut p = (*s.project).clone();
+    if let Some(it) = p.item_mut(items[1]) {
+        it.name = "Night Shot".into();
+    }
+    s.project = std::sync::Arc::new(p);
+    s.execute("media.replaceFootage", json!({"item": items[1].0, "path": c.to_string_lossy()})).unwrap();
+    assert_eq!(s.project.item(items[1]).unwrap().name, "Night Shot");
+    // not a file, or no such file: refused, nothing changed
+    assert!(s.execute("media.replaceFootage", json!({"item": seq.0, "path": c.to_string_lossy()})).is_err());
+    let gone = root.join("gone.mov").to_string_lossy().into_owned();
+    assert!(s.execute("media.replaceFootage", json!({"item": items[0].0, "path": gone})).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn replace_footage_with_a_still_or_a_sound_does_not_break_the_sequence() {
+    let root = tmp_dir("replace-footage-kinds");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let png = root.join("still.png");
+    let px = vec![200u8; (W * H * 4) as usize];
+    std::fs::write(&png, filmcraft_export::encode_png(px, W, H).unwrap()).unwrap();
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    s.execute("media.replaceFootage", json!({"item": items[0].0, "path": png.to_string_lossy()})).unwrap();
+    for f in [0, 3, 11, 20] {
+        frame_rgba(&mut s, f, 0.5);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

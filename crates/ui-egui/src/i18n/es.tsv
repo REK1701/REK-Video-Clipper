@@ -3751,3 +3751,6 @@
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bits 4:2:0, cada fotograma es clave), CRF 12, AAC 320 kbps; un intermedio fácil de editar
 	List Color Grading Presets	Listar ajustes preestablecidos de gradación de color
 	Apply Color Grading Preset	Aplicar ajuste preestablecido de gradación de color
+	Replace Footage…	Reemplazar material de archivo…
+	Choose another file for this clip. Every use of it in every sequence changes to the new file; its in and out points stay.	Elige otro archivo para este clip. Cada uso en cada secuencia cambia al nuevo archivo; sus puntos de entrada y salida se mantienen.
+	Replaced footage: {name}	Material reemplazado: {name}

@@ -568,3 +568,58 @@ fn importing_media_makes_its_waveform_cache_at_once() {
     made(&mut d);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Replace Footage from a clip's right-click menu in the Project panel: a file is chosen, and the clip in the bin and its uses
+/// in the sequence take it, named after it.
+#[test]
+fn replace_footage_from_the_project_panel_menu() {
+    let root = tmp_dir("replace-footage");
+    let (a, b) = (root.join("Harbour.mov"), root.join("Dunes.mov"));
+    make_movie(&a, DemoScene::Aurora, 160, 90, 12);
+    make_movie(&b, DemoScene::Dunes, 160, 90, 24);
+    let mut s = Session::default();
+    let item = s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+    s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();
+    let mut d = Driver::new(s);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(6);
+    let chosen = b.to_string_lossy().into_owned();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    d.app().hooks.pick_file_for_relink = Some(Box::new(move |exts, hint| {
+        seen.lock().unwrap().push((exts.iter().map(|e| e.to_string()).collect::<Vec<_>>(), hint));
+        Some(chosen.clone())
+    }));
+    d.ok("ui.click", json!({"id": format!("project.item.{item}"), "button": "right"}));
+    d.frames(3);
+    d.snapshot("media-replace-footage-menu");
+    d.click("project.itemMenu.replaceFootage");
+    d.frames(4);
+    let (exts, hint) = asked.lock().unwrap().pop().expect("a file was asked for");
+    assert!(["mov", "mp4", "wav", "png"].iter().all(|e| exts.iter().any(|x| x == e)), "video, sound and pictures: {exts:?}");
+    assert_eq!(hint.map(|h| h.command).as_deref(), Some("media.replaceFootage"));
+    let p = &d.app().session.project;
+    let it = p.item(filmcraft_engine::project::ItemId(item)).unwrap();
+    assert_eq!(it.name, "Dunes.mov");
+    assert!(matches!(&it.as_media().unwrap().media, MediaRef::File { path } if path.ends_with("Dunes.mov")));
+    let uses: Vec<String> = p
+        .items
+        .values()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Sequence(q) => {
+                Some(q.all_tracks().flat_map(|t| t.items.iter()).filter(|ti| ti.item.0 == item).map(|ti| ti.name.clone()).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!uses.is_empty() && uses.iter().all(|n| n.starts_with("Dunes")), "{uses:?}");
+    d.exec("project.view.set", json!({"view": "icon"}));
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        d.frames(1);
+    }
+    d.snapshot("media-replace-footage-after");
+    let _ = std::fs::remove_dir_all(&root);
+}

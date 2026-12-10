@@ -89,6 +89,26 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
                 app.session.execute(&id, json!({"item": item.0, "path": picked})).map_err(|e| e.to_string())
             }))
         }
+        "media.replaceFootage" => {
+            // the picked file in the Project panel takes the file chosen here, everywhere it is used
+            let item = app.session.state.project_selection.first().copied();
+            let Some(item) = item else { return Some(Err("select a clip in the Project panel".into())) };
+            let exts: Vec<String> = [filmcraft_media::VIDEO_EXTENSIONS, filmcraft_media::AUDIO_EXTENSIONS, filmcraft_media::STILL_EXTENSIONS]
+                .concat()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            let hint = RelinkHint { command: id.to_string(), params: json!({"item": item.0}) };
+            Some(app.pick(FileDialog::Relink { exts, hint }, move |app, paths| {
+                let Some(picked) = paths.into_iter().next() else { return Ok(Value::Null) };
+                let r = app.session.execute("media.replaceFootage", json!({"item": item.0, "path": picked})).map_err(|e| e.to_string());
+                match &r {
+                    Ok(v) => app.ui.status = tlf!("Replaced footage: {name}", name = v["name"].as_str().unwrap_or_default()),
+                    Err(e) => app.ui.status = e.clone(),
+                }
+                r
+            }))
+        }
         "file.projectManager" => Some(enabled(app, id).map(|_| {
             let seqs = app.session.state.active_sequence.map(|s| vec![s.0]).unwrap_or_default();
             let dest = app

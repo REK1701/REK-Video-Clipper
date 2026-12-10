@@ -329,6 +329,12 @@ struct Plan {
 
 /// Apply planned relinks as one undo step.
 fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, label: &str) -> Result<Vec<Value>> {
+    apply_named(s, plans, align_timecode, label, None)
+}
+
+/// [`apply`], and with `rename: (old, new)` the items and their clips named `old` (or `old` without its
+/// extension) are named `new` (likewise).
+fn apply_named(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, label: &str, rename: Option<(String, String)>) -> Result<Vec<Value>> {
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
@@ -357,6 +363,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, label: &str) -
                 // while the file was missing still have an "auto" (NaN) anchor waiting for it:
                 // centre it in the real picture. Points that are numbers are not touched.
                 proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
+            }
+            if let Some((old, new)) = &rename {
+                proj.rename_media_users(p.item, old, new);
             }
         }
         Ok(())
@@ -438,6 +447,36 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let rows = apply(s, plans, o.align_timecode, "Link Media")?;
     Ok(json!({"relinked": rows, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
+/// `media.replaceFootage {item, path}`: the item takes another file, whatever it is, with no checks. Every clip
+/// made from it (in every sequence, and its subclips) shows the new file, as they all point at the item. The
+/// item and its clips that were still named after the old file are named after the new one. One undo step.
+pub fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "media.replaceFootage";
+    let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad(ID, "need `item`"))?;
+    let path = str_p(p, "path").ok_or_else(|| bad(ID, "need `path`"))?.to_string();
+    let old = match s.project.item(item).and_then(|i| i.as_media()).map(|m| m.media.clone()) {
+        Some(MediaRef::File { path }) => path,
+        _ => return Err(bad(ID, "pick a file in the Project panel (not a sequence, title or bin)")),
+    };
+    if s.services.file_size(&path).is_err() {
+        return Err(EngineError::Other(format!("{path} can't be found")));
+    }
+    let o = MatchOptions::from_params(&json!({"relinkOthers": false}));
+    let mut c = check_candidate(s, item, &path, &o)?;
+    if c.source.is_none() {
+        let Ok(src) = s.media.open_file(&path, &*s.services) else {
+            return Err(EngineError::Other(format!("{} can't be opened", file_name(&path))));
+        };
+        c.info = Some(src.info().clone());
+        c.source = Some(src);
+    }
+    let (old_name, new_name) = (file_name(&old).to_string(), file_name(&path).to_string());
+    let rename = Some((old_name, new_name));
+    let rows = apply_named(s, vec![Plan { item, cand: c }], false, "Replace Footage", rename)?;
+    let name = s.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
+    Ok(json!({"replaced": rows, "item": item.0, "name": name}))
 }
 
 /// `media.autoRelink`: `{from, to}` remaps a folder prefix; `{folder}` searches a folder tree.
@@ -705,14 +744,9 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Replace Footage…",
             menu: &[],
             shortcut: None,
-            params: r#"{"item":id,"path":str}"#,
+            params: r#"{"item":id,"path":str} (the item and every clip of it in every sequence take the new file; names that were the old file's become the new one's)"#,
             enabled: always,
-            run: |s, p| {
-                let mut q = p.clone();
-                q["force"] = json!(true);
-                q["relinkOthers"] = json!(false);
-                relink(s, &q)
-            },
+            run: replace_footage,
             journal: true,
         },
         CommandSpec {
