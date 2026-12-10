@@ -750,9 +750,11 @@ fn a_3d_title_is_animated_and_played_in_the_designer() {
     assert!(d.label_of("titler.time.play").is_none(), "a flat title has no time bar");
     d.call("ui.click", json!({"id": "titler.tab.3d"}));
     d.frames(3);
+    assert_eq!(d.label_of("titler.3d.on").as_deref(), Some("Make This Text 3D"), "the switch is a button that says what it does");
     d.call("ui.click", json!({"id": "titler.3d.on"}));
     d.frames(3);
     assert!(d.label_of("titler.time.play").is_some(), "{:?}", d.elements("titler."));
+    assert_eq!(d.label_of("titler.3d.on").as_deref(), Some("Turn Off 3D"));
     d.call("ui.click", json!({"id": "titler.tab.animate"}));
     d.frames(3);
     d.call("ui.click", json!({"id": "titler.anim.apply"}));
@@ -833,4 +835,32 @@ fn effect_controls_lists_the_3d_settings_of_a_title_element() {
     click(&mut d, group);
     click(&mut d, format!("effectControls.element.{idx}.d3_depth.stopwatch"));
     assert!(effects(&d)[idx].params.get("d3_depth").is_some_and(|p| p.keyframes.len() == 1), "{:?}", d.elements("effectControls.element"));
+}
+
+/// The 3D tab before and after 3D is turned on, rendered to `<target tmp>/ui-screenshots` for a look (needs a GPU):
+/// `cargo test -p filmcraft-ui-egui --test it titler_ui::the_3d_switch_screenshots -- --ignored`.
+#[test]
+#[ignore]
+fn the_3d_switch_screenshots() {
+    let mut d = Driver::demo();
+    let clip = d.exec("graphics.newText", json!({"text": "Test Me Now", "seconds": 4}))["clip"].as_u64().unwrap();
+    open_on(&mut d, clip);
+    d.frames(6);
+    d.call("ui.click", json!({"id": "titler.tab.3d"}));
+    d.frames(6);
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
+    std::fs::create_dir_all(&dir).unwrap();
+    let save = |d: &mut Driver, name: &str| {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            d.frames(1);
+        }
+        let img = d.harness.render().expect("render");
+        let png = filmcraft_ui_egui::control::encode_png(img.as_raw(), img.width(), img.height()).expect("png");
+        std::fs::write(dir.join(format!("{name}.png")), png).unwrap();
+    };
+    save(&mut d, "titler-3d-off");
+    d.call("ui.click", json!({"id": "titler.3d.on"}));
+    save(&mut d, "titler-3d-on");
+    eprintln!("screenshots: {}", dir.display());
 }

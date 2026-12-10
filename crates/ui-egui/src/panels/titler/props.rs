@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::panels::graphics::pv;
+use crate::panels::rek::Kind;
 use crate::theme::Tokens;
 
 /// Width of the label column of a row.
@@ -364,13 +365,29 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, 
 
 /// The 3D tab: the switch, then thickness, angle and perspective, surfaces and lights.
 fn three_d_tab(ui: &mut egui::Ui, cx: &mut Cx) {
-    let mut on = cx.b(graphic::three_d::THREE_D);
-    let r = ui.checkbox(&mut on, RichText::new("3D text").strong().color(cx.t.text));
-    cx.auto(ui, graphic::three_d::THREE_D, r.rect, "3D text");
-    if r.changed() {
-        cx.set(graphic::three_d::THREE_D, json!(on), false);
+    // the switch is a large button, so it is not missed: teal to turn 3D on, and once on a plain line saying so with a way off
+    let on = cx.b(graphic::three_d::THREE_D);
+    ui.add_space(4.0);
+    let r = ui
+        .horizontal(|ui| {
+            if on {
+                ui.label(RichText::new("3D text is on").strong().size(15.0).color(cx.t.text));
+                ui.add_space(8.0);
+            }
+            let (label, kind) = if on { ("Turn Off 3D", Kind::Normal) } else { ("Make This Text 3D", Kind::Go) };
+            let button = egui::Button::new(RichText::new(label).color(cx.t.btn_text).strong().size(if on { 13.0 } else { 16.0 }))
+                .fill(if matches!(kind, Kind::Go) { cx.t.go_fill } else { cx.t.btn_fill })
+                .corner_radius(18.0)
+                .min_size(egui::vec2(if on { 0.0 } else { ui.available_width() }, if on { 28.0 } else { 40.0 }));
+            ui.add(button)
+        })
+        .inner;
+    cx.auto(ui, graphic::three_d::THREE_D, r.rect, if on { "Turn Off 3D" } else { "Make This Text 3D" });
+    if r.clicked() {
+        cx.set(graphic::three_d::THREE_D, json!(!on), false);
     }
-    if !cx.b(graphic::three_d::THREE_D) {
+    ui.add_space(4.0);
+    if !on {
         ui.label(
             RichText::new("Gives this text thickness, a viewing angle, surfaces and lights. Shadow and Background still apply.")
                 .color(cx.t.text_faint)
