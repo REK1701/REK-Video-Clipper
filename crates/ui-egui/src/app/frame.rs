@@ -166,7 +166,10 @@ impl FilmcraftApp {
         use std::sync::atomic::Ordering;
         crate::panels::timeline::cache_project_media(self, ctx);
         crate::panels::timeline::settle_waveform_job(self);
-        let running = self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned();
+        for (path, r) in self.session.poll_document_imports() {
+            self.ui.status = document_import_status(&path, &r);
+        }
+        let running = shown_job(&self.session.jobs);
         // Play after rendering previews.
         if let Some((id, from)) = self.watched_render
             && let Some(j) = self.session.jobs.iter().find(|j| j.id == id)
@@ -190,8 +193,7 @@ impl FilmcraftApp {
 
     /// The running job for drawing only; polling/play-after-render stays in logic.
     fn running_job(&self) -> Option<filmcraft_engine::Job> {
-        use std::sync::atomic::Ordering;
-        self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned()
+        shown_job(&self.session.jobs)
     }
 
     /// Right side of the status bar: the running job (export / render previews) with a progress
@@ -332,9 +334,43 @@ const STATUS_JOB_W: f32 = 460.0;
 
 /// What the status bar says a background job is doing: renders by their own label, media jobs
 /// (proxies, scene detection, project manager) by theirs, anything else is an export.
+/// The job the status bar shows: a document being imported (the waveforms of its media start meanwhile and would hide
+/// it), else the newest running job.
+fn shown_job(jobs: &[filmcraft_engine::Job]) -> Option<filmcraft_engine::Job> {
+    use std::sync::atomic::Ordering;
+    let running = || jobs.iter().rev().filter(|j| !j.progress.finished.load(Ordering::Relaxed));
+    running().find(|j| j.label.starts_with("Importing ")).or_else(|| running().next()).cloned()
+}
+
+/// What the status line says when a document imported in the background is in (or why it is not).
+fn document_import_status(path: &str, r: &filmcraft_engine::Result<serde_json::Value>) -> String {
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
+    match r {
+        Err(e) => e.to_string(),
+        Ok(v) => {
+            let count = |k: &str| v[k].as_array().map_or(0, Vec::len);
+            let linked = v["linkedMedia"].as_u64().unwrap_or(0);
+            match count("offlineMedia") {
+                0 => tlf!("Imported {name}: {s} sequence(s), {m} media file(s) linked", name = name, s = count("sequences"), m = linked),
+                missing => tlf!(
+                    "Imported {name}: {s} sequence(s), {m} media file(s) linked, {x} not found",
+                    name = name,
+                    s = count("sequences"),
+                    m = linked,
+                    x = missing
+                ),
+            }
+        }
+    }
+}
+
 fn status_verb(label: &str) -> String {
     const OWN: [&str; 7] =
         ["Rendering", "Create Proxies", "Scrub proxy", "Scene Edit Detection", "Project Manager", "Transcribing", crate::panels::timeline::WAVEFORM_JOB];
+    // the file name does not fit beside the bar (the status line names it when it is in)
+    if label.starts_with("Importing ") {
+        return tl!("Importing").to_string();
+    }
     if OWN.iter().any(|p| label.starts_with(p)) { crate::i18n::t(label).to_string() } else { tl!("Exporting").to_string() }
 }
 
@@ -350,7 +386,18 @@ mod status_bar_tests {
         assert_eq!(status_verb("Rendering 2 preview segments"), "Rendering 2 preview segments");
         assert_eq!(status_verb("Transcribing (2 clips)"), "Transcribing (2 clips)");
         assert_eq!(status_verb(crate::panels::timeline::WAVEFORM_JOB), "Building waveform cache");
+        assert_eq!(status_verb("Importing Survivors 1-4 (Premiere 2022).prproj"), "Importing");
         assert_eq!(status_verb("Main Edit.mp4"), "Exporting");
+    }
+
+    /// An import stays on the status bar while the waveforms of the media it brought in are made.
+    #[test]
+    fn the_status_bar_shows_a_running_import_over_newer_jobs() {
+        let job = |id, label: &str| filmcraft_engine::Job { id, label: label.into(), progress: Default::default(), result: Default::default() };
+        let jobs = vec![job(1, "Importing Cut.prproj"), job(2, crate::panels::timeline::WAVEFORM_JOB)];
+        assert_eq!(shown_job(&jobs).map(|j| j.id), Some(1));
+        jobs[0].progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(shown_job(&jobs).map(|j| j.id), Some(2), "once it is in, the newest running job");
     }
 
     /// Roomy enough to read at a glance (it was 20 points with 11-point text).

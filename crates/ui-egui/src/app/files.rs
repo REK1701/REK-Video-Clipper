@@ -24,7 +24,9 @@ impl FilmcraftApp {
                         return Ok(Value::Null);
                     }
                     let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
-                    let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
+                    // a project document (a Premiere project can take a minute) comes in on the status bar's progress
+                    // bar, and the status line says how it went when it is in (`App::poll_jobs`)
+                    let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin, "background": true})).map_err(|e| e.to_string());
                     // a refused import says why, instead of leaving the bin as it was without a word
                     if let Err(e) = &r {
                         app.ui.status = e.clone();

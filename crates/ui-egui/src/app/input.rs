@@ -55,7 +55,8 @@ impl FilmcraftApp {
         let (command, params) = if has_folder {
             ("mediaBrowser.import", json!({"paths": paths, "bin": self.import_bin().0, "imageSequence": false}))
         } else {
-            ("file.import", json!({"paths": paths, "bin": self.import_bin().0}))
+            // a project document (a Premiere project can take a minute) comes in on the status bar's progress bar
+            ("file.import", json!({"paths": paths, "bin": self.import_bin().0, "background": true}))
         };
         let imported = self.session.execute(command, params);
         match &imported {

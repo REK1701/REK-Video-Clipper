@@ -644,3 +644,41 @@ fn a_failed_import_from_the_file_dialog_says_why() {
     assert!(status.contains("broken.prproj"), "the status line names the file and the reason: {status:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A project document chosen in the Import dialog comes in on the status bar's progress bar instead of holding the
+/// window until it is in (a Premiere project can take a minute); the status line then says what came in.
+#[test]
+fn an_imported_project_document_comes_in_on_the_status_bar_progress() {
+    let root = tmp_dir("import-background");
+    make_movie(&root.join("shot.mov"), DemoScene::OceanSunset, 64, 36, 24);
+    let rate = "<rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>";
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="4"><sequence id="s1"><name>Cut</name><duration>24</duration>{rate}<media><video><format><samplecharacteristics>{rate}<width>1920</width><height>1080</height></samplecharacteristics></format><track><clipitem id="c1"><name>shot</name>{rate}<start>0</start><end>24</end><in>0</in><out>24</out><file id="f1"><name>shot.mov</name><pathurl>shot.mov</pathurl>{rate}<duration>24</duration></file></clipitem></track></video></media></sequence></xmeml>"#
+    );
+    let doc = root.join("Cut.xml");
+    std::fs::write(&doc, xml).unwrap();
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Start", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(4);
+    let chosen = doc.to_string_lossy().into_owned();
+    d.app().hooks.pick_files = Some(Box::new(move |_| vec![chosen.clone()]));
+    let r = d.call("engine.execute", json!({"command": "file.import", "params": {}}));
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert!(r["result"]["importing"].is_array(), "it is a job, not done before the call returns: {r}");
+    let mut status = String::new();
+    for _ in 0..400 {
+        d.frames(1);
+        status = d.app().ui.status.clone();
+        if status.starts_with("Imported") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(status, "Imported Cut.xml: 1 sequence(s), 1 media file(s) linked");
+    let session = &d.app().session;
+    let active = session.state.active_sequence.and_then(|q| session.project.item(q)).map(|i| i.name.clone());
+    assert_eq!(active.as_deref(), Some("Cut"), "its sequence is open");
+    assert!(session.jobs.iter().any(|j| j.label == "Importing Cut.xml" && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&root);
+}

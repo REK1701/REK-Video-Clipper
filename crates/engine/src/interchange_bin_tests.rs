@@ -265,3 +265,97 @@ fn a_premiere_projects_bins_come_into_the_project() {
     assert!(names.iter().any(|n| n == "Footage"), "the Footage bin is in the project: {names:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Poll the background imports until one ends (the worker threads need a moment).
+fn wait_for_import(s: &mut Session) -> (String, crate::Result<Value>) {
+    for _ in 0..2_000 {
+        if let Some(done) = s.poll_document_imports().into_iter().next() {
+            return done;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the background import did not end");
+}
+
+/// A document imported in the background (File ▸ Import in the app: a Premiere project can take a minute) comes in as
+/// the same import does before it returns, with a job on the status bar that counts its media files.
+#[test]
+fn a_background_import_brings_in_what_an_import_does_with_a_job_for_its_progress() {
+    let d = tmp_dir("ix-background");
+    make_movie(&d.join("shot.mov"), filmcraft_media::DemoScene::OceanSunset, 64, 36, 24);
+    std::fs::write(d.join("cut.xml"), fcp7_xml()).unwrap();
+    let path = d.join("cut.xml").to_string_lossy().into_owned();
+
+    let mut now = Session::default();
+    let at_once = now.execute("file.import", json!({"paths": [path]})).unwrap();
+
+    let mut s = Session::default();
+    let before: Vec<ItemId> = s.project.items.keys().copied().collect();
+    let r = s.execute("file.import", json!({"paths": [path], "background": true})).unwrap();
+    let job = r["importing"][0]["job"].as_u64().unwrap();
+    assert!(sequences_of(&r).is_empty(), "nothing is in yet: {r}");
+    let (ended, result) = wait_for_import(&mut s);
+    assert_eq!(ended, path);
+    let doc = result.unwrap();
+    let first = &at_once["documents"][0];
+    for k in ["format", "linkedMedia", "offlineMedia", "report"] {
+        assert_eq!(doc[k], first[k], "{k}");
+    }
+    assert_eq!(doc["linkedMedia"], json!(1));
+    let seqs: Vec<ItemId> = doc["sequences"].as_array().unwrap().iter().filter_map(Value::as_u64).map(ItemId).collect();
+    assert_eq!(seqs.len(), 1);
+    assert_eq!(s.state.active_sequence, seqs.first().copied(), "its sequence is opened");
+    assert_eq!(added(&s, &before).len(), now.project.items.len() - Session::default().project.items.len(), "the same items came in");
+    let j = s.jobs.iter().find(|j| j.id == job).unwrap();
+    assert!(j.label.starts_with("Importing cut.xml"));
+    assert!(j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    assert!((j.progress.fraction() - 1.0).abs() < 1e-6, "{}", j.progress.fraction());
+    assert!(matches!(&*j.result.lock().unwrap(), Some(Ok(_))));
+    assert!(s.document_imports.is_empty());
+    // its import and Link Media undo as one import does
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(added(&s, &before).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Cancel while the document is read ends the import with nothing brought in; a project opened while it is read does
+/// not get it; a document that can't be read says why.
+#[test]
+fn a_background_import_cancelled_or_overtaken_by_another_project_brings_nothing_in() {
+    let d = tmp_dir("ix-background-cancel");
+    std::fs::write(d.join("cut.xml"), fcp7_xml()).unwrap();
+    std::fs::write(d.join("bad.xml"), "<?xml version=\"1.0\"?><xmeml version=\"4\"><sequence><rate><timebase>0</timebase></rate>").unwrap();
+    let path = d.join("cut.xml").to_string_lossy().into_owned();
+
+    let mut s = Session::default();
+    let before: Vec<ItemId> = s.project.items.keys().copied().collect();
+    let r = s.execute("file.import", json!({"paths": [path], "background": true})).unwrap();
+    let job = r["importing"][0]["job"].as_u64().unwrap();
+    s.jobs.iter().find(|j| j.id == job).unwrap().progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (_, result) = wait_for_import(&mut s);
+    assert!(result.unwrap_err().to_string().contains("cancelled"));
+    assert!(added(&s, &before).is_empty());
+    assert!(s.jobs.iter().find(|j| j.id == job).unwrap().progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [path], "background": true})).unwrap();
+    s.execute("file.newProject", json!({"name": "Other"})).unwrap();
+    let before: Vec<ItemId> = s.project.items.keys().copied().collect();
+    let (_, result) = wait_for_import(&mut s);
+    assert!(result.unwrap_err().to_string().contains("another project"));
+    assert!(added(&s, &before).is_empty(), "the other project does not get it");
+
+    let mut s = Session::default();
+    let bad = d.join("bad.xml").to_string_lossy().into_owned();
+    match s.execute("file.import", json!({"paths": [bad], "background": true})) {
+        // refused before it starts
+        Err(e) => assert!(e.to_string().contains("bad.xml"), "{e}"),
+        Ok(r) if r["importing"].is_array() => {
+            let (_, result) = wait_for_import(&mut s);
+            assert!(result.unwrap_err().to_string().contains("bad.xml"));
+        }
+        Ok(r) => assert!(!r["errors"].as_array().unwrap().is_empty(), "{r}"),
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
