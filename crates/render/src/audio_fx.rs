@@ -76,7 +76,15 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "lowpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 3.0, f(e, "cutoff", t), 0.707) },
         "bandpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 6.0, f(e, "center", t), f(e, "q", t)) },
         // Amount 0…100 % → 0…40 dB of reduction.
-        "denoise" => Mapping { dsp: "denoise", preroll: |_, _| 1.0, apply: |d, e, t| ignore(d.set_param("reduction", f(e, "amount", t) * 0.4)) },
+        "denoise" => Mapping {
+            dsp: "denoise",
+            preroll: |_, _| 1.0,
+            apply: |d, e, t| {
+                d.set_param("reduction", f(e, "amount", t) * 0.4);
+                d.set_param("noise_only", if scalar(e, "noise_only", t, 0.0) >= 0.5 { 1.0 } else { 0.0 });
+                d.set_param("gain", scalar(e, "gain", t, 0.0));
+            },
+        },
         // Gain is the notch depth: the wet/dry amount that leaves 10^(gain/20) of the hum.
         "dehummer" => Mapping {
             dsp: "dehum",
@@ -135,6 +143,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("size", f(e, "room", t));
                 d.set_param("decay", (0.3 * 30f32.powf(f(e, "decay", t) / 100.0)).clamp(0.1, 20.0));
                 d.set_param("damping", f(e, "damping", t));
+                // (an effect saved before the pre-delay was there had the 20 ms the reverb starts with)
+                d.set_param("predelay", scalar(e, "predelay", t, 20.0));
                 let (dry, wet) = (f(e, "dry", t).max(0.0), f(e, "wet", t).max(0.0));
                 d.set_param("mix", if dry + wet > 0.0 { wet / (dry + wet) * 100.0 } else { 0.0 });
             },

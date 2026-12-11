@@ -421,7 +421,12 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 b("hum_only", "Output Hum Only", false),
             ],
         ),
-        audio("denoise", "DeNoise", A_NOISE, vec![f("amount", "Amount", 40.0, 0.0, 100.0, "%")]),
+        audio(
+            "denoise",
+            "DeNoise",
+            A_NOISE,
+            vec![f("amount", "Amount", 40.0, 0.0, 100.0, "%"), b("noise_only", "Output Noise Only", false), db("gain", "Gain", 0.0, -24.0, 24.0)],
+        ),
         audio(
             "dereverb",
             "DeReverb",
@@ -459,6 +464,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 f("room", "Room Size", 50.0, 0.0, 100.0, "%"),
                 f("decay", "Decay", 50.0, 0.0, 100.0, "%"),
                 f("damping", "High Frequency Damping", 50.0, 0.0, 100.0, "%"),
+                ms("predelay", "Pre-Delay", 20.0, 0.0, 200.0),
                 f("dry", "Dry", 90.0, 0.0, 100.0, "%"),
                 f("wet", "Wet", 35.0, 0.0, 100.0, "%"),
             ],

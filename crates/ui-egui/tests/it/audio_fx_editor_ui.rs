@@ -332,3 +332,57 @@ fn surround_reverb_editor_has_input_reverb_and_output_panels() {
     let (wet, dry) = (num(&d.clip_param(clip, "surround_reverb", "wet")), num(&d.clip_param(clip, "surround_reverb", "dry")));
     assert!(wet < 100.0 && (wet + dry - 100.0).abs() < 1e-6, "wet {wet} dry {dry}");
 }
+
+#[test]
+fn studio_reverb_editor_has_a_tail_plot_with_handles_and_dry_wet_faders() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("studio_reverb");
+    d.click("effectControls.effect.studio_reverb.edit");
+    d.frames(3);
+    let ids = d.ids("fxEditor.studio_reverb.");
+    for id in ["plot", "node.predelay", "node.decay", "param.room", "param.decay", "param.damping", "param.predelay", "param.dry", "param.wet"] {
+        assert!(ids.iter().any(|i| *i == format!("fxEditor.studio_reverb.{id}")), "{id} missing from {ids:?}");
+    }
+    d.snapshot("fx-editor-studio-reverb");
+    // dragging the end of the tail along makes the decay longer, and dragging the start along the pre-delay
+    let (decay, pre) = (num(&d.clip_param(clip, "studio_reverb", "decay")), num(&d.clip_param(clip, "studio_reverb", "predelay")));
+    d.drag("fxEditor.studio_reverb.node.decay", 60.0, 0.0, 5);
+    assert!(num(&d.clip_param(clip, "studio_reverb", "decay")) > decay);
+    d.drag("fxEditor.studio_reverb.node.predelay", 30.0, 0.0, 5);
+    assert!(num(&d.clip_param(clip, "studio_reverb", "predelay")) > pre);
+}
+
+#[test]
+fn denoise_editor_has_the_amount_handle_noise_only_and_gain() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("denoise");
+    d.click("effectControls.effect.denoise.edit");
+    d.frames(3);
+    let ids = d.ids("fxEditor.denoise.");
+    for id in ["plot", "node.amount", "param.amount", "toggle.noise_only", "slider.gain", "param.gain"] {
+        assert!(ids.iter().any(|i| *i == format!("fxEditor.denoise.{id}")), "{id} missing from {ids:?}");
+    }
+    d.snapshot("fx-editor-denoise");
+    let amount = num(&d.clip_param(clip, "denoise", "amount"));
+    d.drag("fxEditor.denoise.node.amount", 0.0, 40.0, 5);
+    assert!(num(&d.clip_param(clip, "denoise", "amount")) > amount, "dragging the handle down takes more off");
+    d.click("fxEditor.denoise.toggle.noise_only");
+    assert!(truthy(&d.clip_param(clip, "denoise", "noise_only")));
+}
+
+#[test]
+fn pitch_shifter_editor_has_a_ruler_and_semitones_cents_and_ratio() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("pitch_shifter");
+    d.click("effectControls.effect.pitch_shifter.edit");
+    d.frames(3);
+    let ids = d.ids("fxEditor.pitch_shifter.");
+    for id in ["ruler", "param.semitones", "param.cents", "param.ratio"] {
+        assert!(ids.iter().any(|i| *i == format!("fxEditor.pitch_shifter.{id}")), "{id} missing from {ids:?}");
+    }
+    // dragging along the ruler sets the semitones, with the cents making up the rest
+    d.drag("fxEditor.pitch_shifter.ruler", 100.0, 0.0, 5);
+    let (st, cents) = (num(&d.clip_param(clip, "pitch_shifter", "semitones")), num(&d.clip_param(clip, "pitch_shifter", "cents")));
+    assert!((3.0..=6.0).contains(&st), "semitones {st}, cents {cents}");
+    d.snapshot("fx-editor-pitch-shifter");
+}

@@ -47,6 +47,9 @@ pub fn has_editor(effect: &str) -> bool {
             | "dehummer"
             | "dereverb"
             | "surround_reverb"
+            | "studio_reverb"
+            | "denoise"
+            | "pitch_shifter"
     )
 }
 
@@ -224,6 +227,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 "dehummer" => restore::dehummer(ui, &mut ed),
                 "dereverb" => restore::dereverb(ui, &mut ed),
                 "surround_reverb" => restore::surround_reverb(ui, &mut ed),
+                "studio_reverb" => restore::studio_reverb(ui, &mut ed),
+                "denoise" => restore::denoise(ui, &mut ed),
+                "pitch_shifter" => restore::pitch_shifter(ui, &mut ed),
                 _ => dynamics(ui, &mut ed),
             }
             ui.separator();

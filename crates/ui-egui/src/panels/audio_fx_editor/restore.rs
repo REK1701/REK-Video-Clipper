@@ -8,6 +8,12 @@
 //! * **Surround Reverb**: Input (Center, LFE), Reverb Settings (Impulse and the room sliders) and Output (C Wet Level,
 //!   L/R and F/B balance, Mix, Gain) panels.
 //!
+//! * **Studio Reverb**: a plot of the tail (time across, level down) with a handle on the pre-delay and one where the tail has
+//!   fallen 60 dB (drag it along for the decay), the room sliders, and the Dry and Wet faders.
+//! * **DeNoise**: a plot of the most the reduction takes off (drag the handle down for more), the Amount, Output Noise Only
+//!   and the Gain fader.
+//! * **Pitch Shifter**: a ruler of semitones with the shift marked on it (drag it), and the Semi-tones, Cents and Ratio.
+//!
 //! Every window starts with a power switch (the effect on or off) and the Presets menu (the default settings).
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
@@ -422,5 +428,246 @@ fn mix_fader(ui: &mut egui::Ui, ed: &mut Ed) {
                 ed.commit("dry", 100.0 - v);
             }
         });
+    });
+}
+
+// ------------------------------------------------------------------------------------------ Studio Reverb
+
+/// The longest tail the Decay setting gives (s), and the time the plot spans.
+const TAIL_MAX: f64 = 9.0;
+const PLOT_SECONDS: f64 = 10.0;
+
+/// Decay is kept as a percentage: 0 % is a tail of 0.3 s, 100 % one of 9 s.
+fn decay_seconds(pct: f64) -> f64 {
+    0.3 * 30f64.powf(pct / 100.0)
+}
+
+fn decay_pct(seconds: f64) -> f64 {
+    100.0 * (seconds.max(0.3) / 0.3).ln() / 30f64.ln()
+}
+
+/// The plot of a tail: seconds across, decibels down.
+fn time_frame(ui: &mut egui::Ui, ed: &Ed, size: egui::Vec2, bottom: f64, step: f64) -> Rect {
+    let (full, _) = ui.allocate_exact_size(size, Sense::hover());
+    let r = Rect::from_min_max(full.min, pos2(full.max.x - 44.0, full.max.y - 18.0));
+    let (p, t) = (ui.painter_at(full), &ed.t);
+    p.rect_filled(r, 2.0, t.plot_bg);
+    for s in 0..=PLOT_SECONDS as i32 {
+        let x = r.min.x + r.width() * (f64::from(s) / PLOT_SECONDS) as f32;
+        p.line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0, t.plot_grid));
+        p.text(pos2(x, r.max.y + 2.0), if s == 0 { Align2::LEFT_TOP } else { Align2::CENTER_TOP }, format!("{s}"), Tokens::ui(9.5), t.text_faint);
+    }
+    let mut d = 0.0;
+    while d >= bottom - 1e-9 {
+        let y = y_db(d, r, 0.0, bottom);
+        p.line_segment([pos2(r.min.x, y), pos2(r.max.x, y)], Stroke::new(1.0, if d == 0.0 { t.plot_axis } else { t.plot_grid }));
+        p.text(pos2(r.max.x + 4.0, y), Align2::LEFT_CENTER, format!("{d:.0}"), Tokens::ui(9.5), t.text_faint);
+        d -= step;
+    }
+    p.text(pos2(r.max.x + 4.0, r.min.y - 1.0), Align2::LEFT_BOTTOM, "dB", Tokens::ui(9.5), t.text_faint);
+    r
+}
+
+fn x_of_time(t: f64, r: Rect) -> f32 {
+    r.min.x + r.width() * (t / PLOT_SECONDS).clamp(0.0, 1.0) as f32
+}
+
+fn time_of_x(x: f32, r: Rect) -> f64 {
+    f64::from(((x - r.min.x) / r.width()).clamp(0.0, 1.0)) * PLOT_SECONDS
+}
+
+/// A small white square to drag, with its automation id; returns its response.
+fn handle(ui: &mut egui::Ui, ed: &mut Ed, plot: Rect, c: Pos2, name: &str) -> egui::Response {
+    let hr = Rect::from_center_size(c, vec2(14.0, 14.0));
+    let resp = ui.interact(hr, egui::Id::unique(("fx-handle", name, ed.target.clone())), Sense::click_and_drag());
+    ui.painter_at(plot.expand(8.0)).rect_filled(Rect::from_center_size(c, vec2(7.0, 7.0)), 0.0, Color32::WHITE);
+    ed.auto(format!("fxEditor.{}.node.{name}", ed.fx), hr, name);
+    resp
+}
+
+pub(super) fn studio_reverb(ui: &mut egui::Ui, ed: &mut Ed) {
+    header(ui, ed);
+    let bottom = -60.0;
+    let r = time_frame(ui, ed, vec2(560.0, 210.0), bottom, 10.0);
+    ed.auto(format!("fxEditor.{}.plot", ed.fx), r, "Tail");
+    let (pre, rt) = (ed.v("predelay") / 1000.0, decay_seconds(ed.v("decay")).min(TAIL_MAX));
+    let (start, end) = (pos2(x_of_time(pre, r), y_db(0.0, r, 0.0, bottom)), pos2(x_of_time(pre + rt, r), y_db(bottom, r, 0.0, bottom)));
+    {
+        let p = ui.painter_at(r);
+        // the sound going in, then the tail: silent for the pre-delay, then falling 60 dB over the decay time
+        let x0 = x_of_time(0.0, r);
+        p.line_segment([pos2(x0 + 1.0, r.min.y), pos2(x0 + 1.0, r.max.y)], Stroke::new(1.2, ed.t.text_faint));
+        p.add(egui::Shape::convex_polygon(vec![start, end, pos2(start.x, r.max.y)], Color32::from_rgba_unmultiplied(0x4d, 0xa3, 0xff, 40), Stroke::NONE));
+        p.line_segment([start, end], Stroke::new(1.6, READOUT));
+    }
+    // the handle at the start of the tail sets the pre-delay; the one where it has fallen 60 dB sets the decay
+    let a = handle(ui, ed, r, start, "predelay");
+    let d = handle(ui, ed, r, end, "decay");
+    if a.dragged()
+        && let Some(pos) = a.interact_pointer_pos()
+    {
+        let (lo, hi, _) = ed.range("predelay");
+        ed.drafts.insert("predelay".into(), (time_of_x(pos.x, r) * 1000.0).round().clamp(lo, hi));
+    }
+    if a.drag_stopped() {
+        ed.release(ui, &["predelay"]);
+    }
+    if d.dragged()
+        && let Some(pos) = d.interact_pointer_pos()
+    {
+        let (lo, hi, _) = ed.range("decay");
+        ed.drafts.insert("decay".into(), decay_pct(time_of_x(pos.x, r) - pre).round().clamp(lo, hi));
+    }
+    if d.drag_stopped() {
+        ed.release(ui, &["decay"]);
+    }
+    ui.add_space(6.0);
+    let dim = ed.t.text_dim;
+    ui.horizontal_top(|ui| {
+        panel(ui, dim, tl!("Reverb"), |ui| {
+            ui.set_width(440.0);
+            row(ui, ed, "room", tl!("Room Size:"), 0, " %", 170.0, 170.0);
+            row(ui, ed, "decay", tl!("Decay:"), 0, " %", 170.0, 170.0);
+            row(ui, ed, "damping", tl!("High Frequency Damping:"), 0, " %", 170.0, 170.0);
+            row(ui, ed, "predelay", tl!("Pre-Delay:"), 0, " ms", 170.0, 170.0);
+        });
+        ui.add_space(8.0);
+        panel(ui, dim, tl!("Output"), |ui| {
+            ui.horizontal(|ui| {
+                fader(ui, ed, "dry", tl!("Dry"), 0, " %");
+                fader(ui, ed, "wet", tl!("Wet"), 0, " %");
+            });
+        });
+    });
+}
+
+// ----------------------------------------------------------------------------------------------- DeNoise
+
+pub(super) fn denoise(ui: &mut egui::Ui, ed: &mut Ed) {
+    header(ui, ed);
+    let (top, bottom) = (0.0, -40.0);
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            let (r, _) = plot_frame(ui, ed, vec2(500.0, 220.0), top, bottom, 10.0);
+            ed.auto(format!("fxEditor.{}.plot", ed.fx), r, "Reduction");
+            let pts = curve(ed, r, top, bottom, &[]);
+            if pts.len() > 1 {
+                let p = ui.painter_at(r);
+                let mut fill = pts.clone();
+                fill.push(pos2(r.max.x, r.min.y));
+                fill.push(pos2(r.min.x, r.min.y));
+                p.add(egui::Shape::convex_polygon(fill, Color32::from_rgba_unmultiplied(0x4d, 0xa3, 0xff, 40), Stroke::NONE));
+                p.add(egui::Shape::line(pts, Stroke::new(1.6, READOUT)));
+            }
+            // the handle on the line: down for more reduction (Amount 100 % is 40 dB)
+            let c = pos2(r.center().x, y_db(-ed.v("amount") * 0.4, r, top, bottom));
+            let h = handle(ui, ed, r, c, "amount");
+            if h.dragged()
+                && let Some(pos) = h.interact_pointer_pos()
+            {
+                let (lo, hi, _) = ed.range("amount");
+                ed.drafts.insert("amount".into(), (-db_at(pos.y, r, top, bottom) / 0.4).round().clamp(lo, hi));
+            }
+            if h.drag_stopped() {
+                ed.release(ui, &["amount"]);
+            }
+            ui.add_space(6.0);
+            row(ui, ed, "amount", tl!("Amount:"), 0, " %", 130.0, 260.0);
+            check(ui, ed, "noise_only", tl!("Output Noise Only:"));
+        });
+        ui.add_space(10.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(96.0);
+            ui.vertical_centered(|ui| {
+                slider(ui, ed, "gain", 170.0, true, true);
+                field(ui, ed, "gain", 1, " dB", 66.0);
+                ui.label(egui::RichText::new(tl!("Gain")).color(ed.t.text_faint));
+            });
+        });
+    });
+}
+
+// -------------------------------------------------------------------------------------------- Pitch Shifter
+
+/// The shift in semitones, cents included.
+fn pitch_total(ed: &Ed) -> f64 {
+    ed.v("semitones") + ed.v("cents") / 100.0
+}
+
+/// Sets the Semi-tones and Cents to a shift in semitones (the cents are what is left of a whole semitone).
+fn set_pitch(ed: &mut Ed, total: f64) {
+    let total = total.clamp(-12.0, 12.0);
+    let st = total.round();
+    ed.drafts.insert("semitones".into(), st);
+    ed.drafts.insert("cents".into(), ((total - st) * 100.0).round().clamp(-100.0, 100.0));
+}
+
+pub(super) fn pitch_shifter(ui: &mut egui::Ui, ed: &mut Ed) {
+    header(ui, ed);
+    // the ruler: -12 to +12 semitones across, the shift marked on it
+    let (r, resp) = ui.allocate_exact_size(vec2(560.0, 84.0), Sense::click_and_drag());
+    ed.auto(format!("fxEditor.{}.ruler", ed.fx), r, "Pitch");
+    let x_of_st = |st: f64| r.min.x + 12.0 + (r.width() - 24.0) * ((st + 12.0) / 24.0) as f32;
+    {
+        let (p, t) = (ui.painter_at(r), &ed.t);
+        p.rect_filled(r, 2.0, t.plot_bg);
+        for st in -12..=12 {
+            let x = x_of_st(f64::from(st));
+            let big = st % 12 == 0;
+            let len = if big {
+                34.0
+            } else if st % 3 == 0 {
+                24.0
+            } else {
+                14.0
+            };
+            p.line_segment([pos2(x, r.max.y - 18.0 - len), pos2(x, r.max.y - 18.0)], Stroke::new(1.0, if st == 0 { t.plot_axis } else { t.plot_grid }));
+            if st % 3 == 0 {
+                let label = if st > 0 { format!("+{st}") } else { format!("{st}") };
+                p.text(pos2(x, r.max.y - 3.0), Align2::CENTER_BOTTOM, label, Tokens::ui(9.5), t.text_faint);
+            }
+        }
+        let x = x_of_st(pitch_total(ed).clamp(-12.0, 12.0));
+        p.line_segment([pos2(x, r.min.y + 16.0), pos2(x, r.max.y - 18.0)], Stroke::new(2.0, READOUT));
+        p.add(egui::Shape::convex_polygon(vec![pos2(x - 6.0, r.min.y + 4.0), pos2(x + 6.0, r.min.y + 4.0), pos2(x, r.min.y + 16.0)], READOUT, Stroke::NONE));
+        p.text(pos2(r.min.x + 8.0, r.min.y + 4.0), Align2::LEFT_TOP, "0.5×", Tokens::ui(9.5), t.text_faint);
+        p.text(pos2(r.max.x - 8.0, r.min.y + 4.0), Align2::RIGHT_TOP, "2×", Tokens::ui(9.5), t.text_faint);
+    }
+    if (resp.dragged() || resp.clicked())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        set_pitch(ed, f64::from((pos.x - r.min.x - 12.0) / (r.width() - 24.0)) * 24.0 - 12.0);
+        if resp.clicked() {
+            ed.release(ui, &["semitones", "cents"]);
+        }
+    }
+    if resp.drag_stopped() {
+        ed.release(ui, &["semitones", "cents"]);
+    }
+    ui.add_space(6.0);
+    row(ui, ed, "semitones", tl!("Semi-tones:"), 0, "", 100.0, 300.0);
+    row(ui, ed, "cents", tl!("Cents:"), 0, "", 100.0, 300.0);
+    // Ratio is the same shift as a multiple of the frequency: type it and the semitones and cents follow
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(vec2(100.0, 18.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(tl!("Ratio:")).color(ed.t.text_dim));
+        });
+        let mut ratio = 2f64.powf(pitch_total(ed) / 12.0);
+        let r = ui
+            .scope(|ui| {
+                ui.visuals_mut().override_text_color = Some(READOUT);
+                ui.add_sized([72.0, 18.0], egui::DragValue::new(&mut ratio).range(0.5..=2.0).speed(0.002).max_decimals(3))
+            })
+            .inner;
+        ed.auto(format!("fxEditor.{}.param.ratio", ed.fx), r.rect, "Ratio");
+        if r.changed() {
+            set_pitch(ed, 12.0 * ratio.max(0.01).log2());
+            if !r.dragged() {
+                ed.release(ui, &["semitones", "cents"]);
+            }
+        }
+        if r.drag_stopped() {
+            ed.release(ui, &["semitones", "cents"]);
+        }
     });
 }

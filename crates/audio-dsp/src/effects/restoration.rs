@@ -200,6 +200,8 @@ pub struct DeNoise {
     floor: f32,
     thr: f32,
     release: f32,
+    noise_only: bool,
+    gain: f32,
 }
 
 impl DeNoise {
@@ -207,6 +209,8 @@ impl DeNoise {
         ParamSpec::new("reduction", "Reduction", 0.0, 40.0, 12.0, Unit::Decibels),
         ParamSpec::new("threshold", "Threshold", 0.0, 20.0, 6.0, Unit::Decibels),
         ParamSpec::new("smoothing", "Smoothing", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::new("noise_only", "Output Noise Only", 0.0, 1.0, 0.0, Unit::Toggle),
+        ParamSpec::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Decibels),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -227,12 +231,16 @@ impl DeNoise {
             floor: 1.0,
             thr: 1.0,
             release: 0.5,
+            noise_only: false,
+            gain: 1.0,
         };
         s.apply_params(true);
         s
     }
 
     fn apply_params(&mut self, _snap: bool) {
+        self.noise_only = self.pv.on("noise_only");
+        self.gain = db_to_gain(self.pv.v("gain"));
         self.floor = db_to_gain(-self.pv.v("reduction"));
         self.thr = 10f32.powf(self.pv.v("threshold") / 10.0);
         // 0 % → fast (0.6 per frame), 100 % → slow (0.03 per frame).
@@ -242,6 +250,10 @@ impl DeNoise {
 
 impl AudioEffect for DeNoise {
     param_plumbing!("denoise");
+    /// The most the reduction takes off (dB), the same at every frequency: what it takes off in the end depends on the noise.
+    fn response_db(&self, _freq: f64) -> Option<f64> {
+        Some(-f64::from(self.pv.v("reduction")))
+    }
     fn latency(&self) -> usize {
         self.n
     }
@@ -253,6 +265,7 @@ impl AudioEffect for DeNoise {
         let len = block_len(channels);
         let (n, hop, sub_frames) = (self.n, self.hop, self.sub_frames);
         let (floor, thr, release) = (self.floor, self.thr, self.release);
+        let (noise_only, out_gain) = (self.noise_only, self.gain);
         let scale = 1.0 / (n as f32 * 2.0);
         let (states, sg) = (&mut self.noise, &mut self.smoothed_gains);
         stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::SynthesisOnly }, &mut |ch, _, re, im| {
@@ -303,8 +316,10 @@ impl AudioEffect for DeNoise {
                 sg[k] = 0.25 * a + 0.5 * b + 0.25 * c;
             }
             for k in 0..bins {
-                re[k] *= sg[k];
-                im[k] *= sg[k];
+                // (Output Noise Only plays what the reduction took out)
+                let g = if noise_only { (1.0 - sg[k]).max(0.0) } else { sg[k] } * out_gain;
+                re[k] *= g;
+                im[k] *= g;
             }
         });
     }
@@ -413,6 +428,40 @@ mod tests {
         assert!(red < -10.0, "noise reduction only {red} dB");
         let kept = db(tone_amplitude(&y[onn.clone()], 1000.0, SR as f64) / 0.3);
         assert!(kept.abs() < 1.0, "tone changed by {kept} dB");
+    }
+
+    /// Noise with a tone in bursts through DeNoise at 20 dB; returns (RMS in a stretch of only noise, tone level in a burst).
+    fn denoise_run(settings: &[(&str, f32)]) -> (f64, f64) {
+        let mut d = DeNoise::new(SR, 1);
+        d.set_param("reduction", 20.0);
+        for (id, v) in settings {
+            d.set_param(id, *v);
+        }
+        let lat = d.latency();
+        let n = SR as usize * 8;
+        let mut rng = Rng::new(21);
+        let tone = sine(1000.0, 0.3, SR as f64, n, 0.0);
+        let on = |i: usize| (i / (SR as usize / 2)) % 2 == 1;
+        let mut y: Vec<f32> = (0..n).map(|i| rng.uniform() * 0.02 + if on(i) { tone[i] } else { 0.0 }).collect();
+        d.process(&mut [&mut y]);
+        let half = SR as usize / 2;
+        let seg = |k: usize| {
+            let s = k * half + lat + half / 4;
+            s..s + half / 2
+        };
+        (rms(&y[seg(14)]), tone_amplitude(&y[seg(15)], 1000.0, SR as f64))
+    }
+
+    #[test]
+    fn denoise_can_play_only_the_noise_and_takes_a_level() {
+        let (quiet, tone) = denoise_run(&[]);
+        let (noise_only_quiet, noise_only_tone) = denoise_run(&[("noise_only", 1.0)]);
+        // the noise the reduction took out is what is left, and the tone it kept is not
+        assert!(noise_only_quiet > quiet * 3.0, "{noise_only_quiet} vs {quiet}");
+        assert!(noise_only_tone < tone * 0.1, "{noise_only_tone} vs {tone}");
+        // Gain is a plain level on the output
+        let (_, louder) = denoise_run(&[("gain", 6.0)]);
+        assert!((db(louder / tone) - 6.0).abs() < 0.5, "gain moved the level by {} dB", db(louder / tone));
     }
 
     #[test]
