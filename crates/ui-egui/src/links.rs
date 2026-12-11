@@ -49,6 +49,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
         match command {
             "help.revealLogFiles" => tl!("Saves this session's log and shows it in your file manager."),
             "help.systemCompatibilityReport" => tl!("Shows a report on this computer."),
+            "help.checkForUpdates" => tl!("Asks whether a newer version of REK Video Clipper is available."),
             "app.about" => tl!("Shows the version, community links and credits in a REK Video Clipper window."),
             _ => return None,
         }

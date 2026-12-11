@@ -78,7 +78,7 @@ fn tell(text: &str, error: bool) {
 fn main() -> eframe::Result {
     // Windows: the update helper is a copy of this program started with `--finish-update`.
     #[cfg(windows)]
-    if let Some(result) = craft_update::self_update::finish(&craft_update::suite::FILMCRAFT, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
+    if let Some(result) = craft_update::self_update::finish(&filmcraft_ui_egui::updates_ui::APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
         std::process::exit(i32::from(result.is_err()));
     }
     // First, so the panic hook and every start-up record are logged (`logging`).
@@ -323,8 +323,9 @@ fn app_creator(
         if files.is_empty() {
             app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
         }
-        // FilmCraft's startup check for a newer release (`app.set_startup_update_check(true)`) stays off: it looks
-        // at FilmCraft's own releases, not this product's.
+        // The check for a newer release at start looks at this product's own releases (`updates_ui::UPDATE_REPO`);
+        // it does nothing while that is empty.
+        app.set_startup_update_check(true);
         app.graphics_notice = notice;
         if recover == Some(false) {
             app.dialog = None;

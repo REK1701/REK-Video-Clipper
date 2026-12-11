@@ -1,8 +1,27 @@
 //! Software updates, background check at startup, and startup prompt modal.
+//!
+//! The check reads the newest release of REK Video Clipper's own GitHub repository ([`UPDATE_REPO`]). Until that is
+//! filled in the app has no release feed: the check at start stays off and Help ▸ Check for Updates says so.
+//!
+//! On Windows the library installs an update by itself only for a program and an installer that are both code-signed
+//! by the same publisher; for an unsigned build it offers the release page instead (the prompt's Download button).
 
 use serde_json::Value;
 
 use crate::FilmcraftApp;
+
+/// The GitHub `owner/repo` whose releases hold this app's updates (`rek-video-clipper-<version>-windows-x64.msi`).
+/// Empty until the repository exists: set it here and nowhere else.
+pub const UPDATE_REPO: &str = "";
+
+/// This product, as its releases and installers know it.
+#[cfg(not(target_arch = "wasm32"))]
+pub const APP: craft_update::app::App = craft_update::app::App::new("rek-video-clipper", "REK Video Clipper", "Video editing, color and sound", UPDATE_REPO);
+
+/// Whether there is a release feed to ask.
+pub const fn configured() -> bool {
+    !UPDATE_REPO.is_empty()
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft_update::updater::{Action, Status, Updater};
@@ -26,7 +45,7 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            updater: Updater::new(&craft_update::suite::FILMCRAFT, env!("CARGO_PKG_VERSION")),
+            updater: Updater::new(&APP, env!("CARGO_PKG_VERSION")),
             #[cfg(not(target_arch = "wasm32"))]
             startup_check: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -40,20 +59,23 @@ impl Default for Runtime {
 }
 
 impl FilmcraftApp {
-    /// Whether the app asks for a newer release when it starts (off until the desktop app turns it on).
+    /// Whether the app asks for a newer release when it starts (off until the desktop app turns it on, and always off
+    /// while there is no release feed).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_startup_update_check(&mut self, on: bool) {
-        self.updates_rt.startup_check = on;
+        self.updates_rt.startup_check = on && configured();
     }
 }
 
-/// Check for a newer FilmCraft release. REK Video Clipper has no Help ▸ Check for Updates entry (the check
-/// looks at FilmCraft's own releases, not this product's), so nothing calls this; the command stays for the
-/// day there is a release feed of our own.
-#[allow(dead_code)]
+/// Help ▸ Check for Updates…: asks the release feed for a newer version and says what it found.
 pub(crate) fn check(app: &mut FilmcraftApp) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if !configured() {
+            app.updates_rt.manual_window_open = true;
+            app.updates_rt.status_message = Some(tl!("This copy has no update feed set up yet.").to_string());
+            return Ok(Value::Null);
+        }
         app.updates_rt.check_requested = true;
         if let Some(ctx) = &app.updates_rt.repaint {
             ctx.request_repaint();
@@ -96,19 +118,21 @@ pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
         // The window answers Help ▸ Check for Updates, so it follows the updater's status.
         let rt = &mut app.updates_rt;
-        (rt.manual_window_open, rt.status_message) = match rt.updater.status() {
-            Status::Idle => (false, None),
-            Status::Checking => (true, Some(tl!("Checking for updates…").to_string())),
+        match rt.updater.status() {
+            // (the window may be showing a message of its own, such as there being no feed)
+            Status::Idle => {}
+            Status::Checking => (rt.manual_window_open, rt.status_message) = (true, Some(tl!("Checking for updates…").to_string())),
             Status::UpToDate => {
-                (true, Some(tl!("FilmCraft {version} is currently the newest version available.").replace("{version}", env!("CARGO_PKG_VERSION"))))
+                (rt.manual_window_open, rt.status_message) =
+                    (true, Some(tl!("REK Video Clipper {version} is currently the newest version available.").replace("{version}", env!("CARGO_PKG_VERSION"))));
             }
-            Status::Failed(e) => (true, Some(tl!("Could not check for updates:\n{error}").replace("{error}", e))),
-        };
+            Status::Failed(e) => (rt.manual_window_open, rt.status_message) = (true, Some(tl!("Could not check for updates:\n{error}").replace("{error}", e))),
+        }
     }
 
     if app.updates_rt.manual_window_open {
         let mut open = true;
-        egui::Window::new(crate::i18n::t("FilmCraft Updates"))
+        egui::Window::new(crate::i18n::t("REK Video Clipper Updates"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -159,8 +183,8 @@ mod tests {
         let release = craft_update::Release {
             tag: "v99.0.0".into(),
             version: craft_update::parse_version("99.0.0"),
-            name: "FilmCraft 99.0.0".into(),
-            html_url: "https://github.com/storytold/filmcraft/releases/tag/v99.0.0".into(),
+            name: "REK Video Clipper 99.0.0".into(),
+            html_url: "https://github.com/example/example/releases/tag/v99.0.0".into(),
             ..Default::default()
         };
         app.updates_rt.updater.offer(release);
