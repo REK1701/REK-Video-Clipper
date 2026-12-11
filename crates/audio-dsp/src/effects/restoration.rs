@@ -6,7 +6,8 @@ use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_t
 
 const MAX_HARMONICS: usize = 10;
 
-/// Removes mains hum: a cascade of notches at the fundamental (50/60 Hz) and its harmonics.
+/// Removes mains hum: a cascade of notches at the fundamental (50/60 Hz, or any base frequency) and its harmonics. The
+/// base notch is as deep as `amount` makes it and each harmonic is shallower by `slope`; `hum_only` plays what was taken out.
 pub struct DeHum {
     pv: ParamValues,
     sr: f32,
@@ -23,6 +24,11 @@ impl DeHum {
         ParamSpec::new("harmonics", "Harmonics", 1.0, MAX_HARMONICS as f32, 5.0, Unit::None),
         ParamSpec::log("q", "Notch Q", 1.0, 100.0, 30.0, Unit::Q),
         ParamSpec::new("amount", "Amount", 0.0, 100.0, 100.0, Unit::Percent),
+        // the base frequency in hertz; 0 takes the 50/60 Hz choice above
+        ParamSpec::new("base", "Base Frequency", 0.0, 1000.0, 0.0, Unit::Hertz),
+        // how much shallower each harmonic's notch is than the one before, as a share of the whole row (0 = all alike)
+        ParamSpec::new("slope", "Harmonic Slope", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamSpec::new("hum_only", "Output Hum Only", 0.0, 1.0, 0.0, Unit::Toggle),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -38,20 +44,42 @@ impl DeHum {
         s
     }
 
+    /// The base frequency: the hertz setting, or the 50/60 Hz choice when that is 0.
+    fn base_hz(&self) -> f64 {
+        let b = f64::from(self.pv.v("base"));
+        if b >= 1.0 {
+            b
+        } else if self.pv.idx("frequency") == 1 {
+            60.0
+        } else {
+            50.0
+        }
+    }
+
+    /// The share of stage `k`'s notch that is mixed in: the base notch has the depth `amount` gives it, and the notch of
+    /// harmonic `k` of `h` is that depth (in dB) shortened by `slope`.
+    fn stage_depth(&self, k: usize, h: usize) -> f64 {
+        let amount = (f64::from(self.pv.v("amount")) / 100.0).clamp(0.0, 1.0);
+        let base_db = 20.0 * (1.0 - amount).max(1e-4).log10();
+        let slope = f64::from(self.pv.v("slope")) / 100.0;
+        let db = base_db * (1.0 - slope * k as f64 / h.max(1) as f64).clamp(0.0, 1.0);
+        1.0 - 10f64.powf(db / 20.0)
+    }
+
     fn apply_params(&mut self, snap: bool) {
-        let f0 = if self.pv.idx("frequency") == 1 { 60.0 } else { 50.0 };
+        let f0 = self.base_hz();
         let h = self.pv.v("harmonics").round() as usize;
         let q = self.pv.v("q") as f64;
         for k in 0..MAX_HARMONICS {
             let f = f0 * (k + 1) as f64;
             let active = k < h && f < self.sr as f64 * 0.45;
             self.coeffs[k] = Coeffs::design(FilterType::Notch, self.sr as f64, f, q, 0.0);
-            self.stage_mix[k].set(if active { 1.0 } else { 0.0 });
+            self.stage_mix[k].set(if active { self.stage_depth(k, h) as f32 } else { 0.0 });
             if snap {
                 self.stage_mix[k].snap();
             }
         }
-        self.amount.set(self.pv.v("amount") / 100.0);
+        self.amount.set(1.0);
         if snap {
             self.amount.snap();
         }
@@ -60,6 +88,24 @@ impl DeHum {
 
 impl AudioEffect for DeHum {
     param_plumbing!("dehum");
+    /// The cascade's magnitude (dB): each stage blends its notch with the dry signal as far as its depth says.
+    fn response_db(&self, freq: f64) -> Option<f64> {
+        let h = self.pv.v("harmonics").round() as usize;
+        let f0 = self.base_hz();
+        let sr = f64::from(self.sr);
+        let q = f64::from(self.pv.v("q"));
+        let mut db = 0.0;
+        for k in 0..MAX_HARMONICS.min(h) {
+            let f = f0 * (k + 1) as f64;
+            if f >= sr * 0.45 {
+                break;
+            }
+            let m = self.stage_depth(k, h);
+            let notch = Coeffs::design(FilterType::Notch, sr, f, q, 0.0).magnitude(freq, sr);
+            db += 20.0 * ((1.0 - m) + m * notch).max(1e-6).log10();
+        }
+        Some(db)
+    }
     fn reset(&mut self) {
         self.state.iter_mut().for_each(|s| s.iter_mut().for_each(Biquad::reset));
         self.stage_mix.iter_mut().for_each(Smoothed::snap);
@@ -74,6 +120,7 @@ impl AudioEffect for DeHum {
                 *m = s.tick() as f64;
             }
             let amt = self.amount.tick() as f64;
+            let hum_only = self.pv.on("hum_only");
             for ch in 0..nch {
                 let dry = channels[ch][i] as f64;
                 let mut x = dry;
@@ -86,7 +133,8 @@ impl AudioEffect for DeHum {
                         st.reset();
                     }
                 }
-                channels[ch][i] = (dry + amt * (x - dry)) as f32;
+                let cleaned = dry + amt * (x - dry);
+                channels[ch][i] = if hum_only { (dry - cleaned) as f32 } else { cleaned as f32 };
             }
         }
     }
@@ -290,6 +338,40 @@ mod tests {
         let mut y = hum(50.0);
         d60.process(&mut [&mut y]);
         assert!(db(tone_amplitude(&y[n / 2..], 50.0, SR as f64) / 0.2) > -3.0);
+    }
+
+    #[test]
+    fn dehum_follows_a_base_frequency_and_its_slope_and_can_play_only_the_hum() {
+        let n = SR as usize * 2;
+        let sr = f64::from(SR);
+        let mk = || {
+            let mut d = DeHum::new(SR, 1);
+            d.set_param("base", 100.0);
+            d.set_param("harmonics", 3.0);
+            d.set_param("q", 30.0);
+            d.set_param("amount", 99.9);
+            d.reset();
+            d
+        };
+        // the base frequency is the hertz setting
+        let d = mk();
+        assert!(d.response_db(100.0).unwrap() < -50.0, "{}", d.response_db(100.0).unwrap());
+        assert!(d.response_db(200.0).unwrap() < -50.0);
+        assert!(d.response_db(1000.0).unwrap().abs() < 0.5);
+        // a slope makes the harmonics shallower than the base, and only the harmonics
+        let mut sloped = mk();
+        sloped.set_param("slope", 100.0);
+        let (base, third) = (sloped.response_db(100.0).unwrap(), sloped.response_db(300.0).unwrap());
+        assert!(base < -50.0 && third > base + 20.0, "{base} {third}");
+        // hum only plays what was taken out: the hum stays, the program goes
+        let mut hum = mk();
+        hum.set_param("hum_only", 1.0);
+        let (h, p) = (sine(100.0, 0.2, sr, n, 0.0), sine(1000.0, 0.2, sr, n, 0.0));
+        let mut x: Vec<f32> = (0..n).map(|i| h[i] + p[i]).collect();
+        hum.process(&mut [&mut x]);
+        let tail = &x[n / 2..];
+        assert!(db(tone_amplitude(tail, 100.0, sr) / 0.2) > -3.0);
+        assert!(db(tone_amplitude(tail, 1000.0, sr) / 0.2) < -30.0);
     }
 
     #[test]

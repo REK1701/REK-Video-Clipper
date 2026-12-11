@@ -181,18 +181,38 @@ struct ReverbState {
     pos: usize,
     gains: Vec<f32>,
     frames: usize,
+    /// The make-up gain Auto Gain is applying (follows how much of the programme the reduction took away).
+    makeup: f32,
 }
 
 impl ReverbState {
     fn new(bins: usize, delay: usize) -> Self {
-        ReverbState { psd: vec![0.0; bins], hist: vec![0.0; bins * delay], pos: 0, gains: vec![1.0; bins], frames: 0 }
+        ReverbState { psd: vec![0.0; bins], hist: vec![0.0; bins * delay], pos: 0, gains: vec![1.0; bins], frames: 0, makeup: 1.0 }
     }
     fn reset(&mut self) {
+        self.makeup = 1.0;
         self.psd.iter_mut().for_each(|v| *v = 0.0);
         self.hist.iter_mut().for_each(|v| *v = 0.0);
         self.gains.iter_mut().for_each(|v| *v = 1.0);
         self.pos = 0;
         self.frames = 0;
+    }
+}
+
+/// How much of DeReverb's reduction reaches `freq` (0 to 1) for each Processing Focus: 0 everywhere, 1 the lows (a shelf
+/// that falls away above about 1 kHz), 2 the mids (a bell around 1 kHz), 3 the lows and highs (everything but that bell),
+/// 4 the highs (a shelf that rises above about 1 kHz).
+pub fn dereverb_focus_weight(focus: usize, freq: f64) -> f64 {
+    let oct = (freq.max(20.0) / 1000.0).log2();
+    // a smooth step from 1 to 0 across about two octaves, centred on 1 kHz
+    let low = 1.0 / (1.0 + (oct * 2.2).exp());
+    let bell = (-(oct * oct) / (2.0 * 1.4 * 1.4)).exp();
+    match focus {
+        1 => low,
+        2 => bell,
+        3 => 1.0 - bell,
+        4 => 1.0 - low,
+        _ => 1.0,
     }
 }
 
@@ -214,11 +234,22 @@ pub struct DeReverb {
     beta: f32,
     floor: f32,
     alpha: f32,
+    /// How much of the reduction each bin gets (Processing Focus).
+    weight: Vec<f32>,
+    /// The fixed gain of the Gain control when Auto Gain is off.
+    manual: f32,
+    auto_gain: bool,
 }
 
 impl DeReverb {
-    pub const PARAMS: &'static [ParamSpec] =
-        &[ParamSpec::new("amount", "Amount", 0.0, 100.0, 50.0, Unit::Percent), ParamSpec::log("rt60", "Decay (RT60)", 0.1, 5.0, 0.8, Unit::Seconds)];
+    pub const PARAMS: &'static [ParamSpec] = &[
+        ParamSpec::new("amount", "Amount", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::log("rt60", "Decay (RT60)", 0.1, 5.0, 0.8, Unit::Seconds),
+        // Processing Focus: all frequencies, lows, mids, lows and highs, highs
+        ParamSpec::choice("focus", "Processing Focus", &["All Frequencies", "Lows", "Mids", "Lows and Highs", "Highs"], 0),
+        ParamSpec::new("auto_gain", "Auto Gain", 0.0, 1.0, 0.0, Unit::Toggle),
+        ParamSpec::new("gain", "Gain", -24.0, 24.0, 0.0, Unit::Decibels),
+    ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
         let n = fft_size(sample_rate);
@@ -240,6 +271,9 @@ impl DeReverb {
             beta: 1.0,
             floor: 1.0,
             alpha: (-(hop as f64) / (sample_rate as f64 * DEREVERB_PSD_TAU)).exp() as f32,
+            weight: vec![1.0; bins],
+            manual: 1.0,
+            auto_gain: false,
         };
         s.apply_params(true);
         s
@@ -253,11 +287,24 @@ impl DeReverb {
         self.decay = (-2.0 * delta * td).exp() as f32;
         self.beta = 1.0 + amount;
         self.floor = db_to_gain(-18.0 * amount);
+        let focus = self.pv.idx("focus");
+        let bin_hz = f64::from(self.sr) / self.n as f64;
+        for (k, w) in self.weight.iter_mut().enumerate() {
+            *w = dereverb_focus_weight(focus, k as f64 * bin_hz) as f32;
+        }
+        self.auto_gain = self.pv.on("auto_gain");
+        self.manual = db_to_gain(self.pv.v("gain"));
     }
 }
 
 impl AudioEffect for DeReverb {
     param_plumbing!("dereverb");
+    /// Where the reduction works and how far it goes (dB): the deepest cut the Amount allows, shaped by the focus.
+    fn response_db(&self, freq: f64) -> Option<f64> {
+        let amount = f64::from(self.pv.v("amount")) / 100.0;
+        let g = 1.0 - dereverb_focus_weight(self.pv.idx("focus"), freq) * (1.0 - f64::from(db_to_gain(-18.0 * amount as f32)));
+        Some(20.0 * g.max(1e-4).log10())
+    }
     fn latency(&self) -> usize {
         self.n
     }
@@ -272,6 +319,7 @@ impl AudioEffect for DeReverb {
         let scale = 1.0 / (n as f32 * 2.0);
         let bins = n / 2 + 1;
         let (states, sg) = (&mut self.state, &mut self.smoothed_gains);
+        let (weight, auto_gain, manual) = (&self.weight, self.auto_gain, self.manual);
         stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::Full }, &mut |ch, _, re, im| {
             let st = &mut states[ch];
             let warm = st.frames >= delay;
@@ -287,6 +335,8 @@ impl AudioEffect for DeReverb {
                 let late = if warm { decay * st.hist[base + k] } else { 0.0 };
                 st.hist[base + k] = st.psd[k];
                 let target = if st.psd[k] > 0.0 { (1.0 - beta * late / st.psd[k]).max(floor) } else { 1.0 };
+                // the focus keeps the reduction to the part of the spectrum it covers
+                let target = 1.0 - weight.get(k).copied().unwrap_or(1.0) * (1.0 - target);
                 let g = &mut st.gains[k];
                 // fast recovery on onsets, slower suppression (less musical noise)
                 let c = if target > *g { 0.8 } else { 0.5 };
@@ -299,9 +349,23 @@ impl AudioEffect for DeReverb {
                 let c = st.gains[(k + 1).min(bins - 1)];
                 sg[k] = 0.25 * a + 0.5 * st.gains[k] + 0.25 * c;
             }
+            // Auto Gain puts back what the reduction took from the programme (the loudness it removed, up to 12 dB);
+            // with it off the Gain control is a plain level
+            let makeup = if auto_gain {
+                let (mut pin, mut pout) = (0.0f32, 0.0f32);
+                for k in 0..bins {
+                    pin += st.psd[k];
+                    pout += st.psd[k] * sg[k] * sg[k];
+                }
+                let want = if pout > 1e-30 && pin.is_finite() && pout.is_finite() { (pin / pout).sqrt().clamp(1.0, 4.0) } else { 1.0 };
+                st.makeup += (want - st.makeup) * 0.2;
+                st.makeup
+            } else {
+                manual
+            };
             for k in 0..bins {
-                re[k] *= sg[k];
-                im[k] *= sg[k];
+                re[k] *= sg[k] * makeup;
+                im[k] *= sg[k] * makeup;
             }
         });
     }
@@ -647,6 +711,46 @@ mod tests {
             let got = tail_ratio(x) - tail_ratio(&y);
             assert!((got - reduction).abs() < 0.5, "{bad}: tail reduction {got} dB after the bad sample, {reduction} dB without");
         }
+    }
+
+    /// The tail's energy against the burst's, and the total energy, after DeReverb with these settings.
+    fn dereverb_run(settings: &[(&str, f32)]) -> f64 {
+        let n = SR as usize * 6;
+        let (x, _, _) = reverberant_bursts(n);
+        let mut fx = DeReverb::new(SR, 1);
+        for (id, v) in settings {
+            fx.set_param(id, *v);
+        }
+        fx.reset();
+        let lat = fx.latency();
+        let mut y = x.clone();
+        fx.process(&mut [&mut y]);
+        let energy = |v: &[f32]| v.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>();
+        let (xe, ye) = (energy(&x[SR as usize..n - lat]), energy(&y[lat + SR as usize..]));
+        10.0 * (ye / xe).log10()
+    }
+
+    #[test]
+    fn dereverb_focus_keeps_the_reduction_to_its_part_of_the_spectrum() {
+        // the burst signal sits in the lows to mids; a focus on the highs leaves nearly all of it alone
+        let all = dereverb_run(&[("amount", 100.0)]);
+        let highs = dereverb_run(&[("amount", 100.0), ("focus", 4.0)]);
+        assert!(all < -0.5, "{all}");
+        assert!(highs > all + 0.3 || highs > -0.2, "all {all} highs {highs}");
+        // the plot's weights: lows shelf, mid bell and its opposite
+        assert!(dereverb_focus_weight(1, 100.0) > 0.9 && dereverb_focus_weight(1, 8000.0) < 0.1);
+        assert!(dereverb_focus_weight(2, 1000.0) > 0.99 && dereverb_focus_weight(2, 20.0) < 0.1);
+        assert!(dereverb_focus_weight(3, 1000.0) < 0.01 && dereverb_focus_weight(3, 8000.0) > 0.7);
+        assert!(dereverb_focus_weight(4, 8000.0) > 0.9 && dereverb_focus_weight(0, 123.0) == 1.0);
+    }
+
+    #[test]
+    fn dereverb_auto_gain_puts_back_loudness_and_manual_gain_is_a_level() {
+        let plain = dereverb_run(&[("amount", 100.0)]);
+        let auto = dereverb_run(&[("amount", 100.0), ("auto_gain", 1.0)]);
+        let plus6 = dereverb_run(&[("amount", 100.0), ("gain", 6.0)]);
+        assert!(auto > plain + 0.3, "auto {auto} plain {plain}");
+        assert!((plus6 - plain - 6.0).abs() < 0.2, "{plus6} {plain}");
     }
 
     #[test]

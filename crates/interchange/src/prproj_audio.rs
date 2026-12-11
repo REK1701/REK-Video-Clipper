@@ -151,11 +151,23 @@ pub(crate) fn plan(display: &str, get: &dyn Fn(&str) -> Option<f64>) -> Option<P
         ),
         "Surround Reverb" => {
             let mix = get("Mix");
+            // The ranges below are the ones Premiere's own Surround Reverb window shows (read off it by the user): Room Size,
+            // Damping LF and HF 10 to 100 %, Pre-Delay 0 to 100 ms, Front and Surround Width 0 to 300 %, the balances
+            // ±100 %, Gain ±18 dB. A stored Damping HF of 0.7 is the 73 % the window shows, and a Gain of 0.6944 is +7 dB.
+            // The input levels' 100 % is stored as 0.564, so their range is taken to run to 177.3 %.
             let mut rules = vec![
-                rule("Center Input Gain", "center_input", Percent),
-                rule("Room Size", "room_size", Percent),
-                rule("Pre-Delay", "predelay", Span(0.0, 200.0)),
-                rule("Damping HF", "damping", Percent),
+                rule("Center Input Gain", "center_input", Span(0.0, 177.3)),
+                rule("LFE Input Gain", "lfe_input", Span(0.0, 177.3)),
+                rule("Room Size", "room_size", Span(10.0, 100.0)),
+                rule("Damping LF", "damping_lf", Span(10.0, 100.0)),
+                rule("Damping HF", "damping", Span(10.0, 100.0)),
+                rule("Pre-Delay", "predelay", Span(0.0, 100.0)),
+                rule("Front Width", "width", Span(0.0, 300.0)),
+                rule("Surround Width", "surround_width", Span(0.0, 300.0)),
+                rule("Center Wet Level", "center_wet", Percent),
+                rule("Left Right Balance", "lr_balance", Span(-100.0, 100.0)),
+                rule("Front Back Balance", "fb_balance", Span(-100.0, 100.0)),
+                rule("Gain", "gain", Span(-18.0, 18.0)),
                 rule("Mix", "wet", Percent),
             ];
             if mix.is_some() {
@@ -266,6 +278,19 @@ mod tests {
         let p = plan("Surround Reverb", &|n| (n == "Mix").then_some(0.12)).unwrap();
         let dry = p.rules.iter().find(|r| r.to == "dry").unwrap();
         assert!((f(dry.conv.apply(0.12)) - 88.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_surround_reverbs_stored_values_are_the_numbers_premieres_window_shows() {
+        // read off Premiere's window: Damping LF 70 %, Damping HF 73 %, Front Width 100 %, Gain +7 dB, Pre-Delay 23 ms
+        let p = plan("Surround Reverb", &|_| Some(0.5)).unwrap();
+        let get = |to: &str, v: f64| f(p.rules.iter().find(|r| r.to == to).unwrap().conv.apply(v));
+        assert!((get("damping_lf", 0.666_666_68) - 70.0).abs() < 1e-3);
+        assert!((get("damping", 0.7) - 73.0).abs() < 1e-3);
+        assert!((get("width", 0.333_333_34) - 100.0).abs() < 1e-3);
+        assert!((get("gain", 0.694_444_4) - 7.0).abs() < 1e-3);
+        assert!((get("predelay", 0.23) - 23.0).abs() < 1e-9);
+        assert!((get("center_input", 0.563_953_5) - 100.0).abs() < 0.1);
     }
 
     #[test]

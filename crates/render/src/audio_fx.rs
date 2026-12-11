@@ -29,6 +29,11 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
 
+/// A float, choice or switch parameter's value (`default` when the effect has none, as in a project saved before it).
+fn scalar(e: &EffectInstance, id: &str, mt: Tick, default: f32) -> f32 {
+    e.param(id).map_or(default, |p| p.scalar_at(mt) as f32)
+}
+
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     Some(match id {
         "amplify" => Mapping { dsp: "amplify", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
@@ -77,10 +82,20 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             dsp: "dehum",
             preroll: |_, _| 0.2,
             apply: |d, e, t| {
-                d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);
+                // the base frequency in hertz (a project from before it held a 50/60 Hz choice under `freq`)
+                let hz = match e.param("base") {
+                    Some(p) => p.scalar_at(t) as f32,
+                    None => 50.0 + 10.0 * e.param("freq").map_or(1.0, |p| p.scalar_at(t)).clamp(0.0, 1.0) as f32,
+                };
+                set_if_changed(d, "base", hz);
                 d.set_param("amount", (1.0 - 10f32.powf(f(e, "gain", t).min(0.0) / 20.0)) * 100.0);
                 set_if_changed(d, "harmonics", f(e, "harmonics", t));
-                set_if_changed(d, "q", f(e, "q", t));
+                // Premiere's Q 60 draws notches about a tenth of the frequency wide, so its Q is read as a sixth of a filter's
+                // (an effect saved before the base frequency existed keeps its own Q)
+                let q = f(e, "q", t);
+                set_if_changed(d, "q", if e.param("base").is_some() { q / 6.0 } else { q });
+                set_if_changed(d, "slope", scalar(e, "slope", t, 0.0));
+                set_if_changed(d, "hum_only", scalar(e, "hum_only", t, 0.0));
             },
         },
         "deesser" => Mapping {
@@ -94,10 +109,14 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         },
         "dereverb" => Mapping {
             dsp: "dereverb",
-            preroll: |e, t| (f(e, "rt60", t) as f64 + 0.3).clamp(0.5, 3.0),
+            // (Auto Gain follows the programme, so it is given a longer run-up to settle in)
+            preroll: |e, t| (f64::from(f(e, "rt60", t)) + 0.3 + if scalar(e, "auto_gain", t, 0.0) >= 0.5 { 1.0 } else { 0.0 }).clamp(0.5, 4.0),
             apply: |d, e, t| {
                 d.set_param("amount", f(e, "amount", t));
                 d.set_param("rt60", f(e, "rt60", t));
+                set_if_changed(d, "focus", scalar(e, "focus", t, 0.0));
+                set_if_changed(d, "auto_gain", scalar(e, "auto_gain", t, 0.0));
+                set_if_changed(d, "gain", scalar(e, "gain", t, 0.0));
             },
         },
         "speech_enhance" => Mapping {
@@ -188,9 +207,20 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             },
             apply: direct,
         },
-        "surround_reverb" => {
-            Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
-        }
+        "surround_reverb" => Mapping {
+            dsp: "surround_reverb",
+            preroll: |e, t| (e.f64_at("decay", t) * f64::from(impulse_decay(e, t)) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0),
+            apply: |d, e, t| {
+                direct(d, e, t);
+                // the impulse sets how long and how early the room answers (Cathedral is the setting the sliders are measured on)
+                set_if_changed(d, "decay", (e.f64_at("decay", t) as f32 * impulse_decay(e, t)).clamp(0.1, 20.0));
+                set_if_changed(d, "early", (e.f64_at("early", t) as f32 * IMPULSE_EARLY[impulse_index(e, t)]).clamp(0.0, 100.0));
+                // Damping LF: more of it takes more of the bass out of the reverb (70 % leaves the low cut as set)
+                let low = e.f64_at("low_cut", t) as f32 * 4f32.powf((scalar(e, "damping_lf", t, 70.0) - 70.0) / 30.0);
+                set_if_changed(d, "low_cut", low.clamp(20.0, 1000.0));
+                set_if_changed(d, "balance", scalar(e, "lr_balance", t, 0.0));
+            },
+        },
         _ => {
             let &(_, dsp, _) = DIRECT.iter().find(|(p, _, _)| *p == id)?;
             Mapping { dsp, preroll: |e, _| direct_preroll(&e.effect), apply: direct }
@@ -233,13 +263,24 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("analog_delay", "analog_delay", 0.0),
     ("multitap_delay", "multitap_delay", 0.0),
     ("convolution_reverb", "convolution_reverb", 0.0),
-    ("surround_reverb", "surround_reverb", 0.0),
 ];
 
 /// Pre-roll of a direct mapping: its own tail, and at least long enough for the DSP's
 /// parameter smoothing (≤ 100 ms) to settle from the defaults to the clip's settings.
 fn direct_preroll(id: &str) -> f64 {
     DIRECT.iter().find(|(p, _, _)| *p == id).map_or(0.0, |d| d.2).max(0.12)
+}
+
+/// How long each Surround Reverb impulse rings, against the Cathedral's, and how strong its early reflections are.
+const IMPULSE_DECAY: [f32; 7] = [0.45 / 3.2, 0.8 / 3.2, 1.9 / 3.2, 1.0, 1.6 / 3.2, 0.3 / 3.2, 0.2 / 3.2];
+const IMPULSE_EARLY: [f32; 7] = [1.4, 1.2, 0.9, 1.0, 0.3, 1.2, 1.5];
+
+fn impulse_index(e: &EffectInstance, t: Tick) -> usize {
+    (scalar(e, "impulse", t, 3.0).max(0.0) as usize).min(6)
+}
+
+fn impulse_decay(e: &EffectInstance, t: Tick) -> f32 {
+    IMPULSE_DECAY[impulse_index(e, t)]
 }
 
 /// Set a DSP parameter only when it changed (keeps parameter-dependent rebuilds — impulse

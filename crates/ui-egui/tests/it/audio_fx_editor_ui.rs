@@ -248,3 +248,87 @@ fn track_fx_editor_from_the_mixer_slot() {
     assert!(d.element("fxEditor.multiband_compressor.savePreset").is_none(), "presets are saved from clip effects");
     d.snapshot("fx-editor-multiband");
 }
+
+#[test]
+fn dehummer_editor_has_the_base_notch_handle_and_premieres_controls() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("dehummer");
+    d.click("effectControls.effect.dehummer.edit");
+    d.frames(3);
+    let ids = d.ids("fxEditor.dehummer.");
+    for id in ["plot", "node.base", "param.base", "param.q", "param.gain", "choice.harmonics", "param.slope", "toggle.hum_only", "power", "presets"] {
+        assert!(ids.iter().any(|i| *i == format!("fxEditor.dehummer.{id}")), "{id} missing from {ids:?}");
+    }
+    // Premiere's defaults: 60 Hz, Q 60, -60 dB, 8 harmonics, 50 % slope
+    assert_eq!(num(&d.clip_param(clip, "dehummer", "base")), 60.0);
+    assert_eq!(num(&d.clip_param(clip, "dehummer", "gain")), -60.0);
+    assert_eq!(num(&d.clip_param(clip, "dehummer", "harmonics")), 8.0);
+    d.snapshot("fx-editor-dehummer");
+    // dragging the handle up makes the notch shallower (and moves it along)
+    d.drag("fxEditor.dehummer.node.base", 40.0, -60.0, 6);
+    assert!(num(&d.clip_param(clip, "dehummer", "gain")) > -60.0);
+    assert!(num(&d.clip_param(clip, "dehummer", "base")) > 60.0);
+    d.click("fxEditor.dehummer.toggle.hum_only");
+    assert!(truthy(&d.clip_param(clip, "dehummer", "hum_only")));
+    // the power switch turns the effect off
+    d.click("fxEditor.dehummer.power");
+    let seq = d.exec("sequence.inspect", json!({}));
+    let it = seq["audio"][0]["items"].as_array().unwrap().iter().find(|i| i["clip"] == json!(clip)).unwrap().clone();
+    let fx = it["effects"].as_array().unwrap().iter().find(|e| e["effect"] == "dehummer").unwrap().clone();
+    assert_eq!(fx["enabled"], json!(false), "{fx}");
+}
+
+#[test]
+fn dereverb_editor_focus_buttons_and_auto_gain() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("dereverb");
+    d.click("effectControls.effect.dereverb.edit");
+    d.frames(3);
+    let ids = d.ids("fxEditor.dereverb.");
+    for id in ["plot", "focus.0", "focus.4", "param.amount", "toggle.auto_gain", "slider.gain", "param.gain"] {
+        assert!(ids.iter().any(|i| *i == format!("fxEditor.dereverb.{id}")), "{id} missing from {ids:?}");
+    }
+    assert_eq!(num(&d.clip_param(clip, "dereverb", "amount")), 40.0);
+    d.click("fxEditor.dereverb.focus.2");
+    assert_eq!(num(&d.clip_param(clip, "dereverb", "focus")), 2.0);
+    d.snapshot("fx-editor-dereverb");
+    d.click("fxEditor.dereverb.toggle.auto_gain");
+    assert!(!truthy(&d.clip_param(clip, "dereverb", "auto_gain")));
+    d.snapshot("fx-editor-dereverb-manual-gain");
+}
+
+#[test]
+fn surround_reverb_editor_has_input_reverb_and_output_panels() {
+    let mut d = Driver::demo();
+    let clip = d.audio_clip_with("surround_reverb");
+    d.click("effectControls.effect.surround_reverb.edit");
+    d.frames(3);
+    let ids = d.ids("fxEditor.surround_reverb.");
+    for id in [
+        "param.center_input",
+        "param.lfe_input",
+        "choice.impulse",
+        "param.room_size",
+        "param.damping_lf",
+        "param.damping",
+        "param.predelay",
+        "param.width",
+        "param.surround_width",
+        "param.center_wet",
+        "param.lr_balance",
+        "param.fb_balance",
+        "param.mix",
+        "param.gain",
+    ] {
+        assert!(ids.iter().any(|i| *i == format!("fxEditor.surround_reverb.{id}")), "{id} missing from {ids:?}");
+    }
+    d.snapshot("fx-editor-surround-reverb");
+    // the Impulse drop-down picks a room by its number
+    d.click("fxEditor.surround_reverb.choice.impulse");
+    d.frames(2);
+    assert_eq!(num(&d.clip_param(clip, "surround_reverb", "impulse")), 3.0, "Cathedral is the default");
+    // the Mix fader moves the wet level up and the dry level down
+    d.drag("fxEditor.surround_reverb.slider.mix", 0.0, 40.0, 5);
+    let (wet, dry) = (num(&d.clip_param(clip, "surround_reverb", "wet")), num(&d.clip_param(clip, "surround_reverb", "dry")));
+    assert!(wet < 100.0 && (wet + dry - 100.0).abs() < 1e-6, "wet {wet} dry {dry}");
+}

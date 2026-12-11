@@ -38,7 +38,7 @@ mod smooth;
 pub mod stretch;
 pub mod sync;
 
-pub use effects::{Category, EffectInfo, create_effect, effect_info, effects};
+pub use effects::{Category, EffectInfo, create_effect, dereverb_focus_weight, effect_info, effects};
 pub use loudness::{LoudnessMeter, normalize_gain_db};
 pub(crate) use smooth::Smoothed;
 

@@ -404,6 +404,9 @@ pub struct SurroundReverb {
     width: Smoothed,
     centre: Smoothed,
     size: Smoothed,
+    /// The reverb's left/right balance (−1 left … 1 right) and the output level.
+    balance: Smoothed,
+    level: Smoothed,
 }
 
 impl SurroundReverb {
@@ -416,9 +419,11 @@ impl SurroundReverb {
         ParamSpec::new("early", "Early Reflections", 0.0, 100.0, 40.0, Unit::Percent),
         ParamSpec::log("low_cut", "Low Frequency Cut", 20.0, 1000.0, 20.0, Unit::Hertz),
         ParamSpec::log("high_cut", "High Frequency Cut", 1000.0, 20000.0, 12000.0, Unit::Hertz),
-        ParamSpec::new("width", "Width", 0.0, 100.0, 100.0, Unit::Percent),
+        ParamSpec::new("width", "Width", 0.0, 300.0, 100.0, Unit::Percent),
         ParamSpec::new("dry", "Dry", 0.0, 100.0, 80.0, Unit::Percent),
         ParamSpec::new("wet", "Wet", 0.0, 100.0, 30.0, Unit::Percent),
+        ParamSpec::new("balance", "Left Right Balance", -100.0, 100.0, 0.0, Unit::Percent),
+        ParamSpec::new("gain", "Gain", -18.0, 18.0, 0.0, Unit::Decibels),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -439,6 +444,8 @@ impl SurroundReverb {
             width: sm(1.0),
             centre: sm(1.0),
             size: sm(1.0),
+            balance: sm(0.0),
+            level: sm(1.0),
         };
         s.apply_params(true);
         s
@@ -455,9 +462,11 @@ impl SurroundReverb {
         self.width.set(self.pv.v("width") / 100.0);
         self.centre.set(self.pv.v("center_input") / 100.0);
         self.size.set(0.5 + self.pv.v("room_size") / 100.0);
+        self.balance.set(self.pv.v("balance") / 100.0);
+        self.level.set(10f32.powf(self.pv.v("gain") / 20.0));
         if snap {
             self.late.reset();
-            for s in [&mut self.dry, &mut self.wet, &mut self.early, &mut self.width, &mut self.centre, &mut self.size] {
+            for s in [&mut self.dry, &mut self.wet, &mut self.early, &mut self.width, &mut self.centre, &mut self.size, &mut self.balance, &mut self.level] {
                 s.snap();
             }
         }
@@ -471,7 +480,7 @@ impl AudioEffect for SurroundReverb {
         self.er.reset();
         self.lc = [OnePole::default(); 2];
         self.hc = [OnePole::default(); 2];
-        for s in [&mut self.dry, &mut self.wet, &mut self.early, &mut self.width, &mut self.centre, &mut self.size] {
+        for s in [&mut self.dry, &mut self.wet, &mut self.early, &mut self.width, &mut self.centre, &mut self.size, &mut self.balance, &mut self.level] {
             s.snap();
         }
     }
@@ -515,11 +524,14 @@ impl AudioEffect for SurroundReverb {
                 }
                 let m = 0.5 * (w[0] + w[1]);
                 let (wl, wr) = (m + width * (w[0] - m), m + width * (w[1] - m));
+                // the balance turns the reverb down on the side it leaves
+                let (balance, level) = (self.balance.tick(), self.level.tick());
+                let (wl, wr) = (wl * (1.0 - balance.max(0.0)), wr * (1.0 + balance.min(0.0)));
                 if nch == 2 {
-                    channels[0][start + i] = dry * channels[0][start + i] + wet * wl;
-                    channels[1][start + i] = dry * channels[1][start + i] + wet * wr;
+                    channels[0][start + i] = level * (dry * channels[0][start + i] + wet * wl);
+                    channels[1][start + i] = level * (dry * channels[1][start + i] + wet * wr);
                 } else {
-                    channels[0][start + i] = dry * channels[0][start + i] + wet * m;
+                    channels[0][start + i] = level * (dry * channels[0][start + i] + wet * m);
                 }
             }
             start += len;

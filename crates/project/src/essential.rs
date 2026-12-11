@@ -427,14 +427,25 @@ impl EssentialSound {
                 push("denoise", r.enabled, &[("amount", f(r.noise.amount * 10.0))]);
             }
             if r.dehum.on {
-                push("dehummer", r.enabled, &[("freq", ParamValue::Choice(u32::from(r.hum_hz == 60))), ("gain", f(-r.dehum.amount * 8.0))]);
+                // (five harmonics, all as deep as the first, with the narrowest notch the effect allows its Q to be)
+                push(
+                    "dehummer",
+                    r.enabled,
+                    &[
+                        ("base", f(if r.hum_hz == 60 { 60.0 } else { 50.0 })),
+                        ("gain", f(-r.dehum.amount * 8.0)),
+                        ("harmonics", f(5.0)),
+                        ("slope", f(0.0)),
+                        ("q", f(100.0)),
+                    ],
+                );
             }
             if r.deess.on {
                 let a = r.deess.amount;
                 push("deesser", r.enabled, &[("threshold", f(-6.0 - a * 1.2)), ("reduction", f(a * 2.4))]);
             }
             if r.reverb.on {
-                push("dereverb", r.enabled, &[("amount", f(r.reverb.amount * 10.0))]);
+                push("dereverb", r.enabled, &[("amount", f(r.reverb.amount * 10.0)), ("auto_gain", ParamValue::Bool(false))]);
             }
         }
         if k.has(Section::Clarity) {

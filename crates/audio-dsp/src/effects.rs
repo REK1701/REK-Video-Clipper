@@ -21,7 +21,7 @@ pub(crate) use declick::ClickRemover;
 pub(crate) use dynamics::Gate;
 pub use dynamics::{Compressor, Limiter};
 pub(crate) use eq::{ParametricEq, SimpleEq};
-pub use essential::DeEsser;
+pub use essential::{DeEsser, dereverb_focus_weight};
 pub(crate) use essential::{DeReverb, SpeechEnhance, StereoWidth};
 pub(crate) use filters::{FftFilter, FullParametricEq, GraphicEq, NotchFilter, ScientificFilter};
 pub(crate) use modulation::{AnalogDelay, ChorusFlanger, Flanger, MultitapDelay, Phaser};

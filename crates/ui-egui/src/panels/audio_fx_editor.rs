@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::theme::Tokens;
 
+mod restore;
+
 /// What an editor window edits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FxTarget {
@@ -34,7 +36,18 @@ pub enum FxTarget {
 
 /// Effects that have a graphical editor.
 pub fn has_editor(effect: &str) -> bool {
-    matches!(effect, "parametric_eq" | "graphic_eq" | "graphic_eq_20" | "graphic_eq_30" | "multiband_compressor" | "dynamics_rack")
+    matches!(
+        effect,
+        "parametric_eq"
+            | "graphic_eq"
+            | "graphic_eq_20"
+            | "graphic_eq_30"
+            | "multiband_compressor"
+            | "dynamics_rack"
+            | "dehummer"
+            | "dereverb"
+            | "surround_reverb"
+    )
 }
 
 /// Open (or raise) the editor for a target.
@@ -107,8 +120,13 @@ impl Ed<'_> {
         }
     }
     fn commit(&mut self, pid: &str, v: f64) {
-        let is_bool = matches!(self.inst.def().and_then(|d| d.param(pid)).map(|p| &p.kind), Some(ParamKind::Bool));
-        let val = if is_bool { json!(v >= 0.5) } else { json!(v) };
+        let kind = self.inst.def().and_then(|d| d.param(pid)).map(|p| &p.kind);
+        // (a choice is sent as its whole number)
+        let val = match kind {
+            Some(ParamKind::Bool) => json!(v >= 0.5),
+            Some(ParamKind::Choice(_)) => json!(v.max(0.0).round() as u64),
+            _ => json!(v),
+        };
         self.acts.push(set_cmd(self.target, pid, val));
         // keep showing the new value until the project catches up this frame
         self.drafts.insert(pid.to_string(), v);
@@ -203,6 +221,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 "parametric_eq" => parametric(ui, &mut ed),
                 "graphic_eq" | "graphic_eq_20" | "graphic_eq_30" => graphic(ui, &mut ed),
                 "multiband_compressor" => multiband(ui, &mut ed),
+                "dehummer" => restore::dehummer(ui, &mut ed),
+                "dereverb" => restore::dereverb(ui, &mut ed),
+                "surround_reverb" => restore::surround_reverb(ui, &mut ed),
                 _ => dynamics(ui, &mut ed),
             }
             ui.separator();
