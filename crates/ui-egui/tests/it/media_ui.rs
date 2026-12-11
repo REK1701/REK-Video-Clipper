@@ -623,3 +623,24 @@ fn replace_footage_from_the_project_panel_menu() {
     d.snapshot("media-replace-footage-after");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An import the file dialog chose that fails says why in the status line, instead of leaving the bin as it was without a
+/// word (a Premiere project refused by the importer looked as if nothing happened).
+#[test]
+fn a_failed_import_from_the_file_dialog_says_why() {
+    let root = tmp_dir("import-fails");
+    let bad = root.join("broken.prproj");
+    std::fs::write(&bad, b"not a project at all").unwrap();
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Start", "fps": 24, "width": 640, "height": 360, "video": 1, "audio": 1})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(4);
+    let chosen = bad.to_string_lossy().into_owned();
+    d.app().hooks.pick_files = Some(Box::new(move |_| vec![chosen.clone()]));
+    let r = d.call("engine.execute", json!({"command": "file.import", "params": {}}));
+    assert_eq!(r["ok"], json!(false), "{r}");
+    d.frames(2);
+    let status = d.app().ui.status.clone();
+    assert!(status.contains("broken.prproj"), "the status line names the file and the reason: {status:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

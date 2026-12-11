@@ -25,6 +25,10 @@ impl FilmcraftApp {
                     }
                     let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
                     let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
+                    // a refused import says why, instead of leaving the bin as it was without a word
+                    if let Err(e) = &r {
+                        app.ui.status = e.clone();
+                    }
                     if let Ok(v) = &r {
                         if let Some(errs) = v.get("errors").and_then(Value::as_array)
                             && !errs.is_empty()
@@ -95,8 +99,9 @@ impl FilmcraftApp {
                 }
                 let r = app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string());
                 // an opened project is for editing, also when it was opened from Import
-                if r.is_ok() {
-                    app.ui.mode = state::Mode::Edit;
+                match &r {
+                    Ok(_) => app.ui.mode = state::Mode::Edit,
+                    Err(e) => app.ui.status = e.clone(),
                 }
                 r
             }),

@@ -268,9 +268,16 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
     Ok(imp.b.finish())
 }
 
-/// A frame rate from "ticks per frame".
+/// A frame rate from "ticks per frame". Premiere stores the rate of variable-rate footage (phones) as it measured it, e.g.
+/// 2118899866 ticks for 119.88 fps, which is no fraction a sequence can hold (its parts must fit 32 bits): such a rate is
+/// taken as the standard rate it is within 0.2 % of, else to the nearest 1/1000 fps.
 fn rate_of(ticks: i64) -> Option<FrameRate> {
-    (ticks > 0).then(|| FrameRate::new(TICKS_PER_SECOND, ticks)).filter(|r| plausible_rate(*r) && r.as_f64() >= 1.0)
+    let exact = (ticks > 0).then(|| FrameRate::new(TICKS_PER_SECOND, ticks)).filter(|r| plausible_rate(*r) && r.as_f64() >= 1.0)?;
+    let fits = |r: FrameRate| r.num <= i64::from(u32::MAX) && r.den <= i64::from(u32::MAX);
+    if fits(exact) {
+        return Some(exact);
+    }
+    Some(FrameRate::from_f64_within(exact.as_f64(), 0.002)).filter(|r| fits(*r) && plausible_rate(*r))
 }
 
 /// A sample rate from "ticks per sample".
@@ -1286,6 +1293,28 @@ mod tests {
 
     /// A title's keys are in its media's time (an hour in): they come in as clip time, and a parameter with keys and no
     /// `IsTimeVarying` flag keeps them.
+    #[test]
+    fn measured_phone_rates_become_rates_a_sequence_can_hold() {
+        // ticks per frame Premiere wrote for variable-rate phone clips
+        for (ticks, want) in [
+            (2_118_899_866, FrameRate::new(120_000, 1001)),
+            (2_118_918_918, FrameRate::new(120_000, 1001)),
+            (8_467_191_533, FrameRate::new(30, 1)),
+            (8_475_650_266, FrameRate::new(30_000, 1001)),
+            (4_237_799_731, FrameRate::new(60_000, 1001)),
+        ] {
+            assert_eq!(rate_of(ticks), Some(want), "{ticks}");
+        }
+        // an off rate with no standard one near it stays close
+        let r = rate_of(1_058_916_499).unwrap();
+        assert!((r.as_f64() - 239.883).abs() < 0.001 && r.num <= i64::from(u32::MAX), "{r:?}");
+        // exact rates are kept exactly
+        assert_eq!(rate_of(8_475_667_200), Some(FrameRate::new(30_000, 1001)));
+        assert_eq!(rate_of(8_475_624_864), Some(FrameRate::new(2_000_000, 66_733)));
+        assert_eq!(rate_of(0), None);
+        assert_eq!(rate_of(-5), None);
+    }
+
     #[test]
     fn a_titles_keyframes_are_clip_time() {
         let hour = 3600 * TICKS_PER_SECOND;

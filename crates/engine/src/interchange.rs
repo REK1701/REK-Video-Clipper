@@ -133,8 +133,10 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     // sequences use are opened now; the rest are only checked to be there, and open when something uses them (opening
     // them all would read the whole media drive).
     let used = (format == Format::Prproj).then(|| used_items(&s.project, &before));
-    let mut linked = 0;
     let mut offline = Vec::new();
+    // the files are opened first and taken into the project in one edit: an edit per file copied the whole project (and
+    // its undo step) once a file, which took minutes and gigabytes on a project of a few hundred sequences
+    let mut opened = Vec::new();
     for (id, mpath) in new_media {
         let file = match s.media.follow(&mpath) {
             Ok(file) => file,
@@ -154,27 +156,35 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
             Some(src) => {
                 let info = src.info().clone();
                 let identity = crate::relink::identity_of(&*s.services, &file).ok();
-                let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
-                s.edit("Link Media", |proj, _| {
-                    if let Some(item) = proj.items.get_mut(&id)
-                        && let ItemKind::Media(m) = &mut item.kind
-                    {
-                        let rate = info.video.as_ref().map(|v| v.frame_rate);
-                        m.info = info.clone();
-                        m.offline = false;
-                        m.identity = identity;
-                        if let (Some(tc), Some(rate)) = (rebase, rate) {
-                            filmcraft_interchange::rebase_source_timecode(proj, id, tc, rate);
-                        }
-                    }
-                    // the picture size is now the file's own: centre the anchors of its clips in it
-                    proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| source.id == id);
-                    Ok(())
-                })?;
-                s.media.insert_file(id, &mpath, src);
-                linked += 1;
+                opened.push((id, mpath, src, info, identity));
             }
             None => offline.push(mpath),
+        }
+    }
+    let linked = opened.len();
+    if !opened.is_empty() {
+        let ids: std::collections::HashSet<ItemId> = opened.iter().map(|o| o.0).collect();
+        s.edit("Link Media", |proj, _| {
+            for (id, _, _, info, identity) in &opened {
+                let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();
+                if let Some(item) = proj.items.get_mut(id)
+                    && let ItemKind::Media(m) = &mut item.kind
+                {
+                    let rate = info.video.as_ref().map(|v| v.frame_rate);
+                    m.info = info.clone();
+                    m.offline = false;
+                    m.identity = *identity;
+                    if let (Some(tc), Some(rate)) = (rebase, rate) {
+                        filmcraft_interchange::rebase_source_timecode(proj, *id, tc, rate);
+                    }
+                }
+            }
+            // the picture sizes are now the files' own: centre the anchors of their clips in them
+            proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| ids.contains(&source.id));
+            Ok(())
+        })?;
+        for (id, mpath, src, _, _) in opened {
+            s.media.insert_file(id, &mpath, src);
         }
     }
     // Media the document names that is not where it says: ask for it, as opening a project does (Link Media searches a
