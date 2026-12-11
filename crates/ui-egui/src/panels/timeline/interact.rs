@@ -1177,6 +1177,10 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             });
             let edge = if p.x - layout.x_of(it.start) < layout.x_of(it.end()) - p.x { "in" } else { "out" };
             let params = json!({"effect": effect, "clip": clip.0, "edge": edge});
+            // An effect dropped on a selected clip goes on every selected clip of its kind (a video effect on the selected
+            // video clips and adjustment layers, an audio effect on the selected audio clips); dropped on a clip that is
+            // not selected it goes on that clip only.
+            let targets = if transition_kind.is_some() { vec![clip] } else { effect_drop_targets(&app.session.state.selection, seq, clip, &effect) };
             if let Some(kind) = transition_kind {
                 if let Ok((_, tr)) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind) {
                     let r = Rect::from_min_max(pos2(layout.x_of(tr.start), row.rect.min.y + 1.0), pos2(layout.x_of(tr.end()), row.rect.max.y - 1.0));
@@ -1196,21 +1200,31 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                     app.auto.add("timeline.transitionDropPreview", r.intersect(layout.content), edge);
                 }
             } else {
-                let r = Rect::from_min_max(pos2(layout.x_of(it.start), row.rect.min.y), pos2(layout.x_of(it.end()), row.rect.max.y));
-                ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0, app.tokens.accent), StrokeKind::Inside);
+                let painter = ui.painter().with_clip_rect(layout.content);
+                for target in &targets {
+                    let Some((tid, it)) = seq.find_item(*target) else { continue };
+                    let Some(row) = layout.rows.iter().find(|r| r.track == tid) else { continue };
+                    let r = Rect::from_min_max(pos2(layout.x_of(it.start), row.rect.min.y), pos2(layout.x_of(it.end()), row.rect.max.y));
+                    painter.rect_stroke(r, 3.0, Stroke::new(2.0, app.tokens.accent), StrokeKind::Inside);
+                    app.auto.add(&format!("timeline.effectDropTarget.{}", target.0), r.intersect(layout.content), "effect drop target");
+                }
             }
             if released {
+                let ids: Vec<u64> = targets.iter().map(|c| c.0).collect();
                 let r = if let Some(name) = effect.strip_prefix("preset:") {
-                    app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
+                    app.session.execute("presets.apply", json!({"preset": name, "clips": ids}))
                 } else if let Some(name) = effect.strip_prefix(crate::panels::LUMETRI_PRESET_PREFIX) {
-                    app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": [clip.0]}))
+                    app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": ids}))
                 } else if transition_kind.is_some() {
                     app.session.execute("effects.apply", params)
                 } else {
-                    app.session.execute("effects.apply", json!({"effect": effect, "clips": [clip.0]}))
+                    app.session.execute("effects.apply", json!({"effect": effect, "clips": ids}))
                 };
                 if let Err(e) = r {
                     app.ui.status = e.to_string();
+                } else if targets.len() > 1 {
+                    // the clips keep their selection, so the next effect can go on all of them too
+                    app.ui.status = tlf!("Applied to {n} clips", n = targets.len());
                 } else {
                     let _ = app.session.execute("timeline.select", json!({"clips": [clip.0]}));
                 }
@@ -1259,4 +1273,27 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         }
     }
     app.auto.add("timeline.tracks", layout.content, "tracks");
+}
+
+/// The clips an effect dropped on `clip` goes on: when `clip` is selected, every selected clip on the kind of track the
+/// effect is for (video effects and Color Grading presets: video tracks; audio effects: audio tracks; an effect preset may
+/// hold both, and puts each of its effects on the clips it fits); else `clip` alone. `clip` stays a target when none of
+/// the selection fits (an audio effect dropped on a video clip goes to its linked audio).
+pub(crate) fn effect_drop_targets(selection: &[ClipId], seq: &filmcraft_project::Sequence, clip: ClipId, effect: &str) -> Vec<ClipId> {
+    if !selection.contains(&clip) || selection.len() < 2 {
+        return vec![clip];
+    }
+    let kind = if effect.starts_with("preset:") {
+        None
+    } else if effect.starts_with(crate::panels::LUMETRI_PRESET_PREFIX) {
+        Some(TrackKind::Video)
+    } else {
+        filmcraft_project::find_effect(effect).map(|d| if d.kind == filmcraft_project::EffectKind::Audio { TrackKind::Audio } else { TrackKind::Video })
+    };
+    let fits = |c: &ClipId| match kind {
+        None => true,
+        Some(k) => seq.find_item(*c).and_then(|(tid, _)| seq.all_tracks().find(|t| t.id == tid)).is_some_and(|t| t.kind == k),
+    };
+    let targets: Vec<ClipId> = selection.iter().copied().filter(|c| seq.find_item(*c).is_some()).filter(fits).collect();
+    if targets.is_empty() { vec![clip] } else { targets }
 }
