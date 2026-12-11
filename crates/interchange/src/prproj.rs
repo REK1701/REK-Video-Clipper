@@ -48,7 +48,7 @@ use crate::common::{
 use crate::fcp7::lumetri_param;
 use crate::xml::{child, child_bool, child_f64, child_i64, child_text, children, elements, path_text};
 use crate::{Error, Format, ImportOptions, Imported, Report, Result};
-use crate::{prproj_lumetri, prproj_mask, prproj_remap, prproj_title};
+use crate::{prproj_audio, prproj_lumetri, prproj_mask, prproj_remap, prproj_title};
 
 /// The most keyframes read for one parameter.
 const MAX_KEYFRAMES: usize = 20_000;
@@ -91,6 +91,11 @@ fn at<'a>(n: N<'a>, path: &[&str]) -> Option<N<'a>> {
         cur = child(cur, p)?;
     }
     Some(cur)
+}
+
+/// The `Component` of an effect: an audio effect (`AudioFilterComponent`) keeps it inside an `AudioComponent`.
+fn comp_of<'a>(c: N<'a>) -> Option<N<'a>> {
+    child(c, "Component").or_else(|| at(c, &["AudioComponent", "Component"]))
 }
 
 /// The objects of the document, by number and by GUID.
@@ -844,7 +849,7 @@ impl<'a> Imp<'a, '_> {
     // -----------------------------------------------------------------------------------------
 
     fn params_of(&self, c: N<'a>) -> Vec<Par<'a>> {
-        let Some(list) = at(c, &["Component", "Params"]) else { return Vec::new() };
+        let Some(list) = comp_of(c).and_then(|k| child(k, "Params")) else { return Vec::new() };
         self.doc
             .list(list)
             .into_iter()
@@ -870,7 +875,7 @@ impl<'a> Imp<'a, '_> {
     }
 
     fn component(&mut self, ti: &mut TrackItem, c: N<'a>, kind: TrackKind, frame: Frame, src: (u32, u32)) {
-        let Some(comp) = child(c, "Component") else { return };
+        let Some(comp) = comp_of(c) else { return };
         let display = child_text(comp, "DisplayName").unwrap_or("");
         let bypass = child_bool(comp, "Bypass").unwrap_or(false);
         let match_name = child_text(c, "MatchName").unwrap_or(display);
@@ -879,15 +884,7 @@ impl<'a> Imp<'a, '_> {
         let (fw, fh) = (f64::from(frame.w), f64::from(frame.h));
         let (sw, sh) = (f64::from(src.0), f64::from(src.1));
         if kind == TrackKind::Audio {
-            // (Channel Volume, the other audio component a clip has, has no equivalent)
-            if display == "Volume" {
-                if let Some(pr) = find("Level").and_then(|p| float_param(p, gain_to_db)) {
-                    set_param(ti, "volume", "level", pr);
-                }
-                if let Some(e) = ti.effect_mut("volume") {
-                    e.enabled = !bypass;
-                }
-            }
+            self.audio_component(ti, display, bypass, &params);
             return;
         }
         match match_name {
@@ -1056,6 +1053,89 @@ impl<'a> Imp<'a, '_> {
             *on = Param::new(ParamValue::Bool(false));
         }
         ti.effects.push(inst);
+    }
+
+    /// An audio effect: Volume and Channel Volume (kept as real gains), the others normalised (see `prproj_audio`).
+    fn audio_component(&mut self, ti: &mut TrackItem, display: &str, bypass: bool, params: &[Par<'a>]) {
+        let find = |name: &str| params.iter().find(|p| p.name.eq_ignore_ascii_case(name));
+        match display {
+            "Volume" => {
+                if let Some(pr) = find("Level").and_then(|p| float_param(p, gain_to_db)) {
+                    set_param(ti, "volume", "level", pr);
+                }
+                if let Some(e) = ti.effect_mut("volume") {
+                    e.enabled = !bypass;
+                }
+            }
+            "Channel Volume" => {
+                for (name, key) in [("Left", "left"), ("Right", "right")] {
+                    if let Some(pr) = find(name).and_then(|p| float_param(p, gain_to_db)) {
+                        set_param(ti, "channel_volume", key, pr);
+                    }
+                }
+                if let Some(e) = ti.effect_mut("channel_volume") {
+                    e.enabled = !bypass;
+                }
+            }
+            _ => self.audio_filter(ti, display, bypass, params),
+        }
+    }
+
+    /// One of Premiere's audio effects as ours, with its settings converted (`prproj_audio`).
+    fn audio_filter(&mut self, ti: &mut TrackItem, display: &str, bypass: bool, params: &[Par<'a>]) {
+        use filmcraft_project::effect::{EffectKind, ParamKind};
+        use prproj_audio::{Applied, Quality};
+        let value = |name: &str| {
+            params
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+                .and_then(|p| value_token(p.first))
+                .and_then(|t| t.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+        };
+        let Some(plan) = prproj_audio::plan(display, &value) else {
+            // an effect of ours with the same name comes in on its defaults, anything else is left out
+            match find_effect_by_name(display).filter(|d| !d.intrinsic && d.kind == EffectKind::Audio) {
+                Some(def) => {
+                    let mut inst = def.instance();
+                    inst.enabled = !bypass;
+                    ti.effects.push(inst);
+                    self.report.warn(format!("audio effect \"{display}\" came in with its default settings (its own could not be read)"));
+                }
+                None => self.report.warn(format!("audio effect \"{display}\" is not supported and was skipped")),
+            }
+            return;
+        };
+        let Some(def) = find_effect(plan.ours) else { return };
+        let mut inst = def.instance();
+        inst.enabled = !bypass;
+        for r in &plan.rules {
+            let (Some(pd), Some(p)) = (def.param(r.to), params.iter().find(|p| p.name.eq_ignore_ascii_case(r.from))) else { continue };
+            let (lo, hi) = match &pd.kind {
+                ParamKind::Float { min, max, .. } => (*min, *max),
+                _ => (f64::MIN, f64::MAX),
+            };
+            let pr = match r.conv.apply(0.0) {
+                Applied::Bool(_) => value_token(p.first)
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .map(|v| Param::new(ParamValue::Bool(matches!(r.conv.apply(v), Applied::Bool(true))))),
+                Applied::Float(_) => float_param(p, |v| match r.conv.apply(v) {
+                    Applied::Float(x) => x.clamp(lo, hi),
+                    Applied::Bool(_) => 0.0,
+                }),
+            };
+            if let Some(pr) = pr {
+                inst.params.insert(r.to.to_string(), pr);
+            }
+        }
+        ti.effects.push(inst);
+        let note = match plan.quality {
+            Quality::Exact => return,
+            Quality::Estimated => format!("audio effect \"{display}\" came in as {}; its settings are estimated from Premiere's stored values", def.name),
+            Quality::Similar => format!("audio effect \"{display}\" has no equal here; it came in as {} with its strength carried over", def.name),
+            Quality::DefaultsOnly => format!("audio effect \"{display}\" came in as {} with its default settings (its own could not be read)", def.name),
+        };
+        self.report.warn(note);
     }
 
     /// An effect we have by name, with the parameters that carry the same name.

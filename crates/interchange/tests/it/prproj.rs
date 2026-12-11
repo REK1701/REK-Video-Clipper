@@ -937,3 +937,76 @@ fn real_project_key_time_domain() {
         println!("KEYS neither: {e}");
     }
 }
+
+/// The sound clip of MINI with the components Premiere 2022 writes for audio: each inside an `AudioComponent`, with its
+/// settings as fractions of their ranges.
+fn with_audio_effects() -> String {
+    let param = |id: u32, name: &str, v: &str| {
+        format!(
+            "<AudioComponentParam ObjectID=\"{id}\" ClassID=\"a714635e\" Version=\"9\"><Name>{name}</Name><StartKeyframe>-91445760000000000,{v},0,0,0,0,0,0</StartKeyframe></AudioComponentParam>\n"
+        )
+    };
+    let effect = |id: u32, name: &str, bypass: bool, params: &[(u32, &str, &str)]| {
+        let refs: String = params.iter().enumerate().map(|(i, (p, _, _))| format!("<Param Index=\"{i}\" ObjectRef=\"{p}\"/>")).collect();
+        let body: String = params.iter().map(|(p, n, v)| param(*p, n, v)).collect();
+        (
+            format!(
+                "<AudioFilterComponent ObjectID=\"{id}\" ClassID=\"d77a90a0\" Version=\"3\"><AudioComponent Version=\"3\"><Component Version=\"6\"><Params Version=\"1\">{refs}</Params><ID>26</ID><DisplayName>{name}</DisplayName><Bypass>{bypass}</Bypass><Intrinsic>false</Intrinsic></Component></AudioComponent></AudioFilterComponent>\n"
+            ),
+            body,
+        )
+    };
+    let list = [
+        effect(
+            201,
+            "Hard Limiter",
+            false,
+            &[(301, "Maximum Amplitude", "0.99"), (302, "Input Boost", "0.70666700601577759"), (303, "Look-Ahead Time", "0.13333301246166229")],
+        ),
+        effect(
+            202,
+            "Graphic Equalizer (10 Bands)",
+            false,
+            &[(304, "Range", "0.29113924503326416"), (305, "EQ Band 1", "0.46428570151329041"), (306, "EQ Band 10", "0.53571426868438721")],
+        ),
+        effect(203, "Studio Reverb", true, &[(307, "Wet Output Level", "0.18279570341110229"), (308, "Decay", "0.51530599594116211")]),
+        effect(204, "Channel Volume", false, &[(309, "Left", "0.17782793939113617"), (310, "Right", "1.")]),
+        effect(205, "Fill Left with Right", false, &[]),
+        effect(206, "Wobbler 9000", false, &[]),
+    ];
+    let chain: String = list.iter().enumerate().map(|(i, _)| format!("<Component Index=\"{}\" ObjectRef=\"{}\"/>", i + 1, 201 + i)).collect();
+    let xml: String = list.iter().map(|(a, b)| format!("{a}{b}")).collect();
+    MINI.replacen(
+        "<Component Index=\"0\" ObjectRef=\"77\"/></Components></ComponentChain></AudioComponentChain>",
+        &format!("<Component Index=\"0\" ObjectRef=\"77\"/>{chain}</Components></ComponentChain></AudioComponentChain>"),
+        1,
+    )
+    .replacen("</PremiereData>", &format!("{xml}</PremiereData>"), 1)
+}
+
+#[test]
+fn audio_effects_come_across_with_estimated_settings() {
+    let (imp, report) = import(with_audio_effects().as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let sound = &seq.audio_tracks[0].items[0];
+    // the limiter: the default ceiling and 1 dB of boost
+    assert!((float(sound, "hard_limiter", "max") + 0.1).abs() < 1e-6);
+    assert!((float(sound, "hard_limiter", "boost") - 1.0).abs() < 1e-3);
+    assert!((float(sound, "hard_limiter", "lookahead") - 7.0).abs() < 1e-3, "a default look-ahead stays the default");
+    // the equalizer: a cut at the bottom and a boost at the top, on a 28 dB span
+    assert!((float(sound, "graphic_eq", "b1") + 1.0).abs() < 1e-3, "{}", float(sound, "graphic_eq", "b1"));
+    assert!((float(sound, "graphic_eq", "b10") - 1.0).abs() < 1e-3);
+    // the reverb is there, switched off as it was
+    assert!(!sound.effect("studio_reverb").unwrap().enabled);
+    assert!((float(sound, "studio_reverb", "wet") - 18.28).abs() < 0.01);
+    assert!((float(sound, "studio_reverb", "decay") - 51.53).abs() < 0.01);
+    // Channel Volume's left is -15 dB
+    assert!((float(sound, "channel_volume", "left") + 15.0).abs() < 1e-3);
+    assert!(float(sound, "channel_volume", "right").abs() < 1e-9);
+    assert!(sound.effect("fill_left").is_some());
+    // the Volume level inside its own wrapper is still read
+    assert!((float(sound, "volume", "level") + 6.0206).abs() < 1e-3);
+    // an effect we have nothing like is named, and the others say they are estimates
+    assert!(report.mentions("Wobbler 9000"), "{report}");
+    assert!(report.mentions("estimated"), "{report}");
+}
