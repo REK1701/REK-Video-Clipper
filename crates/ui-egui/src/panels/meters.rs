@@ -1,6 +1,7 @@
-//! Audio Meters: peak meters of the Mix (dB scale, peak hold) fed by the playing mixer graph, plus the BS.1770 loudness
-//! readout. Under each channel are an M and an S: they mute and solo that channel for listening (`meters.setChannel`); the
-//! meters, the loudness readout and exports keep the whole Mix.
+//! Audio Meters: peak meters of the Mix (dB scale, peak hold) fed by the playing mixer graph, or of the file playing in the
+//! Source monitor (see `source_playback.rs`), plus the
+//! BS.1770 loudness readout. Under each channel are an M and an S: they mute and solo that channel for listening
+//! (`meters.setChannel`); the meters, the loudness readout and exports keep the whole sound.
 
 use egui::{Align2, Rect, pos2, vec2};
 
@@ -181,9 +182,14 @@ fn toggle(ui: &mut egui::Ui, rect: Rect, letter: Option<&str>, on: bool, on_colo
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     // levels of the Mix as it plays (fast attack, 20 dB/s release, peak hold)
-    let st = super::mixer::poll_meters(app, ui).get(&filmcraft_render::mixer::MASTER.0).cloned().unwrap_or_else(|| vec![[-90.0; 2]; 2]);
-    // one bar per channel of the Mix (2, or 6 for a 5.1 Mix)
-    let nch = app.session.active_sequence().map(|q| filmcraft_render::mixer::width_of(q.settings.audio_master)).unwrap_or(2);
+    let mut strips = super::mixer::poll_meters(app, ui);
+    // While the Source monitor plays (and while its bars then fall), the meters show its channels instead of the Mix's.
+    let source =
+        strips.remove(&super::mixer::SOURCE_METER).filter(|m| app.source_playback.clock.playing || (!app.playback.playing && m.iter().any(|c| c[0] > -90.0)));
+    // one bar per channel: of the Source, else of the Mix (2, or 6 for a 5.1 Mix)
+    let mix_channels = || app.session.active_sequence().map(|q| filmcraft_render::mixer::width_of(q.settings.audio_master)).unwrap_or(2);
+    let nch = source.as_ref().map_or_else(mix_channels, Vec::len);
+    let st = source.or_else(|| strips.remove(&filmcraft_render::mixer::MASTER.0)).unwrap_or_else(|| vec![[-90.0; 2]; 2]);
     let names = filmcraft_audio_dsp::channels::Layout::from_channels(nch).names();
     // Premiere: black meter area, scale 0 … −57 dB in 3 dB steps on the right, "dB" at the foot.
     // Loudness readout (BS.1770 / EBU R128) under the bars.
@@ -287,6 +293,53 @@ mod tests {
         })
         .textures_delta
         .clear();
+    }
+
+    /// An output that accepts the stream and never consumes it: playback mixes its first block on start.
+    struct Silent(Option<Box<dyn FnMut(&mut [f32], usize) + Send>>);
+
+    impl crate::AudioOut for Silent {
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn channels(&self) -> usize {
+            2
+        }
+        fn start(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+            self.0 = Some(fill);
+            Ok(48_000)
+        }
+        fn stop(&mut self) {
+            self.0 = None;
+        }
+        fn played_frames(&self) -> Option<u64> {
+            Some(0)
+        }
+    }
+
+    #[test]
+    fn source_playback_moves_the_meters() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut ids: Vec<_> = session.project.items.iter().filter(|(_, i)| i.as_media().is_some_and(|m| m.info.has_audio())).map(|(id, _)| *id).collect();
+        ids.sort();
+        let ctx = egui::Context::default();
+        let loudest = ids.into_iter().find_map(|id| {
+            session.execute("source.open", serde_json::json!({"item": id.0})).ok()?;
+            let mut app = FilmcraftApp::new(std::mem::take(&mut session));
+            app.audio = Some(Box::new(Silent(None)));
+            app.play_source().unwrap();
+            let mut levels = Vec::new();
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                levels = super::super::mixer::poll_meters(&mut app, ui).remove(&super::super::mixer::SOURCE_METER).unwrap_or_default();
+            })
+            .textures_delta
+            .clear();
+            app.stop_source();
+            session = std::mem::take(&mut app.session);
+            levels.iter().map(|c| c[0]).reduce(f32::max).filter(|db| *db > -60.0)
+        });
+        assert!(loudest.is_some(), "a source with sound shows levels as it plays");
     }
 
     const STEREO: [&str; 2] = ["L", "R"];

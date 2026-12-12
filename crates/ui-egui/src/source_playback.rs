@@ -1,5 +1,6 @@
 //! Source-file auditioning. Playback is presentation state: it never edits the project.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use filmcraft_engine::clip_ops::source_view;
@@ -17,6 +18,43 @@ pub struct SourcePlayback {
     shown: Tick,
     range_start: Option<Tick>,
     failure: Arc<Mutex<Option<String>>>,
+    levels: Arc<Mutex<SourceLevels>>,
+}
+
+/// Blocks of levels kept for the meters; far more than playback mixes ahead.
+const MAX_LEVEL_BLOCKS: usize = 256;
+
+/// Peak levels of what Source playback has mixed, one per channel, each block tagged with the output sample it starts at.
+/// Mixing runs ahead of the speakers, so the Audio Meters take a block only once the playhead has reached it.
+#[derive(Default)]
+pub(crate) struct SourceLevels {
+    blocks: VecDeque<(i64, Vec<f32>)>,
+}
+
+impl SourceLevels {
+    fn push(&mut self, at: i64, peaks: Vec<f32>) {
+        if self.blocks.len() >= MAX_LEVEL_BLOCKS {
+            self.blocks.pop_front();
+        }
+        self.blocks.push_back((at, peaks));
+    }
+
+    /// The loudest, channel by channel, of the blocks that have started by sample `now`; they are dropped.
+    fn take(&mut self, now: i64) -> Vec<f32> {
+        let mut out: Vec<f32> = Vec::new();
+        while self.blocks.front().is_some_and(|(at, _)| *at <= now) {
+            let Some((_, peaks)) = self.blocks.pop_front() else { break };
+            out.resize(out.len().max(peaks.len()), 0.0);
+            for (a, b) in out.iter_mut().zip(peaks) {
+                *a = a.max(b);
+            }
+        }
+        out
+    }
+}
+
+fn peaks_of(sound: &filmcraft_frame::AudioBuffer) -> Vec<f32> {
+    sound.channels.iter().map(|c| c.iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect()
 }
 
 impl FilmcraftApp {
@@ -27,6 +65,17 @@ impl FilmcraftApp {
         } else {
             self.play_source()
         }
+    }
+
+    /// Linear peak levels of the Source sound heard since the last call: six for a 5.1 source, else the left and right
+    /// that play. Empty when nothing new has been heard.
+    pub(crate) fn take_source_levels(&mut self) -> Vec<f32> {
+        if !self.source_playback.clock.playing || !self.source_playback.clock.audio_clock {
+            return Vec::new();
+        }
+        let Some(sr) = self.audio.as_ref().map(|a| a.sample_rate()).filter(|sr| *sr > 0) else { return Vec::new() };
+        let now = self.session.state.source_playhead.to_units_floor(i64::from(sr));
+        self.source_playback.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(now)
     }
 
     pub fn play_source(&mut self) -> Result<(), String> {
@@ -147,6 +196,10 @@ impl FilmcraftApp {
         // A seek gets its own failure slot: a late callback from the old stream cannot stop it.
         self.source_playback.failure = Arc::new(Mutex::new(None));
         let failure = self.source_playback.failure.clone();
+        self.source_playback.levels = Arc::default();
+        let levels = self.source_playback.levels.clone();
+        // the Audio Meters' M and S (listen to some channels only) apply to the Source too
+        let live = self.session.previews.live.clone();
         let end = self
             .source_playback
             .clock
@@ -164,7 +217,19 @@ impl FilmcraftApp {
                     if !channels.is_empty() {
                         sound.channels = channels.iter().filter_map(|c| sound.channels.get(usize::from(*c)).cloned()).collect();
                     }
-                    let sound = filmcraft_render::audio::to_layout(sound, filmcraft_audio_dsp::channels::Layout::Stereo, mixdown);
+                    // meters take the whole sound, before M and S: a 5.1 source shows its six channels
+                    let surround = sound.channels.len() == 6;
+                    let mut peaks = Vec::new();
+                    if surround {
+                        peaks = peaks_of(&sound);
+                        live.apply_monitor(&mut sound);
+                    }
+                    let mut sound = filmcraft_render::audio::to_layout(sound, filmcraft_audio_dsp::channels::Layout::Stereo, mixdown);
+                    if !surround {
+                        peaks = peaks_of(&sound);
+                        live.apply_monitor(&mut sound);
+                    }
+                    levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(cursor, peaks);
                     let Some(left) = sound.channels.first() else { return };
                     let right = sound.channels.get(1).unwrap_or(left);
                     filmcraft_engine::settings::map_output(left, right, buf, ch, map);

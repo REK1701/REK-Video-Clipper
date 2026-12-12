@@ -86,6 +86,8 @@ fn db_text(db: f64) -> String {
 
 /// Meter key of the recording input (Meter Input(s) Only).
 pub const INPUT_METER: u64 = u64::MAX - 1;
+/// Meter key of what plays in the Source monitor.
+pub const SOURCE_METER: u64 = u64::MAX - 2;
 
 /// Per-strip meter state, `strip id → [level, peak]` per channel (dBFS; 2 channels, or 6 for 5.1
 /// strips), fed by the playing mix ([`filmcraft_render::mixer::LiveMix`]) with fast attack and a
@@ -104,8 +106,12 @@ pub fn poll_meters(app: &mut FilmcraftApp, ui: &egui::Ui) -> HashMap<u64, Vec<[f
     if !input.is_empty() {
         fresh.push((INPUT_METER, input));
     }
+    let source = app.take_source_levels();
+    if !source.is_empty() {
+        fresh.push((SOURCE_METER, source));
+    }
     // scrubbing plays through the same mixer, so its grains move the meters too
-    let live = app.playback.playing || app.session.voiceover.recording() || app.scrub.is_open();
+    let live = app.playback.playing || app.source_playback.clock.playing || app.session.voiceover.recording() || app.scrub.is_open();
     // Once stopped, bars and peak holds drop within a quarter second instead of easing down for
     // seconds, which read as audio still playing.
     let (level_fall, peak_fall) = if live { (20.0, 6.0) } else { (360.0, 360.0) };
