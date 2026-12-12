@@ -1,65 +1,52 @@
-# Putting REK Video Clipper on GitHub (a fork of FilmCraft) and publishing updates
+# Putting REK Video Clipper on GitHub and publishing updates
 
-REK Video Clipper started from FilmCraft (MIT or Apache-2.0) and is its own product now. This is how to give it a
-GitHub home of its own, and how releases reach a friend's copy of the app.
+REK Video Clipper started from FilmCraft (MIT or Apache-2.0) and is its own product now. This is how it has a GitHub home
+of its own, and how releases reach a friend's copy of the app.
 
-Nothing here has been done yet: no remote is set, nothing has been pushed.
+State (2026-12-11): the repository `REK1701/REK-Video-Clipper` exists (public, empty); this folder's commit emails are
+rewritten to the GitHub no-reply address; `UPDATE_REPO` names the repository. The first push is still to do (section 3).
 
-## 1. Make the repository
+## 1. The repository
 
-1. Sign in to GitHub. Open `https://github.com/storytold/filmcraft` and click **Fork** (top right).
-   - Owner: your account. Repository name: `rek-video-clipper` (a fork can be renamed at any time).
-   - Leave "Copy the main branch only" ticked.
-2. In the fork: **Settings ▸ General ▸ Repository name** to rename it if you did not on creation.
-3. **Visibility.** A fork of a public repository is public, and GitHub does not let you make it private. Two ways round it:
-   - Keep it public. Then the source is public too (it is MIT or Apache-2.0 licensed, so that is allowed).
-   - Or make a brand-new, empty repository (**New repository**, no README) instead of forking. It can be private, and
-     the updater can still read releases from it only if it is public, so a private source repository needs a separate
-     public one just for releases (section 4). A fork gains nothing for you, since nothing goes back to FilmCraft.
+It is a new, empty repository, not a fork. A fork would copy FilmCraft's history, which this folder's history does not
+share, and nothing is meant to go back to FilmCraft. It is public: the updater reads releases without signing in, and a
+fork of a public repository could not be private anyway.
 
-## 2. Before the first push
+## 2. Before the first push (done)
 
-- **Your email.** Every commit carries the email address you committed with, which becomes public. To use GitHub's no-reply
-  address instead: GitHub ▸ Settings ▸ Emails ▸ "Keep my email addresses private", copy the
-  `<id>+<name>@users.noreply.github.com` address, then set it for new commits:
-
-  ```powershell
-  git config user.email "<id>+<name>@users.noreply.github.com"
-  ```
-
-  Old commits keep the old address unless the history is rewritten (ask, and I will do it for you).
+- **Your email.** Every commit carries the email address it was made with, and a public repository shows it. The 268
+  commits that had the real address were rewritten to the GitHub no-reply address
+  (`<id>+<name>@users.noreply.github.com`), and `git config user.email` here is set to it for new commits.
+  A backup of the old history is `Installer Build Files\git backup\before-email-rewrite-2026-12-11.bundle`. It still has
+  the real address, so keep it private and never push it.
+- **Only `main` was rewritten.** The `upstream*` and `sync-*` branches and the `rek-*` tags still point at the old
+  commits, which carry the real address. Do not push them (`git push origin main` pushes `main` alone; never use
+  `--all` or `--tags`).
 - **Check what would go up.** `git status` should show nothing under `Installer`, `Installer Build Files`, `target`,
-  `target-agent`, `plan` or any `.gguf` / model / media file. They are in `.gitignore`; confirm it with
-  `git status --ignored | more`.
+  `target-agent`, `plan` or any `.gguf` / model / media file. They are in `.gitignore`.
+- **GitHub's own safety net.** Settings ▸ Emails ▸ "Block command line pushes that expose my email" makes GitHub refuse a
+  push that has your real address in it.
 - **Licence files stay.** Keep `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` and `ATTRIBUTION.md` as they are.
 - **Assets.** Every image, preset and texture needs an open licence and an entry in `ATTRIBUTION.md`
   (`cargo xtask assets` checks this).
 
 ## 3. Connect this folder and push
 
-From `K:\Programs\REK Video Clipper` (use your own account and repository name):
+From `K:\Programs\REK Video Clipper`:
 
 ```powershell
-git remote add origin https://github.com/<your-account>/rek-video-clipper.git
+git remote add origin https://github.com/REK1701/REK-Video-Clipper.git
 git push -u origin main
 ```
 
-If you forked, the fork already has FilmCraft's history on `main` and this folder's history is unrelated to it, so the
-first push is refused. Because the fork is yours and nothing is meant to go back to FilmCraft, replace its `main`:
-
-```powershell
-git push --force-with-lease -u origin main
-```
-
-(`--force-with-lease` refuses if the fork's `main` changed since you last looked.) Then in GitHub ▸ Settings ▸
-Branches, make `main` the default branch. The `upstream*` and `sync-*` branches here are local notes of FilmCraft
-versions; push them only if you want them public.
+GitHub may open a browser window to sign in the first time. The push sends the whole history of `main` (about 300
+commits).
 
 ## 4. Where updates are published
 
-The app asks the repository named in `crates/ui-egui/src/updates_ui.rs` (`UPDATE_REPO`, currently empty) for its newest
-GitHub **Release**. Set it to `<your-account>/rek-video-clipper` (or a releases-only repository) and rebuild. The
-repository the updates come from must be **public**, or the app cannot read it.
+The app asks the repository named in `crates/ui-egui/src/updates_ui.rs` (`UPDATE_REPO`, now `REK1701/REK-Video-Clipper`) for its
+newest GitHub **Release**. The repository the updates come from must be **public**, or the app cannot read it. A setup
+built before `UPDATE_REPO` was set does not check for updates, so rebuild once.
 
 The app only compares the release's version number with its own; it does not need any particular file attached to
 notice a newer release. Each release:

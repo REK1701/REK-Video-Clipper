@@ -1,7 +1,7 @@
 //! Software updates, background check at startup, and startup prompt modal.
 //!
-//! The check reads the newest release of REK Video Clipper's own GitHub repository ([`UPDATE_REPO`]). Until that is
-//! filled in the app has no release feed: the check at start stays off and Help ▸ Check for Updates says so.
+//! The check reads the newest release of REK Video Clipper's own GitHub repository ([`UPDATE_REPO`]). If that were
+//! empty the app would have no release feed: the check at start stays off and Help ▸ Check for Updates says so.
 //!
 //! On Windows the library installs an update by itself only for a program and an installer that are both code-signed
 //! by the same publisher; for an unsigned build it offers the release page instead (the prompt's Download button).
@@ -10,9 +10,9 @@ use serde_json::Value;
 
 use crate::FilmcraftApp;
 
-/// The GitHub `owner/repo` whose releases hold this app's updates (`rek-video-clipper-<version>-windows-x64.msi`).
-/// Empty until the repository exists: set it here and nowhere else.
-pub const UPDATE_REPO: &str = "";
+/// The GitHub `owner/repo` whose releases hold this app's updates. The repository must be public so the app can read
+/// it. Set it here and nowhere else.
+pub const UPDATE_REPO: &str = "REK1701/REK-Video-Clipper";
 
 /// This product, as its releases and installers know it.
 #[cfg(not(target_arch = "wasm32"))]
