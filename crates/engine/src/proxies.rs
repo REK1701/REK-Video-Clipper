@@ -294,18 +294,27 @@ pub(crate) fn items_param(s: &Session, p: &Value) -> Vec<ItemId> {
 }
 
 /// Start a background transcode job over `work` (item, output path, preset). Returns the job id.
+/// What to say about the files a media job could not do, naming the first few.
+fn failure_summary(failed: &[String], total: usize) -> Option<String> {
+    const NAMED: usize = 5;
+    if failed.is_empty() {
+        return None;
+    }
+    let mut text = format!("{} of {total} file(s) could not be done: {}", failed.len(), failed.iter().take(NAMED).cloned().collect::<Vec<_>>().join("; "));
+    if failed.len() > NAMED {
+        text.push_str(&format!("; and {} more", failed.len() - NAMED));
+    }
+    Some(text)
+}
+
 fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, &'static Preset)>, on_done: OnDone, wait: bool) -> Result<u64> {
     let mut tasks = Vec::new();
     let mut total = 0;
     let items: Vec<ItemId> = work.iter().map(|w| w.0).collect();
     for (item, output, pr) in work {
         let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.createProxies", format!("item {} is not file media", item.0)))?;
-        let src = s.media.full_res_source(&s.project, item, &*s.services).ok_or_else(|| EngineError::Other(format!("{name}: no source")))?;
-        if s.media.offline_status(item).is_some() {
-            return Err(EngineError::Other(format!("{name} is offline; link it first")));
-        }
         total += frame_count(&clip, None);
-        tasks.push((item, clip, name, src, output, pr));
+        tasks.push((item, clip, name, output, pr));
     }
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
     let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
@@ -329,30 +338,46 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         ticket.wait(&prog.cancel);
         let t0 = web_time::Instant::now();
         let mut bytes = 0;
-        let mut err = None;
+        let mut cancelled = false;
+        // files that could not be done, with why: one bad file does not stop the others
+        let mut failed: Vec<String> = Vec::new();
         let n = tasks.len();
-        for (k, (item, clip, name, src, mut output, pr)) in tasks.into_iter().enumerate() {
+        for (k, (item, clip, name, mut output, pr)) in tasks.into_iter().enumerate() {
             if prog.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                err = Some("cancelled".to_string());
+                cancelled = true;
                 break;
             }
             *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = format!("{name} ({} of {n})", k + 1);
             let out = output.path().to_string_lossy().into_owned();
             // its own copy of the file, opened here rather than on the main thread, so the
-            // monitors keep their decoder
-            let src = pool.own_source(&project, item, &*services).unwrap_or(src);
+            // monitors keep their decoder and opening hundreds of files does not stop the app
+            let Some(src) = pool.own_source(&project, item, &*services).or_else(|| pool.full_res_source(&project, item, &*services)) else {
+                failed.push(format!("{name}: cannot be opened"));
+                continue;
+            };
+            // a file that does not open, or frames that do not decode, render as the offline slate:
+            // a proxy of that would be worse than none
+            if let Some(o) = pool.offline_status(item) {
+                failed.push(format!("{name}: {}", o.error));
+                continue;
+            }
             match transcode_with_file(&clip, &name, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
-                Ok(r) => {
-                    bytes += r.bytes;
-                    output.preserve();
-                    outs.lock().unwrap_or_else(|e| e.into_inner()).push((item, out));
-                }
-                Err(e) => {
-                    err = Some(format!("{name}: {e}"));
+                Ok(r) => match pool.offline_status(item) {
+                    Some(o) => failed.push(format!("{name}: {}", o.error)),
+                    None => {
+                        bytes += r.bytes;
+                        output.preserve();
+                        outs.lock().unwrap_or_else(|e| e.into_inner()).push((item, out));
+                    }
+                },
+                Err(_) if prog.cancel.load(std::sync::atomic::Ordering::Relaxed) => {
+                    cancelled = true;
                     break;
                 }
+                Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
+        let err = if cancelled { Some("cancelled".to_string()) } else { failure_summary(&failed, n) };
         let secs = t0.elapsed().as_secs_f64();
         let frames = prog.done.load(std::sync::atomic::Ordering::Relaxed);
         let r = match err {
@@ -366,7 +391,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             Ok(_) => format!("Done in {secs:.1}s"),
             Err(e) => e.clone(),
         };
-        prog.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        prog.finished.store(true, std::sync::atomic::Ordering::Release);
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
@@ -384,21 +409,29 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
 /// Apply the outputs of finished media jobs (attach proxies, switch to transcodes).
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
-    let finished: Vec<usize> = s
-        .media_jobs
-        .iter()
-        .enumerate()
-        .filter(|(_, pj)| s.jobs.iter().find(|j| j.id == pj.job).is_none_or(|j| j.progress.finished.load(Ordering::Relaxed)))
-        .map(|(i, _)| i)
-        .collect();
-    for i in finished.into_iter().rev() {
-        let pj = s.media_jobs.remove(i);
-        let outs = std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut index = 0;
+    while let Some(pj) = s.media_jobs.get(index) {
+        let (id, on_done) = (pj.job, pj.on_done);
+        let job = s.jobs.iter().find(|j| j.id == id);
+        // read before the outputs are taken, so none written in between is left behind
+        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Acquire));
+        let error = job.filter(|_| finished).and_then(|j| j.progress.error.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        // a proxy is attached as soon as it is made; replacing media waits for the whole job
+        let outs =
+            if finished || on_done == OnDone::AttachProxies { std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner())) } else { Vec::new() };
+        if finished {
+            s.media_jobs.remove(index);
+        } else {
+            index += 1;
+        }
+        if let Some(e) = error.filter(|e| e != "cancelled") {
+            s.error_toast("job", e);
+        }
         if outs.is_empty() {
             continue;
         }
-        let r = match pj.on_done {
-            OnDone::AttachProxies => attach(s, &outs, false).map(|_| ()),
+        let r = match on_done {
+            OnDone::AttachProxies => attach_made(s, id, &outs),
             OnDone::ReplaceMedia => replace_media(s, &outs),
             OnDone::Nothing => Ok(()),
         };
@@ -406,6 +439,29 @@ pub fn poll(s: &mut Session) {
             s.error_toast("job", e.to_string());
         }
     }
+}
+
+/// Attach what a proxy job has made so far. The job's attachments share one undo step while nothing else is edited in
+/// between; a proxy that fails the check is reported and the others are still attached.
+fn attach_made(s: &mut Session, job: u64, pairs: &[(ItemId, String)]) -> Result<()> {
+    let mut good = Vec::new();
+    for (i, p) in pairs {
+        match check_proxy(s, *i, p) {
+            Ok(()) => good.push((*i, p.clone())),
+            Err(e) => s.error_toast("proxy", e.to_string()),
+        }
+    }
+    if good.is_empty() {
+        return Ok(());
+    }
+    s.edit_merged("Attach Proxies", &format!("proxy-job-{job}"), |proj, _| {
+        for (i, p) in &good {
+            if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
+                m.proxy = Some(MediaRef::File { path: p.clone() });
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Check a proxy file against its clip: duration within one frame, same frame rate.
@@ -494,6 +550,10 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
             skipped.push(json!({"item": i.0, "reason": format!("{name} has no video to proxy")}));
             continue;
         }
+        if clip.offline || s.media.offline_status(i).is_some() {
+            skipped.push(json!({"item": i.0, "reason": format!("{name} is offline; link it first")}));
+            continue;
+        }
         let path = match s.media.follow(&path) {
             Ok(file) => file,
             Err(why) => {
@@ -529,13 +589,21 @@ pub struct TimelineVideos {
     pub encoding: usize,
     /// Left out: offline.
     pub offline: usize,
+    /// Left out: it has transparency (an overlay), which no proxy format here keeps.
+    pub transparent: usize,
 }
 
 impl TimelineVideos {
     /// How many video files the timeline uses.
     pub fn total(&self) -> usize {
-        self.without_proxy.len() + self.with_proxy.len() + self.encoding + self.offline
+        self.without_proxy.len() + self.with_proxy.len() + self.encoding + self.offline + self.transparent
     }
+}
+
+/// Whether the picture is shown with transparency. A proxy (ProRes 422 or H.264) would drop it, and an overlay would
+/// then cover what is under it.
+fn shows_alpha(m: &MediaClip) -> bool {
+    !m.interpret.ignore_alpha && m.info.video.as_ref().is_some_and(|v| v.has_alpha)
 }
 
 pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
@@ -569,6 +637,8 @@ pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
             found.encoding += 1;
         } else if m.proxy.is_some() {
             found.with_proxy.push(id);
+        } else if shows_alpha(m) {
+            found.transparent += 1;
         } else {
             found.without_proxy.push(id);
         }
@@ -598,7 +668,7 @@ pub fn create_for_timeline(s: &mut Session, p: &Value) -> Result<Value> {
         items.extend(videos.with_proxy.iter().map(|i| i.0));
     }
     let kept = if replace { 0 } else { videos.with_proxy.len() };
-    let mut out = json!({"job": null, "preset": pr.id, "outputs": [], "keptExisting": kept, "encoding": videos.encoding, "offline": videos.offline});
+    let mut out = json!({"job": null, "preset": pr.id, "outputs": [], "keptExisting": kept, "encoding": videos.encoding, "offline": videos.offline, "transparent": videos.transparent});
     if items.is_empty() {
         return Ok(out);
     }
@@ -637,7 +707,8 @@ pub fn auto_sweep(s: &mut Session) -> Option<u64> {
         }
         let Some(m) = item.as_media() else { continue };
         let MediaRef::File { path } = &m.media else { continue };
-        if m.proxy.is_some() || m.info.kind != MediaKind::Movie || m.info.video.is_none() || m.offline || s.media.offline_status(id).is_some() {
+        if m.proxy.is_some() || m.info.kind != MediaKind::Movie || m.info.video.is_none() || m.offline || s.media.offline_status(id).is_some() || shows_alpha(m)
+        {
             continue;
         }
         // proxies are not proxied

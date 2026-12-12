@@ -553,3 +553,77 @@ fn timeline_proxies_cover_only_the_videos_on_the_timeline_and_keep_or_replace_ol
     assert!(std::path::Path::new(&old).is_file(), "the old proxy file is not deleted");
     assert!(!root.join("Proxies").join("c_Proxy.mp4").exists(), "a file that is on no timeline gets no proxy");
 }
+
+#[test]
+fn one_unreadable_file_does_not_stop_the_other_proxies() {
+    let root = tmp_dir("proxy-bad-file");
+    let (a, b, c) = (root.join("a.mov"), root.join("b.mov"), root.join("c.mov"));
+    for path in [&a, &b, &c] {
+        make_movie(path, DemoScene::OceanSunset, W, H, 12);
+    }
+    let (mut s, items, _) = session_with(&[&a, &b, &c]);
+    // the middle file is no longer a movie (a project file imported as one, say); nothing has opened it yet
+    std::fs::write(&b, b"not a movie at all").unwrap();
+    s.media = Default::default();
+    let r = s.execute("sequence.createProxies", json!({"preset": "h264_quarter", "wait": true})).unwrap();
+    assert_eq!(r["outputs"].as_array().unwrap().len(), 3, "{r}");
+    let proxy_of = |s: &Session, i: usize| s.project.item(items[i]).unwrap().as_media().unwrap().proxy.clone();
+    assert!(proxy_of(&s, 0).is_some() && proxy_of(&s, 2).is_some(), "the good files got their proxies");
+    assert!(proxy_of(&s, 1).is_none());
+    assert!(!root.join("Proxies").join("b_Proxy.mp4").exists(), "no proxy of an offline picture is left");
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    assert!(jobs.to_string().contains("1 of 3 file(s) could not be done: b.mov"), "{jobs}");
+
+    // the next run leaves it out instead of failing
+    let r = s.execute("sequence.createProxies", json!({"preset": "h264_quarter", "wait": true})).unwrap();
+    assert_eq!((r["job"].clone(), r["offline"].clone()), (json!(null), json!(1)), "{r}");
+}
+
+#[test]
+fn each_proxy_is_attached_as_it_is_made_in_one_undo_step() {
+    let root = tmp_dir("proxy-as-made");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    for path in [&a, &b] {
+        make_movie(path, DemoScene::OceanSunset, W, H, 12);
+    }
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    // the outputs of a job that is still running: the first file done, then the second
+    for path in [&a, &b] {
+        let copy = root.join(format!("{}-proxy.mov", path.file_stem().unwrap().to_string_lossy()));
+        std::fs::copy(path, copy).unwrap();
+    }
+    let outputs: std::sync::Arc<std::sync::Mutex<Vec<(filmcraft_project::ItemId, String)>>> = Default::default();
+    let job = crate::Job { id: 7, label: "Create Proxies".into(), progress: Default::default(), result: Default::default() };
+    s.jobs.push(job.clone());
+    s.media_jobs.push(crate::proxies::PendingJob { job: 7, on_done: crate::proxies::OnDone::AttachProxies, items: items.clone(), outputs: outputs.clone() });
+    let steps = s.history.undo.len();
+    let attached = |s: &Session| items.iter().filter(|i| s.project.item(**i).unwrap().as_media().unwrap().proxy.is_some()).count();
+    for (k, name) in ["a-proxy.mov", "b-proxy.mov"].iter().enumerate() {
+        outputs.lock().unwrap().push((items[k], root.join(name).to_string_lossy().into_owned()));
+        crate::proxies::poll(&mut s);
+        assert_eq!(attached(&s), k + 1);
+        assert_eq!(s.media_jobs.len(), 1, "still running");
+    }
+    assert_eq!(s.history.undo.len(), steps + 1, "one undo step for the whole job");
+    job.progress.finished.store(true, std::sync::atomic::Ordering::Release);
+    crate::proxies::poll(&mut s);
+    assert!(s.media_jobs.is_empty());
+}
+
+#[test]
+fn transparent_video_gets_no_timeline_or_auto_proxy() {
+    let root = tmp_dir("proxy-alpha");
+    let (a, b) = (root.join("a.mov"), root.join("overlay.mov"));
+    for path in [&a, &b] {
+        make_movie(path, DemoScene::OceanSunset, W, H, 12);
+    }
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    let mut p = (*s.project).clone();
+    p.item_mut(items[1]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap().has_alpha = true;
+    s.project = std::sync::Arc::new(p);
+    let r = s.execute("sequence.createProxies", json!({"preset": "h264_quarter", "wait": true})).unwrap();
+    assert_eq!((r["outputs"].as_array().unwrap().len(), r["transparent"].clone()), (1, json!(1)), "{r}");
+    s.execute("media.autoProxy", json!({"enabled": true})).unwrap();
+    assert!(!root.join("Proxies").join("overlay_Proxy.mp4").exists());
+    assert!(s.project.item(items[1]).unwrap().as_media().unwrap().proxy.is_none());
+}

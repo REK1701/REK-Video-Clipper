@@ -445,7 +445,7 @@ fn open_timeline_proxies(app: &mut FilmcraftApp, sequence: Option<u64>) -> Resul
     if items.is_empty() {
         return Err(match videos.total() {
             0 => tl!("There are no video files on this timeline.").into(),
-            _ => tl!("The videos on this timeline are offline or already being encoded.").into(),
+            _ => tl!("The videos on this timeline are offline, already being encoded, or have transparency a proxy would lose.").into(),
         });
     }
     let preset = filmcraft_engine::proxies::auto_preset(&app.session.prefs.media).id.into();
@@ -571,7 +571,11 @@ fn create_proxies(app: &mut FilmcraftApp, ctx: &egui::Context) {
         };
         match app.session.execute(command, p) {
             Ok(v) => app.ui.status = tlf!("Creating {n} proxy file(s)…", n = v["outputs"].as_array().map_or(0, Vec::len)),
-            Err(e) => app.ui.status = e.to_string(),
+            // a pop-up as well: the status line alone is easy to miss, and then nothing seems to happen
+            Err(e) => {
+                app.ui.status = e.to_string();
+                app.session.error_toast("proxy", e.to_string());
+            }
         }
         keep = false;
     }
