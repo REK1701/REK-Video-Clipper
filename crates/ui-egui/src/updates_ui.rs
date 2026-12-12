@@ -41,6 +41,7 @@ type Answer = Result<Option<craft_update::Release>, String>;
 #[cfg(not(target_arch = "wasm32"))]
 type Source = Arc<dyn Fn() -> Answer + Send + Sync>;
 
+#[derive(Default)]
 pub(crate) struct Runtime {
     /// The check running now, if any.
     #[cfg(not(target_arch = "wasm32"))]
@@ -68,31 +69,6 @@ pub(crate) struct Runtime {
     repaint: Option<egui::Context>,
     pub(crate) manual_window_open: bool,
     pub(crate) status_message: Option<String>,
-}
-
-impl Default for Runtime {
-    fn default() -> Self {
-        Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            check: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            source: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            startup_check: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            started: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            check_requested: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            requested: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            prompt: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            repaint: None,
-            manual_window_open: false,
-            status_message: None,
-        }
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
