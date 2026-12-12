@@ -275,6 +275,14 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         actions.push(("sequence.open".into(), json!({"item": id.0})));
         ui.close();
     }
+    if matches!(kind, ItemKind::Sequence(_)) {
+        let b = ui.button(tl!("Create Proxies…")).on_hover_text(tl!("Make proxies of the videos on this timeline only"));
+        app.auto.add("project.itemMenu.createTimelineProxies", b.rect, "Create Proxies…");
+        if b.clicked() {
+            actions.push(("sequence.createProxies".into(), json!({"sequence": id.0})));
+            ui.close();
+        }
+    }
     if ui.button(tl!("New Sequence From Clip")).clicked() {
         actions.push(("file.newSequenceFromClip".into(), json!({"items": group})));
         ui.close();

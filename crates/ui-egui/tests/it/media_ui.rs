@@ -469,6 +469,56 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Create Proxies for a timeline: the Timeline's button asks about the proxies already there, then which kind to make.
+#[test]
+fn timeline_create_proxies_asks_before_replacing() {
+    let root = tmp_dir("timeline-proxies");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::OceanSunset, 320, 180, 12);
+    make_movie(&b, DemoScene::OceanSunset, 320, 180, 12);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [a.to_string_lossy(), b.to_string_lossy()]})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    s.execute("file.newSequenceFromClip", json!({"items": items})).unwrap();
+    s.execute("media.createProxies", json!({"items": [items[0]], "preset": "prores_proxy_half", "wait": true})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    d.snapshot("media-timeline-button");
+    let proxies = |d: &mut Driver| d.app().session.project.items.values().filter_map(|i| i.as_media().and_then(|m| m.proxy.clone())).collect::<Vec<_>>();
+    let before = proxies(&mut d);
+    assert_eq!(before.len(), 1);
+
+    d.click("timeline.toggle.proxies");
+    assert!(d.app().ui.create_proxies.as_ref().is_some_and(|p| p.attached == 1 && p.replace.is_none()));
+    d.snapshot("media-timeline-replace-question");
+    d.click("proxies.replace.no");
+    assert_eq!(d.app().ui.create_proxies.as_ref().and_then(|p| p.replace), Some(false));
+    d.snapshot("media-timeline-create");
+    d.click("proxies.preset.h264_half");
+    d.click("proxies.ok");
+    for _ in 0..600 {
+        d.frames(1);
+        if proxies(&mut d).len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let after = proxies(&mut d);
+    assert_eq!(after.len(), 2, "the one without a proxy got one");
+    assert!(after.contains(&before[0]), "No keeps the proxy that was there");
+
+    // both have one now: No means there is nothing to do, and no format dialog opens
+    d.click("timeline.toggle.proxies");
+    d.click("proxies.replace.no");
+    assert!(d.app().ui.create_proxies.is_none());
+    d.click("timeline.toggle.proxies");
+    d.click("proxies.replace.yes");
+    assert!(d.app().ui.create_proxies.as_ref().is_some_and(|p| p.replace == Some(true)));
+    d.click("proxies.cancel");
+    assert!(d.app().ui.create_proxies.is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// #111: Link Media ▸ Locate… relinks the selected clip to the chosen file instead of importing it,
 /// both with a host that returns the path and with one (the web) that runs the hint's command later.
 #[test]

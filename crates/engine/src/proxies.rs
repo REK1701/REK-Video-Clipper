@@ -518,6 +518,102 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"job": job, "preset": pr.id, "outputs": outputs, "skipped": skipped}))
 }
 
+/// The video files a timeline uses (Sequence ▸ Create Proxies): what is on its video tracks, nested sequences followed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TimelineVideos {
+    /// Files with no proxy yet.
+    pub without_proxy: Vec<ItemId>,
+    /// Files that already have one attached.
+    pub with_proxy: Vec<ItemId>,
+    /// Left out: a proxy job is encoding them now.
+    pub encoding: usize,
+    /// Left out: offline.
+    pub offline: usize,
+}
+
+impl TimelineVideos {
+    /// How many video files the timeline uses.
+    pub fn total(&self) -> usize {
+        self.without_proxy.len() + self.with_proxy.len() + self.encoding + self.offline
+    }
+}
+
+pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
+    let mut media = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut stack = vec![seq];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(q) = s.project.sequence(id) else { continue };
+        for clip in q.video_tracks.iter().flat_map(|t| &t.items) {
+            if s.project.sequence(clip.item).is_some() {
+                stack.push(clip.item);
+            } else if let Some((m, _, _)) = s.project.resolve_media(clip.item) {
+                media.insert(m);
+            }
+        }
+    }
+    let busy: std::collections::HashSet<ItemId> =
+        s.media_jobs.iter().filter(|j| j.on_done == OnDone::AttachProxies).flat_map(|j| j.items.iter().copied()).collect();
+    let mut found = TimelineVideos::default();
+    for id in media {
+        let Some(m) = s.project.item(id).and_then(|i| i.as_media()) else { continue };
+        if !matches!(m.media, MediaRef::File { .. }) || m.info.kind != MediaKind::Movie || m.info.video.is_none() {
+            continue;
+        }
+        if m.offline || s.media.offline_status(id).is_some() {
+            found.offline += 1;
+        } else if busy.contains(&id) {
+            found.encoding += 1;
+        } else if m.proxy.is_some() {
+            found.with_proxy.push(id);
+        } else {
+            found.without_proxy.push(id);
+        }
+    }
+    found
+}
+
+/// `sequence.createProxies {sequence?, preset?, destination?, replace?, wait?}`: proxies of the videos on one timeline.
+/// Files that already have a proxy are left alone unless `replace` is true (the old proxy file stays on disk).
+pub fn create_for_timeline(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "sequence.createProxies";
+    let seq = u64_p(p, "sequence").map(ItemId).or(s.state.active_sequence).ok_or_else(|| bad(CMD, "no timeline is open"))?;
+    if s.project.sequence(seq).is_none() {
+        return Err(bad(CMD, format!("item {} is not a sequence", seq.0)));
+    }
+    let pr = match str_p(p, "preset") {
+        Some(id) => preset(id).filter(|pr| pr.proxy).ok_or_else(|| bad(CMD, "unknown preset (see media.proxyPresets)"))?,
+        None => auto_preset(&s.prefs.media),
+    };
+    let videos = timeline_videos(s, seq);
+    if videos.total() == 0 {
+        return Err(EngineError::Other("there are no video files on this timeline".into()));
+    }
+    let replace = bool_p(p, "replace").unwrap_or(false);
+    let mut items: Vec<u64> = videos.without_proxy.iter().map(|i| i.0).collect();
+    if replace {
+        items.extend(videos.with_proxy.iter().map(|i| i.0));
+    }
+    let kept = if replace { 0 } else { videos.with_proxy.len() };
+    let mut out = json!({"job": null, "preset": pr.id, "outputs": [], "keptExisting": kept, "encoding": videos.encoding, "offline": videos.offline});
+    if items.is_empty() {
+        return Ok(out);
+    }
+    let made = create(s, &json!({"items": items, "preset": pr.id, "destination": str_p(p, "destination"), "wait": bool_p(p, "wait").unwrap_or(false)}))?;
+    out["job"] = made["job"].clone();
+    out["outputs"] = made["outputs"].clone();
+    // so monitors and playback read the proxies as they appear, as Auto Proxy does
+    if !s.prefs.media.enable_proxies {
+        let mut next = s.prefs.clone();
+        next.media.enable_proxies = true;
+        s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+    }
+    Ok(out)
+}
+
 /// Auto Proxy: a proxy for every video file of the project that has none, made in the background one
 /// batch at a time (new batches wait for the running proxy job). Called every frame through
 /// [`Session::poll_persistence`], so files imported later and projects opened later are covered;
@@ -720,6 +816,16 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"items":[id]?,"preset":"prores_proxy_quarter|prores_proxy_half|prores_lt_half|h264_quarter|h264_half","destination":str?,"attach":bool=true,"wait":bool=false}"#,
             enabled: has_file_media,
             run: create,
+            journal: true,
+        },
+        CommandSpec {
+            id: "sequence.createProxies",
+            label: "Create Proxies for Timeline…",
+            menu: &["Sequence"],
+            shortcut: None,
+            params: r#"{"sequence":id?,"preset":str?,"destination":str?,"replace":bool=false,"wait":bool=false}"#,
+            enabled: has_file_media,
+            run: create_for_timeline,
             journal: true,
         },
         CommandSpec {

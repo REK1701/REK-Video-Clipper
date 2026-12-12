@@ -52,6 +52,10 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
 /// Menu / shortcut entry points without params open a dialog. Returns None for other ids.
 pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // asked for without a preset (a menu or the Timeline's button, with or without a sequence): ask in a dialog
+    if id == "sequence.createProxies" && params.get("preset").is_none() && params.get("replace").is_none() {
+        return Some(open_timeline_proxies(app, params.get("sequence").and_then(Value::as_u64)));
+    }
     let empty = params.as_object().is_none_or(|m| m.is_empty());
     if !empty {
         return None;
@@ -75,7 +79,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
         })),
         "media.createProxies" => Some(enabled(app, id).map(|_| {
             let items = app.session.state.project_selection.iter().map(|i| i.0).collect();
-            app.ui.create_proxies = Some(ProxyDraft { items, preset: filmcraft_engine::proxies::DEFAULT_PROXY_PRESET.into(), destination: String::new() });
+            app.ui.create_proxies = Some(ProxyDraft { items, preset: filmcraft_engine::proxies::DEFAULT_PROXY_PRESET.into(), ..Default::default() });
             json!({"dialog": "createProxies"})
         })),
         "media.attachProxies" | "media.reconnectFullRes" => {
@@ -432,8 +436,68 @@ fn make_offline(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.ui.make_offline = (keep && !crate::widgets::escape_closes(ctx)).then_some(delete);
 }
 
+/// Open Create Proxies for the videos on a timeline (the active one when none is named). The kind preselected is the one
+/// Auto Proxy is set to.
+fn open_timeline_proxies(app: &mut FilmcraftApp, sequence: Option<u64>) -> Result<Value, String> {
+    let seq = sequence.map(filmcraft_project::ItemId).or(app.session.state.active_sequence).ok_or("no timeline is open")?;
+    let videos = filmcraft_engine::proxies::timeline_videos(&app.session, seq);
+    let items: Vec<u64> = videos.without_proxy.iter().chain(&videos.with_proxy).map(|i| i.0).collect();
+    if items.is_empty() {
+        return Err(match videos.total() {
+            0 => tl!("There are no video files on this timeline.").into(),
+            _ => tl!("The videos on this timeline are offline or already being encoded.").into(),
+        });
+    }
+    let preset = filmcraft_engine::proxies::auto_preset(&app.session.prefs.media).id.into();
+    app.ui.create_proxies = Some(ProxyDraft { items, preset, sequence: Some(seq.0), attached: videos.with_proxy.len(), ..Default::default() });
+    Ok(json!({"dialog": "createProxies"}))
+}
+
+/// "Replace them?", asked before the format dialog when some videos of the timeline already have a proxy.
+fn replace_question(app: &mut FilmcraftApp, ctx: &egui::Context, mut d: ProxyDraft) {
+    let mut elems: Elems = Vec::new();
+    let (mut open, mut answer) = (true, None);
+    egui::Window::new(tl!("Create Proxies"))
+        .id(egui::Id::unique("Replace Proxies"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(crate::widgets::dialog_center(ctx))
+        .show(ctx, |ui| {
+            ui.label(tl!("This timeline already has proxies attached to some of the video files. Do you wish to replace them?"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let r = ui.button(tl!("Yes"));
+                push(&mut elems, "proxies.replace.yes", &r, "Yes");
+                if r.clicked() {
+                    answer = Some(true);
+                }
+                let r = ui.button(tl!("No"));
+                push(&mut elems, "proxies.replace.no", &r, "No");
+                if r.clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    for (id, r, l) in elems {
+        app.auto.add(&id, r, &l);
+    }
+    d.replace = answer;
+    let mut keep = open && !crate::widgets::escape_closes(ctx);
+    if answer == Some(false) && d.attached >= d.items.len() {
+        app.ui.status = tl!("Every video on this timeline already has a proxy.").into();
+        keep = false;
+    }
+    app.ui.create_proxies = keep.then_some(d);
+}
+
 fn create_proxies(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.create_proxies.clone() else { return };
+    if d.sequence.is_some() && d.attached > 0 && d.replace.is_none() {
+        replace_question(app, ctx, d);
+        return;
+    }
     let mut elems: Elems = Vec::new();
     let mut keep = true;
     let mut ok = false;
@@ -445,7 +509,15 @@ fn create_proxies(app: &mut FilmcraftApp, ctx: &egui::Context) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(crate::widgets::dialog_center(ctx))
         .show(ctx, |ui| {
-            ui.label(tlf!("{n} clip(s) selected.", n = d.items.len()));
+            match d.sequence {
+                Some(_) => {
+                    let n = if d.replace == Some(true) { d.items.len() } else { d.items.len().saturating_sub(d.attached) };
+                    ui.label(tlf!("{n} video file(s) on this timeline will get a proxy.", n = n));
+                }
+                None => {
+                    ui.label(tlf!("{n} clip(s) selected.", n = d.items.len()));
+                }
+            }
             ui.add_space(4.0);
             ui.label(RichText::new(tl!("Format and size")).strong());
             for p in filmcraft_engine::proxies::PRESETS.iter().filter(|p| p.proxy) {
@@ -490,8 +562,14 @@ fn create_proxies(app: &mut FilmcraftApp, ctx: &egui::Context) {
         });
     }
     if ok {
-        let p = json!({"items": d.items, "preset": d.preset, "destination": if d.destination.is_empty() { Value::Null } else { json!(d.destination) }});
-        match app.session.execute("media.createProxies", p) {
+        let destination = if d.destination.is_empty() { Value::Null } else { json!(d.destination) };
+        let (command, p) = match d.sequence {
+            Some(seq) => {
+                ("sequence.createProxies", json!({"sequence": seq, "preset": d.preset, "destination": destination, "replace": d.replace == Some(true)}))
+            }
+            None => ("media.createProxies", json!({"items": d.items, "preset": d.preset, "destination": destination})),
+        };
+        match app.session.execute(command, p) {
             Ok(v) => app.ui.status = tlf!("Creating {n} proxy file(s)…", n = v["outputs"].as_array().map_or(0, Vec::len)),
             Err(e) => app.ui.status = e.to_string(),
         }

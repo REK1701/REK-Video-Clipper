@@ -851,6 +851,13 @@ pub struct ProxyDraft {
     pub preset: String,
     /// Empty = a Proxies folder next to the original media.
     pub destination: String,
+    /// Set when the proxies are for the videos of one timeline (Sequence ▸ Create Proxies for Timeline); `items` are
+    /// then all of its video files.
+    pub sequence: Option<u64>,
+    /// How many of `items` already have a proxy.
+    pub attached: usize,
+    /// The answer to "replace them?"; None until it has been asked.
+    pub replace: Option<bool>,
 }
 
 /// File ▸ Project Manager….

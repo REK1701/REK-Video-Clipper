@@ -514,3 +514,42 @@ fn auto_proxy_reuses_an_existing_proxy_and_follows_the_preferences() {
     assert!(prefs.set("media.autoProxyType", json!("avi")).is_err(), "only the listed types");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn timeline_proxies_cover_only_the_videos_on_the_timeline_and_keep_or_replace_old_ones() {
+    let root = tmp_dir("proxy-timeline");
+    let (a, b, c) = (root.join("a.mov"), root.join("b.mov"), root.join("c.mov"));
+    for (path, scene) in [(&a, DemoScene::OceanSunset), (&b, DemoScene::OceanSunset), (&c, DemoScene::OceanSunset)] {
+        make_movie(path, scene, W, H, 12);
+    }
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    let seq = s.state.active_sequence.unwrap();
+    // c is in the project but on no timeline
+    s.execute("file.import", json!({"paths": [c.to_string_lossy()]})).unwrap();
+    let found = crate::proxies::timeline_videos(&s, seq);
+    assert_eq!(found.without_proxy.len(), 2, "{found:?}");
+    assert!(found.with_proxy.is_empty());
+
+    // one already has a proxy: it is left alone unless asked to replace it
+    s.execute("media.createProxies", json!({"items": [items[0].0], "preset": "prores_proxy_half", "wait": true})).unwrap();
+    let proxy_of = |s: &Session, i: usize| s.project.item(items[i]).unwrap().as_media().unwrap().proxy.clone();
+    let first = proxy_of(&s, 0).unwrap();
+    let r = s.execute("sequence.createProxies", json!({"preset": "h264_half", "wait": true})).unwrap();
+    assert_eq!(r["keptExisting"], json!(1), "{r}");
+    assert_eq!(r["outputs"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(proxy_of(&s, 0), Some(first.clone()));
+    assert!(proxy_of(&s, 1).is_some());
+    assert!(s.prefs.media.enable_proxies, "monitors read the new proxies");
+
+    // nothing left to do
+    let r = s.execute("sequence.createProxies", json!({"wait": true})).unwrap();
+    assert_eq!(r["job"], json!(null), "{r}");
+    assert_eq!(r["keptExisting"], json!(2), "{r}");
+
+    let r = s.execute("sequence.createProxies", json!({"sequence": seq.0, "preset": "h264_quarter", "replace": true, "wait": true})).unwrap();
+    assert_eq!(r["outputs"].as_array().unwrap().len(), 2, "{r}");
+    assert_ne!(proxy_of(&s, 0), Some(first.clone()), "replaced");
+    let filmcraft_project::MediaRef::File { path: old } = first else { panic!("a file proxy") };
+    assert!(std::path::Path::new(&old).is_file(), "the old proxy file is not deleted");
+    assert!(!root.join("Proxies").join("c_Proxy.mp4").exists(), "a file that is on no timeline gets no proxy");
+}

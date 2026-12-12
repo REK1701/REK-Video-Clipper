@@ -443,6 +443,12 @@ pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKin
     let mut close = false;
     if p == PanelKind::Timeline {
         ui.separator();
+        let proxies = ui.add_enabled(app.session.state.active_sequence.is_some(), egui::Button::new(tl!("Create Proxies…")));
+        app.auto.add("panel.menu.Timeline.createProxies", proxies.rect, "Create Proxies…");
+        if proxies.clicked() {
+            let _ = crate::menus::invoke(app, ui.ctx(), "sequence.createProxies", serde_json::json!({}));
+            close = true;
+        }
         let r = ui.add_enabled(app.session.state.active_sequence.is_some(), egui::Button::new(tl!("Reveal Sequence in Project")));
         app.auto.add("panel.menu.Timeline.revealSequence", r.rect, "Reveal Sequence in Project");
         if r.clicked() {
