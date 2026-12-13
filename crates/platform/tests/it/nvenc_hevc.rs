@@ -35,6 +35,7 @@ fn config(w: u32, h: u32) -> Config {
         bitrate_kbps: 6000,
         max_bitrate_kbps: 9000,
         cbr: false,
+        two_pass: false,
         keyint: 24,
         profile: Profile::HevcMain,
         level: None,

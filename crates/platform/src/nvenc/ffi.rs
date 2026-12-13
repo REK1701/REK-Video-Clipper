@@ -98,6 +98,8 @@ pub const NV_ENC_BUFFER_FORMAT_YUV420_10BIT: u32 = 0x10000;
 pub const NV_ENC_BUFFER_FORMAT_ABGR: u32 = 0x10000000;
 pub const NV_ENC_PARAMS_RC_VBR: u32 = 1;
 pub const NV_ENC_PARAMS_RC_CBR: u32 = 2;
+/// `NV_ENC_MULTI_PASS`: two passes over each picture, the first at full size.
+pub const NV_ENC_TWO_PASS_FULL_RESOLUTION: u32 = 2;
 pub const NV_ENC_TUNING_INFO_HIGH_QUALITY: u32 = 1;
 pub const NV_ENC_PIC_STRUCT_FRAME: u32 = 1;
 pub const NV_ENC_PIC_TYPE_P: u32 = 0;

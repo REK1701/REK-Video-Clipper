@@ -79,6 +79,8 @@ pub struct Config {
     pub bitrate_kbps: u32,
     pub max_bitrate_kbps: u32,
     pub cbr: bool,
+    /// Two-pass VBR: NVENC's own two passes over each picture.
+    pub two_pass: bool,
     /// Frames between IDR pictures.
     pub keyint: u32,
     pub profile: Profile,
@@ -146,6 +148,7 @@ pub fn hevc_available() -> bool {
             bitrate_kbps: 2000,
             max_bitrate_kbps: 3000,
             cbr: false,
+            two_pass: false,
             keyint: 30,
             profile: Profile::HevcMain,
             level: None,
@@ -199,6 +202,7 @@ pub fn hevc_hdr_available() -> bool {
             bitrate_kbps: 2000,
             max_bitrate_kbps: 3000,
             cbr: false,
+            two_pass: false,
             keyint: 30,
             profile: Profile::HevcMain10,
             level: None,
@@ -289,6 +293,7 @@ impl Nvenc {
             bitrate: cfg.bitrate_kbps.max(1),
             max_bitrate: cfg.max_bitrate_kbps,
             cbr: cfg.cbr,
+            two_pass: cfg.two_pass,
             gop: cfg.keyint.max(1),
             profile: match cfg.profile {
                 Profile::Baseline => 0,
@@ -734,6 +739,7 @@ mod tests {
             bitrate_kbps: 1000,
             max_bitrate_kbps: 1500,
             cbr: false,
+            two_pass: false,
             keyint: 24,
             profile,
             level: None,

@@ -126,6 +126,10 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
         Ok(c) => c,
         Err(why) => return declined(&why),
     };
+    // only NVENC is asked to make two passes by itself: here the software encoder takes them
+    if cfg.two_pass {
+        return declined("two-pass VBR");
+    }
     let enc_cfg = EncConfig {
         hevc,
         width: w,

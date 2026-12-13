@@ -36,6 +36,7 @@ fn config(w: u32, h: u32, profile: Profile) -> Config {
         bitrate_kbps: 8000,
         max_bitrate_kbps: 12000,
         cbr: false,
+        two_pass: false,
         keyint: 30,
         profile,
         level: None,

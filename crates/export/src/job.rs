@@ -263,17 +263,23 @@ impl Exporter {
         settings.max_bitrate_kbps = Some(r.max_kbps);
         settings.keyframe_distance = Some(r.keyint);
         settings.adaptive_bitrate = None;
-        let two_pass = settings.video_format() == Format::H264 && settings.bitrate_mode == BitrateMode::Vbr2Pass;
-        settings.h264_pass = if two_pass { H264Pass::First } else { H264Pass::Single };
+        settings.h264_pass = H264Pass::Single;
         let range = export_range(&project, seq, &settings)?;
         let pipe = Arc::new(Pipeline::new(project.clone(), seq, &settings, hdr_out)?);
         let (f0, f1) = frame_span(pipe.rate, range);
         let nframes = (f1 - f0) as u64;
+        let mut venc = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
+        // two-pass VBR: an encoder that does both passes by itself (NVENC) needs one run of the timeline;
+        // any other is opened again for the analysis pass
+        let two_pass = settings.video_format() == Format::H264 && settings.bitrate_mode == BitrateMode::Vbr2Pass && !venc.two_pass_built_in();
+        if two_pass {
+            settings.h264_pass = H264Pass::First;
+            venc = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
+        }
         if !settings.part_of_batch {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             progress.set_status(format!("Exporting {} frames ({})", nframes, settings.format.label()));
         }
-        let venc = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         let brand = if settings.format.is_mp4_with(settings.multiplexer) { Brand::Mp4 } else { Brand::Mov };
         let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, range)?) } else { None };
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {

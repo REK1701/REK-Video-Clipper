@@ -125,8 +125,8 @@ fn what_nvenc_does_not_take_goes_to_the_software_encoder() {
         let after = hw_encode_stats();
         (after.frames - before.frames, after.declined - before.declined)
     };
-    // two-pass VBR is a software feature (both passes ask, both are declined)
-    assert_eq!(run("two_pass.mp4", &|s| s.bitrate_mode = BitrateMode::Vbr2Pass), (0, 2));
+    // two-pass VBR is NVENC's own: one run of the timeline, nothing declined
+    assert_eq!(run("two_pass.mp4", &|s| s.bitrate_mode = BitrateMode::Vbr2Pass), (24, 0));
     // MXF H.264 is an Annex B stream with in-band parameter sets: the software encoder's
     assert_eq!(
         run("mxf.mxf", &|s| {

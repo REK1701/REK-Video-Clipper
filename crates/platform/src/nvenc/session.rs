@@ -145,6 +145,8 @@ pub struct Params {
     pub bitrate: u32,
     pub max_bitrate: u32,
     pub cbr: bool,
+    /// Two passes over each picture (the preset's own choice otherwise).
+    pub two_pass: bool,
     pub gop: u32,
     /// H.264 only: 0 baseline, 1 main, 2 high (HEVC is Main, or Main 10 with `ten_bit`).
     pub profile: u8,
@@ -363,6 +365,9 @@ impl Session {
             rc.rateControlMode = if p.cbr { NV_ENC_PARAMS_RC_CBR } else { NV_ENC_PARAMS_RC_VBR };
             rc.averageBitRate = p.bitrate.saturating_mul(1000);
             rc.maxBitRate = if p.cbr { rc.averageBitRate } else { p.max_bitrate.max(p.bitrate).saturating_mul(1000) };
+            if p.two_pass {
+                rc.multiPass = NV_ENC_TWO_PASS_FULL_RESOLUTION;
+            }
             // a one-second buffer, the usual for streaming-style rate control
             rc.vbvBufferSize = rc.maxBitRate;
             rc.vbvInitialDelay = rc.vbvBufferSize;

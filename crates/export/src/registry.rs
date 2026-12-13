@@ -42,6 +42,12 @@ pub trait VideoEncoder: Send {
     fn pass_stats(&self) -> Option<filmcraft_h264enc::PassStats> {
         None
     }
+    /// Opened for two-pass VBR ([`ExportSettings::bitrate_mode`]) with a single pass asked for, this
+    /// encoder looks at each picture twice by itself (a hardware encoder's own two-pass): the export
+    /// then runs no analysis pass of its own.
+    fn two_pass_built_in(&self) -> bool {
+        false
+    }
     /// Work on a rendered picture that needs nothing of the encoder's state (H.264: the colour
     /// conversion), for the render threads to do while earlier pictures are being encoded.
     /// [`VideoEncoder::encode`] picks the result up by [`EncoderFrame::index`] and does the work

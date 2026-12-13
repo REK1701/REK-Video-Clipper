@@ -34,6 +34,8 @@ struct NvencEncoder {
     rate: FrameRate,
     /// The stream's colour signal (`colr` / `mdcv` / `clli` on the sample entry for HDR).
     signal: ColorSignal,
+    /// Opened for two-pass VBR: NVENC makes both passes.
+    two_pass: bool,
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
@@ -63,7 +65,7 @@ pub fn nvenc_signal(signal: &ColorSignal) -> Signal {
 }
 
 fn new_encoder(enc: Nvenc, w: u32, h: u32, rate: FrameRate, signal: ColorSignal) -> NvencEncoder {
-    NvencEncoder { enc, w, h, rate, signal, y: Vec::new(), u: Vec::new(), v: Vec::new(), y16: Vec::new(), u16: Vec::new(), v16: Vec::new() }
+    NvencEncoder { enc, w, h, rate, signal, two_pass: false, y: Vec::new(), u: Vec::new(), v: Vec::new(), y16: Vec::new(), u16: Vec::new(), v16: Vec::new() }
 }
 
 impl NvencEncoder {
@@ -82,6 +84,10 @@ fn composition_offset(pts: i64, dts: i64, den: i64) -> i32 {
 }
 
 impl VideoEncoder for NvencEncoder {
+    fn two_pass_built_in(&self) -> bool {
+        self.two_pass
+    }
+
     fn sample_entry(&self) -> SampleEntry {
         let (sps, pps) = self.enc.parameter_sets();
         // `config` declines sizes above u16::MAX
@@ -196,6 +202,8 @@ pub(crate) fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &Export
         bitrate_kbps: kbps,
         max_bitrate_kbps: s.max_bitrate_kbps.filter(|m| *m >= kbps).unwrap_or_else(|| kbps.saturating_add(kbps / 2)),
         cbr: s.bitrate_mode == BitrateMode::Cbr,
+        // H.264 two-pass comes as one run of the export (HEVC is declined above)
+        two_pass: s.bitrate_mode == BitrateMode::Vbr2Pass,
         keyint: s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (f64::from(fps.0) / f64::from(fps.1) * 2.0).round().max(1.0) as u32),
         profile: match (hevc, s.h264_profile) {
             (true, _) if hdr => Profile::HevcMain10,
@@ -260,7 +268,9 @@ fn factory_with(
     match open(&cfg) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
-            Some(Ok(Box::new(new_encoder(enc, w, h, rate, s.signal))))
+            let mut encoder = new_encoder(enc, w, h, rate, s.signal);
+            encoder.two_pass = cfg.two_pass;
+            Some(Ok(Box::new(encoder)))
         }
         Err(why) => declined(&why),
     }
@@ -316,6 +326,15 @@ mod tests {
         // 10-bit and all-intra H.264 are the built-in encoder's (#1221)
         declined(Format::H264, 640, 360, &ExportSettings { h264_profile: H264Profile::High10, ..s.clone() });
         declined(Format::H264, 640, 360, &ExportSettings { h264_intra_only: true, ..s.clone() });
+    }
+
+    #[test]
+    fn two_pass_h264_is_left_to_nvenc() {
+        let mut s = ExportSettings { hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        assert!(!config(Format::H264, 640, 360, FrameRate::FPS_24, &s).unwrap().two_pass);
+        s.bitrate_mode = BitrateMode::Vbr2Pass;
+        let cfg = config(Format::H264, 640, 360, FrameRate::FPS_24, &s).unwrap();
+        assert!(cfg.two_pass && !cfg.cbr);
     }
 
     #[test]
