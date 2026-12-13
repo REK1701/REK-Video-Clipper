@@ -484,10 +484,14 @@ impl VideoEncoder for H264Encoder {
 
 /// Slices per H.264 picture: one per four macroblock rows. The encoder's default follows the core
 /// count, which would make the stream (and every decoded picture) depend on the machine; this is
-/// what it picks on a machine with enough cores.
+/// what it picks on a machine with enough cores. At most [`MAX_H264_SLICES`].
 pub(crate) fn h264_slices(height: u32) -> usize {
-    (height.div_ceil(16) as usize).div_ceil(4).max(1)
+    (height.div_ceil(16) as usize).div_ceil(4).clamp(1, MAX_H264_SLICES)
 }
+
+/// The most slices per picture that FFmpeg-based players decode right through Direct3D: with 33 or
+/// more they show wrong pictures, without an error (4K pictures had 34).
+const MAX_H264_SLICES: usize = 32;
 
 pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     if format != Format::H264 {

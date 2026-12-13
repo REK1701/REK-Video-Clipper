@@ -81,10 +81,10 @@ fn slices_in(sample: &[u8]) -> usize {
 
 #[test]
 fn h264_slices_follow_the_frame_size_not_the_cores() {
-    // 4096 lines = 256 macroblock rows: one slice per four rows on every machine, also on machines
-    // with fewer than 64 cores (the encoder's default caps the slices at the core count)
+    // 1600 lines = 100 macroblock rows: one slice per four rows (25) on every machine, also on machines
+    // with fewer than 25 cores (the encoder's default caps the slices at the core count)
     let path = tmp("tall.mp4");
-    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 4096)), include_audio: false, ..Default::default() };
+    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 1600)), include_audio: false, ..Default::default() };
     let (p, seq, m) = project();
     export(&p, seq, &s, &m, &Progress::default()).unwrap();
     let bytes = std::fs::read(&path).unwrap();
@@ -93,7 +93,15 @@ fn h264_slices_follow_the_frame_size_not_the_cores() {
     assert_eq!(file.tracks[vt].samples.len(), 24);
     for i in 0..file.tracks[vt].samples.len() {
         let sample = file.read_sample(bytes.as_slice(), vt, i).unwrap();
-        assert_eq!(slices_in(&sample), 64, "picture {i}");
+        assert_eq!(slices_in(&sample), 25, "picture {i}");
+    }
+}
+
+#[test]
+fn h264_pictures_never_have_more_than_32_slices() {
+    // 4K is 135 macroblock rows, which the one-per-four-rows rule would cut into 34
+    for (height, slices) in [(2, 1), (1080, 17), (2048, 32), (2160, 32), (4320, 32)] {
+        assert_eq!(crate::encoders::h264_slices(height), slices, "{height} lines");
     }
 }
 

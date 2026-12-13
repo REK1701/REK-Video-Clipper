@@ -572,7 +572,8 @@ impl<P: Pixel> Core<P> {
         let sps_nal = nal::nal(3, NAL_SPS, &sps.rbsp());
         let pps_nal = nal::nal(3, NAL_PPS, &pps.rbsp());
         let threads = if cfg.threads == 0 { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { cfg.threads };
-        let slices = if cfg.slices > 0 { cfg.slices.min(mbh) } else { threads.min(mbh.div_ceil(4)).max(1) };
+        // over 32, FFmpeg-based players decode wrong pictures through Direct3D
+        let slices = if cfg.slices > 0 { cfg.slices.min(mbh) } else { threads.min(mbh.div_ceil(4)).clamp(1, 32) };
         #[cfg(feature = "threads")]
         let pool = Pool {
             pool: Some(
