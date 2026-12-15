@@ -164,6 +164,22 @@ fn is_flat(v: &f64) -> bool {
     *v == 0.0
 }
 
+/// The level in decibels at and below which there is no sound.
+const SILENT_DB: f64 = -96.0;
+
+/// The level a fraction `e` (0..1) of the way from `from` to `to` decibels, the gain moving in a straight line.
+pub fn db_between(from: f64, to: f64, e: f64) -> f64 {
+    if e <= 0.0 || from == to {
+        return from;
+    }
+    if e >= 1.0 {
+        return to;
+    }
+    let gain = |db: f64| if db <= SILENT_DB { 0.0 } else { 10f64.powf(db / 20.0) };
+    let g = gain(from) + (gain(to) - gain(from)) * e;
+    if g > 0.0 && g.is_finite() { 20.0 * g.log10() } else { from.min(to) }
+}
+
 /// The steepest a handle may be (a multiple of the straight-line rate); damaged values stay in range.
 const MAX_HANDLE_SPEED: f64 = 4.0;
 
@@ -237,7 +253,12 @@ impl Param {
     }
 
     pub fn add_keyframe(&mut self, t: Tick) {
-        let v = self.value_at(t);
+        self.add_keyframe_for("", "", t);
+    }
+
+    /// [`Self::add_keyframe`] for the parameter `id` of the effect `effect`: the new key holds the value that plays there.
+    pub fn add_keyframe_for(&mut self, effect: &str, id: &str, t: Tick) {
+        let v = self.value_for(effect, id, t);
         if self.keyframes.is_empty() {
             self.value = v.clone();
         }
@@ -304,6 +325,32 @@ impl Param {
 
     pub fn f64_at(&self, t: Tick) -> f64 {
         self.value_at(t).as_f64().unwrap_or(0.0)
+    }
+
+    /// The keyframes either side of `t` and how far the value has moved from the first to the second there (0..1,
+    /// shaped by their interpolation; 0 all the way through a hold). `None` outside the keyframes.
+    pub fn segment_at(&self, t: Tick) -> Option<(&Keyframe, &Keyframe, f64)> {
+        let i = self.keyframes.partition_point(|k| k.time <= t);
+        let a = self.keyframes.get(i.checked_sub(1)?)?;
+        let b = self.keyframes.get(i)?;
+        if a.interp == Interpolation::Hold {
+            return Some((a, b, 0.0));
+        }
+        let span = b.time.0.saturating_sub(a.time.0).max(1) as f64;
+        Some((a, b, ease(a, b, t.0.saturating_sub(a.time.0) as f64 / span)))
+    }
+
+    /// A level in decibels at clip time `t`: between two keyframes the gain moves in a straight line, as in Premiere.
+    /// (In a straight line of decibels a fade to silence stays near silent for most of its length, then rushes.)
+    pub fn db_at(&self, t: Tick) -> f64 {
+        let Some((a, b, e)) = self.segment_at(t) else { return self.f64_at(t) };
+        let (from, to) = (a.value.as_f64().unwrap_or(0.0), b.value.as_f64().unwrap_or(0.0));
+        db_between(from, to, e)
+    }
+
+    /// [`Self::value_at`] for the parameter `id` of the effect `effect`, an audio level moving as [`Self::db_at`] does.
+    pub fn value_for(&self, effect: &str, id: &str, t: Tick) -> ParamValue {
+        if self.is_animated() && crate::effect::is_audio_level(effect, id) { ParamValue::Float(self.db_at(t)) } else { self.value_at(t) }
     }
 
     /// Borrowing text evaluation for read-only observers (the Program monitor's IME producer).
@@ -536,5 +583,38 @@ mod tests {
         p.toggle_animation(Tick(5));
         assert!(!p.is_animated());
         assert_eq!(p.value, ParamValue::Float(2.0));
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    fn ramp(from: f64, to: f64) -> Param {
+        let mut p = Param::new(ParamValue::Float(0.0));
+        p.put_keyframe(Tick(0), ParamValue::Float(from));
+        p.put_keyframe(Tick(1000), ParamValue::Float(to));
+        p
+    }
+
+    #[test]
+    fn a_volume_fade_moves_the_gain_in_a_straight_line() {
+        let p = ramp(-287.5, 0.0);
+        let gain = |t| 10f64.powf(p.db_at(Tick(t)) / 20.0);
+        for t in [250, 500, 750] {
+            assert!((gain(t) - t as f64 / 1000.0).abs() < 1e-9, "{t}");
+        }
+        assert_eq!((p.db_at(Tick(0)), p.db_at(Tick(1000))), (-287.5, 0.0));
+        assert_eq!(ramp(-6.0, -6.0).db_at(Tick(500)), -6.0);
+        assert_eq!(ramp(-287.5, -287.5).db_at(Tick(500)), -287.5);
+        // other parameters still move in a straight line of their value
+        assert_eq!(p.value_for("motion", "rotation", Tick(500)), ParamValue::Float(-143.75));
+        // a keyframe added on the fade holds what was playing there
+        let mut q = p.clone();
+        q.add_keyframe_for("volume", "level", Tick(500));
+        assert!((q.db_at(Tick(500)) - p.db_at(Tick(500))).abs() < 1e-9);
+        assert!((q.db_at(Tick(250)) - p.db_at(Tick(250))).abs() < 1e-9);
+        // damaged values stay harmless
+        let _ = ramp(f64::NAN, f64::INFINITY).db_at(Tick(500));
     }
 }

@@ -70,7 +70,17 @@ fn recent(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, y: f32) -> f32 
         return y;
     }
     let t = app.tokens;
-    ui.painter().text(rect.min + vec2(24.0, y), Align2::LEFT_CENTER, tl!("Recent"), Tokens::semibold(15.0), t.text);
+    let title = ui.painter().text(rect.min + vec2(24.0, y), Align2::LEFT_CENTER, tl!("Recent"), Tokens::semibold(15.0), t.text);
+    // Clear empties the list (as File ▸ Open Recent ▸ Clear Recent Files); the project files stay
+    let clear = Rect::from_min_size(pos2(title.max.x + 14.0, title.center().y - 11.0), vec2(60.0, 22.0));
+    let resp = ui.interact(clear, egui::Id::unique("imp-recent-clear"), Sense::click());
+    ui.painter().rect_filled(clear, 11.0, if resp.hovered() { t.btn_fill_hover } else { t.btn_fill });
+    ui.painter().text(clear.center(), Align2::CENTER_CENTER, tl!("Clear"), Tokens::ui(12.0), t.btn_text);
+    app.auto.add("import.clearRecent", clear, "Clear the Recent list");
+    if resp.on_hover_text(tl!("Clear this list. Your project files are not deleted.")).clicked() {
+        let ctx = ui.ctx().clone();
+        let _ = crate::menus::invoke(app, &ctx, "file.clearRecent", json!({}));
+    }
     let mut open = None;
     for (i, path) in paths.iter().enumerate() {
         let row =

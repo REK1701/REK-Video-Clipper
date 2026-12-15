@@ -47,7 +47,7 @@ pub use essential::{AudioType, EssentialSound};
 pub use find::{FindOp, FindQuery, FindRow, SearchBin};
 pub use framing::{Framing, FramingBar, FramingTimecode, OVERLAY_SIZE, OverlayMotion, TIMECODE_FONT, TimecodePosition};
 pub use graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, Roll, RollMode, SourceGraphic, StyleRun};
-pub use keyframe::{Interpolation, Keyframe, Param, ParamValue};
+pub use keyframe::{Interpolation, Keyframe, Param, ParamValue, db_between};
 pub use mask::{Mask, MaskMode, MaskPath, MaskVertex, TrackMethod};
 pub use mixer::{AutomationMode, InputMap, MixerStrip, TrackSend};
 pub use multicam::{Camera, MergedClip, MulticamAudio, MulticamSel, MulticamSource};

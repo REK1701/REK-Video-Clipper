@@ -207,6 +207,27 @@ fn mix_item(
     }
     let w = out.channels.len();
     let n = (a1 - a0) as usize;
+    let chv = item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
+    let src_channels = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.audio_streams.get(item.audio_stream).map(|a| a.channels as usize));
+    let mono = match item.source_channels.as_slice() {
+        [_] => true,
+        [] => src_channels.is_some_and(|c| c < 2),
+        _ => false,
+    };
+    // how many channels of a media source a clip on a 5.1 track plays (1: a mono one in the centre, 2: a stereo one on the front pair)
+    let upmixed = (w == 6).then(|| src_channels.map(|a| source_51(item, a).len())).flatten();
+    let channel_gains = |t_tl: Tick| -> [f32; 6] {
+        let Some(e) = chv else { return [1.0; 6] };
+        let mt = item.source_time_at(t_tl);
+        let gain = |pid: &str| db_to_gain(e.f64_at(pid, mt));
+        let left = gain("left");
+        // a mono clip has one level ("Mono"): it is the same on both sides, and on a 5.1 track its sound is in the centre
+        let right = if mono { left } else { gain("right") };
+        let centre = if upmixed == Some(1) { left } else { gain("center") };
+        [left, right, centre, gain("lfe"), gain("left_surround"), gain("right_surround")]
+    };
+    let ahead = channel_volume_ahead(item);
+    let ahead_gains: Option<&ChannelGains> = if ahead { Some(&channel_gains) } else { None };
     let buf = if let Some(nested) = project.sequence(item.item) {
         // Past the depth limit a nest is silent, like its picture is empty, so a sequence that
         // contains itself (a damaged project; the editor refuses to make one) cannot recurse
@@ -224,28 +245,19 @@ fn mix_item(
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, m0, len, sr, sources, w, live.depth));
-        effected(item, &read, a0, n, sr, w)
+        effected(item, &read, a0, n, sr, w, ahead_gains)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w)
+        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, ahead_gains)
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
     let vol = item.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
-    let chv = item.effect("channel_volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false));
     let pan = item.effect("panner").filter(|e| e.enabled);
     let off = (a0 - start) as usize;
-    let src_channels = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.audio_streams.get(item.audio_stream).map(|a| a.channels as usize));
-    let mono = match item.source_channels.as_slice() {
-        [_] => true,
-        [] => src_channels.is_some_and(|c| c < 2),
-        _ => false,
-    };
-    // how many channels of a media source a clip on a 5.1 track plays (1: a mono one in the centre, 2: a stereo one on the front pair)
-    let upmixed = (w == 6).then(|| src_channels.map(|a| source_51(item, a).len())).flatten();
     // Gains change on an absolute 64-sample grid, so the output does not depend on how callers cut
     // the timeline into requests.
     let mut blk = 0usize;
@@ -258,20 +270,8 @@ fn mix_item(
             None if live.vol.is_some() => db_to_gain(level(0.0)),
             None => 1.0,
         };
-        let (cl, cr) = chv.map(|e| (db_to_gain(e.f64_at("left", mt)), db_to_gain(e.f64_at("right", mt)))).unwrap_or((1.0, 1.0));
-        // a mono clip has one level ("Mono"): it is the same on both sides
-        let cr = if mono { cl } else { cr };
-        // a 5.1 clip's other four channels (the Channel Volume effect has a level for each)
-        let (cc, clfe, cls, crs) = chv
-            .map(|e| {
-                (
-                    db_to_gain(e.f64_at("center", mt)),
-                    db_to_gain(e.f64_at("lfe", mt)),
-                    db_to_gain(e.f64_at("left_surround", mt)),
-                    db_to_gain(e.f64_at("right_surround", mt)),
-                )
-            })
-            .unwrap_or((1.0, 1.0, 1.0, 1.0));
+        // (already applied when it sets what goes into the effects)
+        let [cl, cr, cc, clfe, cls, crs] = if ahead { [1.0; 6] } else { channel_gains(t_tl) };
         let balance = |auto: f64| live.pan.map(|o| o.at(t_tl, auto)).unwrap_or(auto);
         let bal: Option<f32> = match pan {
             Some(e) => Some((balance(e.f64_at("balance", mt)) / 100.0) as f32),
@@ -298,6 +298,16 @@ fn mix_item(
                 out.channels[chans::C][off + i] += s * stay;
                 out.channels[side][off + i] += s * go;
             }
+            // what the reverb put in the other speakers
+            if ahead {
+                for (c, (dst, src)) in out.channels.iter_mut().zip(&buf).enumerate() {
+                    if c != chans::C {
+                        for i in blk..end {
+                            dst[off + i] += src[i] * g;
+                        }
+                    }
+                }
+            }
         } else {
             for (c, (dst, src)) in out.channels.iter_mut().zip(&buf).enumerate() {
                 let gc = g * match c {
@@ -306,8 +316,6 @@ fn mix_item(
                     chans::R if upmixed == Some(2) => cr * pr,
                     chans::L => cl,
                     chans::R => cr,
-                    // a mono clip has one level ("Mono"), and its sound is in the centre
-                    chans::C if upmixed == Some(1) => cl,
                     chans::C => cc,
                     chans::LFE => clfe,
                     chans::LS => cls,
@@ -371,9 +379,34 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
 /// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Vec<Vec<f32>> {
-    let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
+fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, ahead: Option<&ChannelGains>) -> Vec<Vec<f32>> {
+    let read = |x0: i64, len: usize| {
+        let mut buf = raw_channels(item, src, x0, len, sr, w);
+        if let Some(gains) = ahead {
+            // on the same absolute 64-sample grid as the other levels
+            let mut blk = 0usize;
+            while blk < len {
+                let at = x0.saturating_add(blk as i64);
+                let end = blk.saturating_add((64 - at.rem_euclid(64)) as usize).min(len);
+                let g = gains(Tick::from_units(at.div_euclid(64).saturating_mul(64), i64::from(sr)));
+                for (channel, g) in buf.iter_mut().zip(g) {
+                    channel.iter_mut().take(end).skip(blk).for_each(|x| *x *= g);
+                }
+                blk = end;
+            }
+        }
+        buf
+    };
     if crate::audio_fx::has_effects(item) { crate::audio_fx::process(item, a0, n, sr, &read) } else { read(a0, n) }
+}
+
+/// A clip's Channel Volume gains (L, R, C, LFE, Ls, Rs) at a time of the timeline.
+pub(crate) type ChannelGains<'a> = dyn Fn(Tick) -> [f32; 6] + 'a;
+
+/// Whether the clip's Channel Volume sets what goes into its effects rather than what comes out of them: with a Surround
+/// Reverb, as in Premiere, a channel that is turned down still has the room's reverb in it.
+fn channel_volume_ahead(item: &TrackItem) -> bool {
+    item.effects.iter().any(|e| e.enabled && e.effect == "surround_reverb")
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -392,7 +425,7 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2);
+        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, None);
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;

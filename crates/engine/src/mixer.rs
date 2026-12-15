@@ -33,10 +33,11 @@
 use serde_json::{Value, json};
 
 use filmcraft_project::mixer::{
-    self as pm, FADER_MAX_DB, FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_VOLUME, MASTER_STRIP, lane_info, parse_fx_lane, parse_send_lane, thin_points, write_lane,
+    self as pm, FADER_MAX_DB, FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_VOLUME, MASTER_STRIP, lane_info, parse_fx_lane, parse_send_lane, thin_points,
+    thin_points_along, write_lane,
 };
 use filmcraft_project::{
-    AudioChannels, AutomationMode, ClipId, InputMap, ItemId, Param, ParamValue, Sequence, Track, TrackId, TrackKind, TrackSend, find_effect,
+    AudioChannels, AutomationMode, ClipId, InputMap, ItemId, Param, ParamValue, Sequence, Track, TrackId, TrackKind, TrackSend, db_between, find_effect,
 };
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
@@ -180,7 +181,10 @@ fn write_clip_points(tr: &mut Track, lane: &str, pts: &[(Tick, f64)], sr: i64) -
         let at = |t: Tick| -> f64 {
             let i = pts.partition_point(|p| p.0 <= t);
             match (i.checked_sub(1).map(|j| pts[j]), pts.get(i)) {
-                (Some(a), Some(b)) if b.0 > a.0 => a.1 + (b.1 - a.1) * ((t - a.0).0 as f64 / (b.0 - a.0).0 as f64),
+                (Some(a), Some(b)) if b.0 > a.0 => {
+                    let u = (t - a.0).0 as f64 / (b.0 - a.0).0 as f64;
+                    if lane == CLIP_LANE_VOLUME { db_between(a.1, b.1, u) } else { a.1 + (b.1 - a.1) * u }
+                }
                 (Some(a), _) => a.1,
                 (None, Some(b)) => b.1,
                 (None, None) => 0.0,
@@ -200,8 +204,9 @@ fn write_clip_points(tr: &mut Track, lane: &str, pts: &[(Tick, f64)], sr: i64) -
         let ends_inside = c1 < c.end() - Tick(1);
         let Some(e) = c.effect_mut(eff) else { continue };
         let Some(param) = e.param_mut(par) else { continue };
-        let before = starts_inside.then(|| param.f64_at(m0 - eps));
-        let after = ends_inside.then(|| param.f64_at(m1 + eps));
+        let playing = |t: Tick| param.value_for(eff, par, t).as_f64().unwrap_or(0.0);
+        let before = starts_inside.then(|| playing(m0 - eps));
+        let after = ends_inside.then(|| playing(m1 + eps));
         write_lane(param, m0, m1, &mt, before, after, eps, false);
         written += mt.len();
     }
@@ -418,7 +423,12 @@ pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
             } else {
                 0.0
             };
-            let thinned = thin_points(&pts, tol, min_interval, hold);
+            // (a clip's Volume moves between keyframes by gain, so its points are thinned that way)
+            let thinned = if g.lane == CLIP_LANE_VOLUME {
+                thin_points_along(&pts, tol, min_interval, hold, db_between)
+            } else {
+                thin_points(&pts, tol, min_interval, hold)
+            };
             if clip_lane {
                 let lane = g.lane.clone();
                 let n = seq.mix_track_mut(g.strip).map(|tr| write_clip_points(tr, &lane, &thinned, rate)).unwrap_or(0);

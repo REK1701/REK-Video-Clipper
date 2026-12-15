@@ -327,10 +327,47 @@ fn surround_reverb_editor_has_input_reverb_and_output_panels() {
     d.click("fxEditor.surround_reverb.choice.impulse");
     d.frames(2);
     assert_eq!(num(&d.clip_param(clip, "surround_reverb", "impulse")), 3.0, "Cathedral is the default");
+    // (close the list again, so it does not cover the sliders under it)
+    d.click("fxEditor.surround_reverb.choice.impulse");
     // the Mix fader moves the wet level up and the dry level down
     d.drag("fxEditor.surround_reverb.slider.mix", 0.0, 40.0, 5);
     let (wet, dry) = (num(&d.clip_param(clip, "surround_reverb", "wet")), num(&d.clip_param(clip, "surround_reverb", "dry")));
     assert!(wet < 100.0 && (wet + dry - 100.0).abs() < 1e-6, "wet {wet} dry {dry}");
+    // on a 5.1 sequence the meters show all six channels, and the scales set their values by where they are pressed
+    d.exec("sequence.settings", json!({"mix": "5.1", "convertTracks": true}));
+    d.frames(3);
+    d.drag("fxEditor.surround_reverb.slider.fb_balance", 0.0, 60.0, 5);
+    assert!(num(&d.clip_param(clip, "surround_reverb", "fb_balance")) < -20.0, "pulled towards the surrounds");
+    d.drag("fxEditor.surround_reverb.slider.surround_width", 50.0, 0.0, 5);
+    assert!(num(&d.clip_param(clip, "surround_reverb", "surround_width")) > 130.0);
+    for side in ["input", "output"] {
+        assert!(d.element(&format!("fxEditor.surround_reverb.meters.{side}")).is_some(), "{side} meters");
+    }
+    d.snapshot("fx-editor-surround-reverb-51");
+    // the Presets menu sets every control at once, and offers what the user saved
+    d.click("fxEditor.surround_reverb.presets");
+    d.frames(2);
+    d.snapshot("fx-editor-surround-reverb-presets");
+    d.click("fxEditor.surround_reverb.preset.Surround Wash");
+    d.frames(3);
+    for (param, v) in [("room_size", 85.0), ("surround_width", 200.0), ("fb_balance", -70.0), ("wet", 30.0), ("dry", 70.0), ("predelay", 40.0)] {
+        assert_eq!(num(&d.clip_param(clip, "surround_reverb", param)), v, "{param}");
+    }
+    let index = d.exec("sequence.inspect", json!({}))["audio"][0]["items"][0]["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["effect"] == "surround_reverb")
+        .unwrap();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": index, "param": "room_size", "value": 42.0}));
+    d.exec("presets.save", json!({"name": "My barn", "clip": clip, "effects": [index]}));
+    d.frames(3);
+    d.click("fxEditor.surround_reverb.presets");
+    d.frames(2);
+    assert!(d.element("fxEditor.surround_reverb.preset.My barn").is_some(), "the saved preset is in the menu");
+    d.click("fxEditor.surround_reverb.preset.Cathedral");
+    d.frames(3);
+    assert_eq!(num(&d.clip_param(clip, "surround_reverb", "room_size")), 100.0);
 }
 
 #[test]

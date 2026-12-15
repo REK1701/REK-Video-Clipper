@@ -360,3 +360,20 @@ fn saved_projects_are_listed_in_home_and_open_recent() {
     assert!(!menus.as_array().unwrap().iter().any(|m| m["id"].as_str().is_some_and(|id| id.starts_with("file.openRecent."))));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Home's Clear button beside "Recent" empties the list and leaves the project files alone.
+#[test]
+fn home_clear_button_empties_the_recent_list() {
+    let dir = std::env::temp_dir().join(format!("fc-ui-recent-clear-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("kept.fcproj").to_string_lossy().to_string();
+    let mut d = Driver::new();
+    d.exec("file.saveAs", json!({"path": a}));
+    d.click("header.home");
+    d.click("import.clearRecent");
+    assert!(d.app().session.prefs.general.recent_projects.is_empty());
+    let left = d.ok("ui.elements", json!({"prefix": "import.recent."}));
+    assert!(left.as_array().unwrap().is_empty());
+    assert!(std::path::Path::new(&a).exists(), "the project itself is not deleted");
+    let _ = std::fs::remove_dir_all(&dir);
+}

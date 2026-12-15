@@ -137,7 +137,7 @@
 	<AudioFilterComponent ObjectID="77" ClassID="d10da199-beea-4dd1-b941-ed3a78766d51" Version="8">
 		<Component Version="6"><Params Version="1"><Param Index="0" ObjectRef="98"/></Params><ID>1</ID><DisplayName>Volume</DisplayName><Bypass>false</Bypass><Intrinsic>true</Intrinsic></Component>
 	</AudioFilterComponent>
-	<AudioComponentParam ObjectID="98" ClassID="a714635e-a628-4b27-9d59-77eba47dbc1a" Version="9"><Name>Level</Name><StartKeyframe>-91445760000000000,0.5,0,0,0,0,0,0</StartKeyframe></AudioComponentParam>
+	<AudioComponentParam ObjectID="98" ClassID="a714635e-a628-4b27-9d59-77eba47dbc1a" Version="9"><Name>Level</Name><StartKeyframe>-91445760000000000,0.0889139705,0,0,0,0,0,0</StartKeyframe></AudioComponentParam>
 	<VideoTransitionTrackItem ObjectID="60" ClassID="3eeaed31-f78e-4144-b8e8-077656517181" Version="5">
 		<TransitionTrackItem Version="3"><TrackItem Version="3"><Start>2413152000000</Start><End>2667168000000</End></TrackItem><Alignment>127008000000</Alignment><DisplayName>Cross Dissolve</DisplayName><MatchName>AE.ADBE Cross Dissolve New</MatchName><HasOutgoingClip>true</HasOutgoingClip><HasIncomingClip>true</HasIncomingClip></TransitionTrackItem>
 	</VideoTransitionTrackItem>

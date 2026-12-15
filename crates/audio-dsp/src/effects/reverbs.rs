@@ -386,10 +386,20 @@ const ER_TAPS: usize = 8;
 const ER_MS: [f32; ER_TAPS] = [7.1, 11.3, 15.7, 19.9, 24.2, 31.7, 38.3, 47.9];
 const ER_GAIN: [f32; ER_TAPS] = [0.8, -0.7, 0.62, -0.55, 0.47, -0.4, 0.33, -0.27];
 const CHUNK: usize = 256;
+/// A surround channel or the centre in the reverb's input, against a front channel.
+const FOLD: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// The rear early reflections come later than the front ones.
+const REAR_ER: f32 = 1.31;
 
 /// Early reflections (8 taps, alternating sides) plus the 8-line FDN late field, with
 /// low/high cut on the wet signal, wet width, and separate dry/wet levels. The centre input
 /// level controls how much of the mid (L+R) signal feeds the reverb.
+///
+/// On six channels (L, R, C, LFE, Ls, Rs) everything that comes in feeds the room and the room answers from every speaker
+/// but the subwoofer, whether or not that channel had anything of its own: the fronts (Front Width), the surrounds (Surround
+/// Width, with a tail of their own) and the centre (C Wet Level). LFE Input is how much of the subwoofer's signal excites
+/// the room; the LFE channel itself is not reverberated. The front/back balance turns the reverb down on the side it leaves
+/// (towards -100 it is in the surrounds).
 pub struct SurroundReverb {
     pv: ParamValues,
     sr: f32,
@@ -407,6 +417,28 @@ pub struct SurroundReverb {
     /// The reverb's left/right balance (−1 left … 1 right) and the output level.
     balance: Smoothed,
     level: Smoothed,
+    /// What the surrounds answer with (six channels only).
+    rear: Option<Box<Rear>>,
+    lfe: Smoothed,
+    surround_width: Smoothed,
+    centre_wet: Smoothed,
+    /// Front/back balance (−1 surrounds … 1 fronts).
+    front_back: Smoothed,
+}
+
+/// The surrounds' own room: a second tail, so they do not merely repeat the fronts.
+struct Rear {
+    late: Reverb,
+    lc: [OnePole; 2],
+    hc: [OnePole; 2],
+    scratch: [[f32; CHUNK]; 2],
+}
+
+impl Rear {
+    /// A room a little off the front one, so the two tails differ.
+    fn size(room: f32) -> f32 {
+        if room >= 8.0 { room - 8.0 } else { room + 8.0 }
+    }
 }
 
 impl SurroundReverb {
@@ -424,11 +456,20 @@ impl SurroundReverb {
         ParamSpec::new("wet", "Wet", 0.0, 100.0, 30.0, Unit::Percent),
         ParamSpec::new("balance", "Left Right Balance", -100.0, 100.0, 0.0, Unit::Percent),
         ParamSpec::new("gain", "Gain", -18.0, 18.0, 0.0, Unit::Decibels),
+        ParamSpec::new("lfe_input", "LFE Input", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamSpec::new("surround_width", "Surround Width", 0.0, 300.0, 100.0, Unit::Percent),
+        ParamSpec::new("center_wet", "Center Wet Level", 0.0, 100.0, 50.0, Unit::Percent),
+        ParamSpec::new("fb_balance", "Front Back Balance", -100.0, 100.0, 0.0, Unit::Percent),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
-        let mut late = Reverb::new(sample_rate, channels);
+        let mut late = Reverb::new(sample_rate, 2);
         late.set_param("mix", 100.0);
+        let rear = (channels >= 6).then(|| {
+            let mut late = Reverb::new(sample_rate, 2);
+            late.set_param("mix", 100.0);
+            Box::new(Rear { late, lc: [OnePole::default(); 2], hc: [OnePole::default(); 2], scratch: [[0.0; CHUNK]; 2] })
+        });
         let sm = |v| Smoothed::with_ms(v, sample_rate, 20.0);
         let mut s = SurroundReverb {
             pv: ParamValues::new(Self::PARAMS),
@@ -446,6 +487,11 @@ impl SurroundReverb {
             size: sm(1.0),
             balance: sm(0.0),
             level: sm(1.0),
+            rear,
+            lfe: sm(0.0),
+            surround_width: sm(1.0),
+            centre_wet: sm(0.5),
+            front_back: sm(0.0),
         };
         s.apply_params(true);
         s
@@ -464,12 +510,106 @@ impl SurroundReverb {
         self.size.set(0.5 + self.pv.v("room_size") / 100.0);
         self.balance.set(self.pv.v("balance") / 100.0);
         self.level.set(10f32.powf(self.pv.v("gain") / 20.0));
+        self.lfe.set(self.pv.v("lfe_input") / 100.0);
+        self.surround_width.set(self.pv.v("surround_width") / 100.0);
+        self.centre_wet.set(self.pv.v("center_wet") / 100.0);
+        self.front_back.set(self.pv.v("fb_balance") / 100.0);
+        if let Some(rear) = &mut self.rear {
+            rear.late.set_param("size", Rear::size(self.pv.v("room_size")));
+            rear.late.set_param("decay", self.pv.v("decay"));
+            rear.late.set_param("predelay", self.pv.v("predelay"));
+            rear.late.set_param("damping", self.pv.v("damping"));
+        }
         if snap {
             self.late.reset();
-            for s in [&mut self.dry, &mut self.wet, &mut self.early, &mut self.width, &mut self.centre, &mut self.size, &mut self.balance, &mut self.level] {
+            if let Some(rear) = &mut self.rear {
+                rear.late.reset();
+            }
+            for s in self.smoothed() {
                 s.snap();
             }
         }
+    }
+
+    fn smoothed(&mut self) -> [&mut Smoothed; 12] {
+        [
+            &mut self.dry,
+            &mut self.wet,
+            &mut self.early,
+            &mut self.width,
+            &mut self.centre,
+            &mut self.size,
+            &mut self.balance,
+            &mut self.level,
+            &mut self.lfe,
+            &mut self.surround_width,
+            &mut self.centre_wet,
+            &mut self.front_back,
+        ]
+    }
+
+    /// L, R, C, LFE, Ls, Rs.
+    fn process_surround(&mut self, channels: &mut [&mut [f32]]) {
+        let n = block_len(channels);
+        let (alc, ahc) = (OnePole::alpha(self.pv.v("low_cut"), self.sr), OnePole::alpha(self.pv.v("high_cut"), self.sr));
+        let ms = self.sr * 0.001;
+        let Some(mut rear) = self.rear.take() else { return };
+        let [l, r, c, lfe, ls, rs, ..] = channels else {
+            self.rear = Some(rear);
+            return;
+        };
+        let mut start = 0;
+        while start < n {
+            let len = (n - start).min(CHUNK);
+            let mut input = [0.0f32; CHUNK];
+            for (i, x) in input.iter_mut().enumerate().take(len) {
+                let k = start + i;
+                let (centre, sub) = (self.centre.tick(), self.lfe.tick());
+                *x = 0.5 * (l[k] + r[k]) + FOLD * (0.5 * (ls[k] + rs[k]) + centre * c[k] + sub * lfe[k]);
+            }
+            for buf in self.scratch.iter_mut().chain(rear.scratch.iter_mut()) {
+                buf[..len].copy_from_slice(&input[..len]);
+            }
+            {
+                let [a, b] = &mut self.scratch;
+                self.late.process(&mut [&mut a[..len], &mut b[..len]]);
+                let [a, b] = &mut rear.scratch;
+                rear.late.process(&mut [&mut a[..len], &mut b[..len]]);
+            }
+            for (i, x) in input.iter().enumerate().take(len) {
+                let k = start + i;
+                let size = self.size.tick();
+                self.er.push(*x);
+                let (mut front, mut back) = ([0.0f32; 2], [0.0f32; 2]);
+                for (tap, (ms_at, gain)) in ER_MS.iter().zip(ER_GAIN).enumerate() {
+                    front[tap % 2] += gain * self.er.read(ms_at * size * ms);
+                    back[tap % 2] += gain * self.er.read(ms_at * REAR_ER * size * ms);
+                }
+                let early = self.early.tick();
+                let (dry, wet) = (self.dry.tick(), self.wet.tick());
+                let (width, surround_width) = (self.width.tick(), self.surround_width.tick());
+                let mut wf = [self.scratch[0][i] + early * front[0], self.scratch[1][i] + early * front[1]];
+                let mut wb = [rear.scratch[0][i] + early * back[0], rear.scratch[1][i] + early * back[1]];
+                for side in 0..2 {
+                    wf[side] = self.hc[side].lp(ahc, self.lc[side].hp(alc, wf[side]));
+                    wb[side] = rear.hc[side].lp(ahc, rear.lc[side].hp(alc, wb[side]));
+                }
+                let middle = 0.5 * (wf[0] + wf[1]);
+                let rear_middle = 0.5 * (wb[0] + wb[1]);
+                let (balance, level, front_back) = (self.balance.tick(), self.level.tick(), self.front_back.tick());
+                let (left, right) = (1.0 - balance.max(0.0), 1.0 + balance.min(0.0));
+                let (fg, bg) = (1.0 + front_back.min(0.0), 1.0 - front_back.max(0.0));
+                let centre_wet = self.centre_wet.tick();
+                l[k] = level * (dry * l[k] + wet * fg * left * (middle + width * (wf[0] - middle)));
+                r[k] = level * (dry * r[k] + wet * fg * right * (middle + width * (wf[1] - middle)));
+                c[k] = level * (dry * c[k] + wet * centre_wet * middle);
+                lfe[k] *= level;
+                ls[k] = level * (dry * ls[k] + wet * bg * left * (rear_middle + surround_width * (wb[0] - rear_middle)));
+                rs[k] = level * (dry * rs[k] + wet * bg * right * (rear_middle + surround_width * (wb[1] - rear_middle)));
+            }
+            start += len;
+        }
+        self.rear = Some(rear);
     }
 }
 
@@ -480,11 +620,19 @@ impl AudioEffect for SurroundReverb {
         self.er.reset();
         self.lc = [OnePole::default(); 2];
         self.hc = [OnePole::default(); 2];
-        for s in [&mut self.dry, &mut self.wet, &mut self.early, &mut self.width, &mut self.centre, &mut self.size, &mut self.balance, &mut self.level] {
+        if let Some(rear) = &mut self.rear {
+            rear.late.reset();
+            rear.lc = [OnePole::default(); 2];
+            rear.hc = [OnePole::default(); 2];
+        }
+        for s in self.smoothed() {
             s.snap();
         }
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
+        if channels.len() >= 6 && self.rear.is_some() {
+            return self.process_surround(channels);
+        }
         let n = block_len(channels);
         let nch = channels.len().min(2);
         if nch == 0 {

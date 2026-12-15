@@ -180,9 +180,19 @@ fn begin(app: &mut FilmcraftApp, item: Option<filmcraft_project::ItemId>) {
     copy.state.selection.clear();
     copy.state.graphic_layers.clear();
     copy.state.project_selection.clear();
-    if copy.active_sequence().is_none() {
-        // nothing open to put the title on: a sequence of the usual size, which only the copy has
-        if let Err(e) = copy.execute("file.newSequence", json!({"name": "Title", "video": 1, "audio": 0})) {
+    // a title of the Project panel is designed at its own size: its objects are placed in those pixels
+    let own = item.and_then(|i| main.project.item(i)).and_then(|i| match i.kind {
+        filmcraft_project::ItemKind::Graphic { width, height, rate } => Some((width, height, rate)),
+        _ => None,
+    });
+    let fits = own.is_none_or(|(w, h, _)| copy.active_sequence().is_some_and(|q| q.settings.width == w && q.settings.height == h));
+    if copy.active_sequence().is_none() || !fits {
+        // nothing open that the title fits: a sequence which only the copy has
+        let mut p = json!({"name": "Title", "video": 1, "audio": 0});
+        if let Some((w, h, rate)) = own {
+            (p["width"], p["height"], p["fps"]) = (json!(w), json!(h), json!(rate.as_f64()));
+        }
+        if let Err(e) = copy.execute("file.newSequence", p) {
             app.ui.status = e.to_string();
             return;
         }
@@ -661,7 +671,9 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // the eye: show or hide the Timeline's picture behind the title (hidden: the title alone on the transparency grid)
     if let Some(tex) = picture {
         if app.rek.titler.backdrop_hidden && sel.is_some() {
-            crate::panels::monitor_view::transparency_grid(ui.painter(), pic, canvas);
+            let dark = sel.as_ref().and_then(|(c, _)| app.session.active_sequence()?.find_item(*c)).is_some_and(|(_, it)| dark_text(&it.effects));
+            let (light, shade) = if dark { LIGHT_SQUARES } else { DARK_SQUARES };
+            crate::panels::monitor_view::checker(ui.painter(), pic, canvas, light, shade);
         }
         ui.painter().image(tex, pic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     } else {
@@ -992,15 +1004,7 @@ fn designer_picture(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, w
             let frame = (q.settings.width, q.settings.height);
             let (track, it) = q.find_item(clip).map(|(t, it)| (t, it.clone()))?;
             *q.find_item_mut(clip)?.1 = crate::panels::graphics::authored_clip(&it, frame, size);
-            // the designer lays a title out: its layers stand where they start (a roll's scroll and other animation are the
-            // clip's, not the layout), scrolled by the view. A title with 3D text is shown as it is at the designer's time,
-            // for its animation to be worked on.
-            let item = q.find_item_mut(clip)?.1;
-            if graphic::three_d::is_3d(&item.effects) {
-                scroll_layers(item, f64::from(view));
-            } else {
-                shift_layers(item, f64::from(view), frame);
-            }
+            lay_out(q.find_item_mut(clip)?.1, f64::from(view), frame);
             q.track_mut(track)?.enabled = true;
             if hidden {
                 // the title alone: no other picture, no bars, timecode, scene labels or captions
@@ -1112,6 +1116,24 @@ fn content_extent(app: &FilmcraftApp, clip: ClipId, frame: (u32, u32)) -> Option
     (lo <= hi).then_some((lo, hi))
 }
 
+/// The clip as the designer draws it: laid out, its layers standing where they start (a roll's scroll and other animation
+/// are the clip's, not the layout), scrolled by `view` frame pixels. A title with 3D text is shown as it is at the designer's
+/// time, for its animation to be worked on.
+///
+/// The roll or crawl is switched off here: left on, the picture stands where the playhead has rolled it (and takes a view
+/// scroll back out, as it is worked out from where the layers are) while the objects' boxes and the text cursor, which have
+/// no roll, stand at the layout.
+fn lay_out(item: &mut filmcraft_project::TrackItem, view: f64, frame: (u32, u32)) {
+    if let Some(meta) = item.graphic.as_mut() {
+        meta.roll.mode = filmcraft_project::RollMode::Off;
+    }
+    if graphic::three_d::is_3d(&item.effects) {
+        scroll_layers(item, view);
+    } else {
+        shift_layers(item, view, frame);
+    }
+}
+
 /// Move every layer of `item` up by `dy` frame pixels, its animation kept.
 fn scroll_layers(item: &mut filmcraft_project::TrackItem, dy: f64) {
     if dy == 0.0 {
@@ -1170,5 +1192,75 @@ mod freeze_tests {
         // scrolled down by 250 px, everything is 250 px higher
         freeze_layer(&mut e, 250.0, (1920, 1080));
         assert_eq!(e.params.get("position").unwrap().value.as_vec2().map(|v| (v.x, v.y)), Some((400.0, 350.0)));
+    }
+
+    #[test]
+    fn a_rolling_title_is_drawn_where_its_objects_are_picked() {
+        use filmcraft_project::graphic_design::{GraphicMeta, Roll, RollMode};
+        let mut p = filmcraft_project::Project::new("t");
+        let rate = filmcraft_time::FrameRate::FPS_25;
+        let title = p.add_item("Roll", filmcraft_project::Label::Rose, filmcraft_project::ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
+        let secs = filmcraft_time::Tick::from_seconds_f64;
+        let range = filmcraft_time::TimeRange::new(secs(0.0), secs(10.0));
+        let mut item = p.make_track_item(title, filmcraft_project::TrackKind::Video, secs(0.0), range, rate).unwrap();
+        item.effects.push(graphic::new_text_layer("Cast", filmcraft_geom::Vec2::new(400.0, 600.0), 100.0));
+        item.graphic = Some(Box::new(GraphicMeta {
+            roll: Roll { mode: RollMode::Roll, start_off_screen: true, end_off_screen: true, ..Default::default() },
+            ..Default::default()
+        }));
+        let drawn_y = |item: &filmcraft_project::TrackItem, at: f64| {
+            filmcraft_render::graphic_clip::item_layer_specs(item, secs(at), (1920, 1080))[0].1.transform.position.y
+        };
+        assert_ne!(drawn_y(&item, 3.0), 600.0, "on the Timeline the roll moves it");
+        for view in [0.0, 250.0] {
+            let mut laid = item.clone();
+            lay_out(&mut laid, view, (1920, 1080));
+            // wherever the playhead stands: at the layout, and moved only by the designer's own scroll
+            for at in [0.0, 3.0, 9.0] {
+                assert_eq!(drawn_y(&laid, at), 600.0 - view, "scrolled {view}, at {at} s");
+            }
+        }
+    }
+}
+
+/// The squares behind a title shown alone: dark, so that white and pale text reads against them.
+const DARK_SQUARES: (Color32, Color32) = (Color32::from_gray(0x42), Color32::from_gray(0x34));
+/// The squares behind a title whose text is dark.
+const LIGHT_SQUARES: (Color32, Color32) = (Color32::from_gray(0xe0), Color32::from_gray(0xbe));
+
+/// Whether the title's text is dark: it has text, and none of it has a pale face.
+fn dark_text(effects: &[filmcraft_project::EffectInstance]) -> bool {
+    use filmcraft_project::ParamValue;
+    let luma = |e: &filmcraft_project::EffectInstance, id: &str| match e.params.get(id).map(|p| &p.value) {
+        Some(ParamValue::Color(c)) => Some(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]),
+        _ => None,
+    };
+    let mut text = effects.iter().filter(|e| e.effect == "graphic_text").peekable();
+    text.peek().is_some()
+        && text.all(|e| {
+            let ramp = matches!(e.params.get("fill_kind").map(|p| &p.value), Some(ParamValue::Choice(1)));
+            // (a face with no colour set is white)
+            let face = if ramp { luma(e, "gradient_start").zip(luma(e, "gradient_end")).map(|(a, b)| a.max(b)) } else { luma(e, "fill_color") };
+            face.unwrap_or(1.0) < 0.3
+        })
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{Param, ParamValue, graphic};
+
+    #[test]
+    fn only_a_title_with_dark_text_alone_gets_light_squares() {
+        let layer = |colour: [f32; 4]| {
+            let mut e = graphic::new_text_layer("Credits", Vec2::new(0.0, 0.0), 100.0);
+            e.params.insert("fill_color".into(), Param::new(ParamValue::Color(colour)));
+            e
+        };
+        let (white, black) = (layer([1.0, 1.0, 1.0, 1.0]), layer([0.0, 0.0, 0.0, 1.0]));
+        assert!(!super::dark_text(std::slice::from_ref(&white)));
+        assert!(super::dark_text(std::slice::from_ref(&black)));
+        assert!(!super::dark_text(&[black, white]), "one pale line needs the dark squares");
+        assert!(!super::dark_text(&[]), "no text: the usual dark squares");
     }
 }

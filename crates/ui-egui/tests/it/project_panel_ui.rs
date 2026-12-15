@@ -1340,3 +1340,48 @@ fn clearing_an_item_on_a_timeline_asks_first() {
     assert!(d.app().session.project.item(ocean).is_some());
     assert_eq!(clips(&mut d), on);
 }
+
+/// Each use listed by the Clear question has Open: it shows that sequence with the clips selected and leaves the question up.
+#[test]
+fn the_clear_question_opens_each_timeline_with_the_clip_selected() {
+    let mut d = Driver::demo();
+    let ocean = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id).expect("demo clip");
+    let first = d.app().session.state.active_sequence.unwrap();
+    // a second timeline that uses the clip, far enough along that it has to be scrolled to
+    d.exec("file.newSequenceFromClip", json!({"items": [ocean.0]}));
+    d.frames(6);
+    let second = d.app().session.state.active_sequence.unwrap();
+    assert_ne!(first, second);
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.frames(4);
+    d.exec("project.select", json!({"items": [ocean.0]}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    let uses = d.app().ui.clear_confirm.clone().expect("the question").uses;
+    let row = uses.iter().position(|u| u.4 == second.0).expect("listed");
+    d.click(&format!("clearConfirm.open.{row}"));
+    d.frames(6);
+    assert_eq!(d.app().session.state.active_sequence, Some(second));
+    let found: Vec<_> =
+        d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter()).filter(|c| c.item == ocean).map(|c| c.id).collect();
+    let selected = d.app().session.state.selection.clone();
+    assert!(!found.is_empty() && found.iter().all(|c| selected.contains(c)), "{found:?} {selected:?}");
+    assert!(d.has("clearConfirm.ok"), "the question stays for the next one");
+    d.snapshot("clear-open-timeline", None);
+
+    // back to the first: the clip is brought into view although the view was scrolled away
+    let row = uses.iter().position(|u| u.4 == first.0).expect("listed");
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.frames(4);
+    (d.app().ui.timeline.scroll, d.app().ui.timeline.target_scroll) = (500.0, 500.0);
+    d.exec("sequence.open", json!({"item": second.0}));
+    d.frames(4);
+    d.click(&format!("clearConfirm.open.{row}"));
+    d.frames(8);
+    let start = d.app().session.playhead().seconds();
+    let view = &d.app().ui.timeline;
+    assert!(view.scroll <= start && (start - view.scroll) * view.pps < 2000.0, "scroll {} start {start} pps {}", view.scroll, view.pps);
+    let clip = d.app().session.state.selection[0].0;
+    assert!(d.has(&format!("timeline.clip.{clip}")), "on screen");
+    d.click("clearConfirm.cancel");
+}

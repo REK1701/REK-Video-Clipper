@@ -854,3 +854,46 @@ fn a_mono_or_stereo_clip_on_a_51_track_keeps_its_level_and_panner() {
     let out = mix_all(&r, 0, 256);
     assert!(close(out[0][9], 0.1, 1e-4) && out[1][9].abs() < 1e-4, "hard left leaves only the left side: {:?}", [out[0][9], out[1][9]]);
 }
+
+/// A repeatable hiss: a reverb has nothing to say about DC (its low cut takes it out).
+fn hiss(i: i64, _: usize) -> f32 {
+    let x = (i as u64).wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((x >> 40) as f32 / (1u32 << 24) as f32 - 0.5) * 0.4
+}
+
+/// As in Premiere, a clip's Channel Volume sets what goes into its Surround Reverb, so a speaker that is turned down still
+/// has the room's reverb in it: the reverb itself answers from every speaker but the subwoofer.
+#[test]
+fn a_surround_reverb_fills_the_speakers_channel_volume_turned_down() {
+    let mut r = Rig::with_channels(&[hiss], 2);
+    r.track(0).channels = AudioChannels::Surround51;
+    set_master_51(&mut r);
+    r.track(0).items[0].source_channels = vec![0, 1, 0, 0, 0, 1];
+    let off = -287.5;
+    for (pid, db) in [("left", off), ("right", off), ("center", 0.0), ("lfe", off), ("left_surround", off), ("right_surround", off)] {
+        let chv = r.track(0).items[0].effects.iter_mut().find(|e| e.effect == "channel_volume").unwrap();
+        chv.params.get_mut(pid).unwrap().value = filmcraft_project::ParamValue::Float(db);
+    }
+    let rms = |c: &[f32]| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt();
+    let dry = mix_all(&r, 0, 24_000);
+    assert!(rms(&dry[2]) > 0.05, "only the centre is up");
+    for c in [0, 1, 3, 4, 5] {
+        assert!(rms(&dry[c]) < 1e-6, "channel {c} is off without a reverb: {}", rms(&dry[c]));
+    }
+
+    let mut verb = filmcraft_project::find_effect("surround_reverb").unwrap().instance();
+    verb.params.get_mut("dry").unwrap().value = filmcraft_project::ParamValue::Float(50.0);
+    verb.params.get_mut("wet").unwrap().value = filmcraft_project::ParamValue::Float(50.0);
+    r.track(0).items[0].effects.push(verb);
+    let wet = mix_all(&r, 0, 24_000);
+    let level: Vec<f32> = wet.iter().map(|c| rms(&c[4800..])).collect();
+    for c in [0, 1, 4, 5] {
+        assert!(level[c] > 1e-3, "reverb in channel {c}: {level:?}");
+    }
+    assert!(level[3] < 1e-6, "none in the subwoofer: {level:?}");
+    // and the window's meters have what it heard and put out there
+    let id = r.track(0).items[0].id.0;
+    let heard = crate::audio_fx::levels_at(id, 12_000, 48_000).expect("levels at the playhead");
+    assert!(heard.input[2] > 0.1 && heard.input[4] == 0.0, "{heard:?}");
+    assert!(heard.output[4] > 1e-3 && heard.output[5] > 1e-3, "{heard:?}");
+}

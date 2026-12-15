@@ -378,7 +378,7 @@ impl Decoder {
             return unsupported("slice groups (FMO)");
         }
         if sh.field_pic {
-            return unsupported("field pictures");
+            return unsupported("interlaced (field picture) coding");
         }
         if matches!(sh.slice_type, SliceType::Sp | SliceType::Si) {
             return unsupported("SP/SI slices");

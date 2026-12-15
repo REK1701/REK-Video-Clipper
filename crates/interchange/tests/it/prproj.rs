@@ -1,7 +1,7 @@
 //! Premiere Pro project (`.prproj`) import.
 
 use filmcraft_interchange::{Format, detect, import};
-use filmcraft_project::{ItemKind, TrackKind, find_effect};
+use filmcraft_project::{AudioChannels, ItemId, ItemKind, SILENT_CHANNEL, TrackKind, find_effect};
 
 /// A Premiere project file of the shape Premiere writes (gzip around the XML), cut down to a bin with
 /// one media file, a sequence with a video clip (sped up, with Motion and Lumetri), its audio, an
@@ -970,7 +970,19 @@ fn with_audio_effects() -> String {
             &[(304, "Range", "0.29113924503326416"), (305, "EQ Band 1", "0.46428570151329041"), (306, "EQ Band 10", "0.53571426868438721")],
         ),
         effect(203, "Studio Reverb", true, &[(307, "Wet Output Level", "0.18279570341110229"), (308, "Decay", "0.51530599594116211")]),
-        effect(204, "Channel Volume", false, &[(309, "Left", "0.17782793939113617"), (310, "Right", "1.")]),
+        effect(
+            204,
+            "Channel Volume",
+            false,
+            &[
+                (309, "Left", "0.17782793939113617"),
+                (310, "Right", "1."),
+                (311, "Center", "0.05623413251903491"),
+                (312, "LFE", "0.35481338923357547"),
+                (313, "Left Surround", "0.0"),
+                (314, "Right Surround", "0.17782793939113617"),
+            ],
+        ),
         effect(205, "Fill Left with Right", false, &[]),
         effect(206, "Wobbler 9000", false, &[]),
     ];
@@ -1000,13 +1012,175 @@ fn audio_effects_come_across_with_estimated_settings() {
     assert!(!sound.effect("studio_reverb").unwrap().enabled);
     assert!((float(sound, "studio_reverb", "wet") - 18.28).abs() < 0.01);
     assert!((float(sound, "studio_reverb", "decay") - 51.53).abs() < 0.01);
-    // Channel Volume's left is -15 dB
-    assert!((float(sound, "channel_volume", "left") + 15.0).abs() < 1e-3);
-    assert!(float(sound, "channel_volume", "right").abs() < 1e-9);
+    // Channel Volume is on Premiere's scale: 0.1778 is 0 dB and 1.0 its +15 dB top
+    assert!(float(sound, "channel_volume", "left").abs() < 1e-3);
+    assert!((float(sound, "channel_volume", "right") - 15.0).abs() < 1e-3);
+    // and the other four speakers of a 5.1 clip
+    assert!((float(sound, "channel_volume", "center") + 10.0).abs() < 1e-3);
+    assert!((float(sound, "channel_volume", "lfe") - 6.0).abs() < 1e-3);
+    assert!(float(sound, "channel_volume", "left_surround") <= -96.0, "no sound at all");
+    assert!(float(sound, "channel_volume", "right_surround").abs() < 1e-3);
     assert!(sound.effect("fill_left").is_some());
     // the Volume level inside its own wrapper is still read
     assert!((float(sound, "volume", "level") + 6.0206).abs() < 1e-3);
     // an effect we have nothing like is named, and the others say they are estimates
     assert!(report.mentions("Wobbler 9000"), "{report}");
     assert!(report.mentions("estimated"), "{report}");
+}
+
+/// A title's `ImporterPrefs`: the header, then a zlib stream (one stored block) of the UTF-16 layout saying `text`.
+fn title_prefs(text: &str) -> String {
+    let layout = format!(
+        r#"<?xml version="1.0" encoding="UTF-16" ?><Adobe_Root><LayoutDimension><pXPIXELS>1920</pXPIXELS><pYLINES>1080</pYLINES></LayoutDimension><TextChain><TextLine><BaseProperties><txBase>500</txBase></BaseProperties><TRString>{text}</TRString></TextLine></TextChain></Adobe_Root>"#
+    );
+    let utf16: Vec<u8> = layout.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let len = u16::try_from(utf16.len()).unwrap();
+    let mut bytes = b"CompressedTitle\0".to_vec();
+    bytes.extend([0x78, 0x01, 0x01]);
+    bytes.extend(len.to_le_bytes());
+    bytes.extend((!len).to_le_bytes());
+    bytes.extend(utf16);
+    base64(&bytes)
+}
+
+/// Premiere writes the same title data once: a copy of a title carries only the `BinaryHash` of it, and must come in with
+/// the text just the same.
+#[test]
+fn a_copied_title_that_only_points_at_its_data_comes_in_with_its_text() {
+    let title = |uid: &str, prefs: &str| {
+        format!(
+            r#"<Media ObjectUID="{uid}"><FilePath>1414091852</FilePath><ImplementationID>ad0be7ce-e015-4877-9777-93c98f30dcac</ImplementationID><Title>{uid}</Title><ImporterPrefs Encoding="base64" BinaryHash="same">{prefs}</ImporterPrefs></Media>"#
+        )
+    };
+    let source = |id: u32, uid: &str| format!(r#"<VideoMediaSource ObjectID="{id}"><MediaSource><Media ObjectURef="{uid}"/></MediaSource></VideoMediaSource>"#);
+    let added = format!("{}{}{}{}</PremiereData>", source(24, "copy"), source(25, "first"), title("first", &title_prefs("Hello")), title("copy", ""));
+    let xml = MINI
+        .replace(r#"<Source ObjectRef="20"/><PlaybackSpeed>"#, r#"<Source ObjectRef="24"/><PlaybackSpeed>"#)
+        .replace(r#"<Source ObjectRef="20"/><InPoint>0</InPoint>"#, r#"<Source ObjectRef="25"/><InPoint>0</InPoint>"#)
+        .replace("</PremiereData>", &added);
+    let (imp, _) = import(xml.as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    let texts: Vec<Option<&str>> = seq.video_tracks[0]
+        .items
+        .iter()
+        .map(|c| {
+            c.effect("graphic_text").and_then(|e| e.params.get("text")).and_then(|p| match &p.value {
+                filmcraft_project::ParamValue::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(texts, [Some("Hello"), Some("Hello")], "the title with its own data and the one pointing at it");
+}
+
+/// Premiere keeps every title in a bin. Each comes in as a title of its own in that bin, its clips are clips of it (not of
+/// one shared stand-in), a title no sequence uses is there too, and importing into an open project keeps their objects.
+#[test]
+fn titles_come_in_as_bin_items_their_clips_belong_to() {
+    let media = |uid: &str, text: &str| {
+        format!(
+            r#"<Media ObjectUID="{uid}"><FilePath>1414091852</FilePath><ImplementationID>ad0be7ce-e015-4877-9777-93c98f30dcac</ImplementationID><Title>{uid}</Title><ImporterPrefs Encoding="base64">{}</ImporterPrefs></Media>"#,
+            title_prefs(text)
+        )
+    };
+    let in_bin = |key: &str, name: &str, clip: u32, media_uid: &str| {
+        format!(
+            r#"<ClipProjectItem ObjectUID="cpi-{key}"><ProjectItem><Name>{name}</Name></ProjectItem><MasterClip ObjectURef="mc-{key}"/></ClipProjectItem><MasterClip ObjectUID="mc-{key}"><Clips><Clip Index="0" ObjectRef="{clip}"/></Clips><Name>{name}</Name></MasterClip><VideoClip ObjectID="{clip}"><Clip><Source ObjectRef="{}"/></Clip></VideoClip><VideoMediaSource ObjectID="{}"><MediaSource><Media ObjectURef="{media_uid}"/></MediaSource></VideoMediaSource>"#,
+            clip + 100,
+            clip + 100
+        )
+    };
+    let added = format!(
+        r#"<BinProjectItem ObjectUID="titles"><ProjectItem><Name>Titles</Name></ProjectItem><ProjectItemContainer><Items><Item Index="0" ObjectURef="cpi-open"/><Item Index="1" ObjectURef="cpi-spare"/></Items></ProjectItemContainer></BinProjectItem>{}{}{}{}</PremiereData>"#,
+        in_bin("open", "Opening Card", 240, "first"),
+        in_bin("spare", "Spare Card", 241, "second"),
+        media("first", "Hello"),
+        media("second", "Unused"),
+    );
+    let xml = MINI
+        .replace(r#"<Item Index="1" ObjectURef="cpi-seq"/>"#, r#"<Item Index="1" ObjectURef="cpi-seq"/><Item Index="2" ObjectURef="titles"/>"#)
+        .replace(r#"<Source ObjectRef="20"/><PlaybackSpeed>"#, r#"<Source ObjectRef="340"/><PlaybackSpeed>"#)
+        .replace(
+            r#"<Source ObjectRef="20"/><InPoint>0</InPoint><OutPoint>2540160000000<"#,
+            r#"<Source ObjectRef="340"/><InPoint>0</InPoint><OutPoint>2540160000000<"#,
+        )
+        .replace("</PremiereData>", &added);
+    let (imp, _) = import(xml.as_bytes(), Format::Prproj, None).unwrap();
+
+    let check = |p: &filmcraft_project::Project, seq: ItemId| {
+        let find = |name: &str| {
+            let found: Vec<_> = p.items.values().filter(|i| i.name == name && matches!(i.kind, ItemKind::Graphic { .. })).collect();
+            assert_eq!(found.len(), 1, "one `{name}`");
+            let bin = p.root.parent_of(found[0].id).and_then(|b| p.root.find_bin(b)).map(|b| b.name.clone());
+            assert_eq!(bin.as_deref(), Some("Titles"), "`{name}` is in its Premiere bin");
+            found[0].id
+        };
+        let (card, spare) = (find("Opening Card"), find("Spare Card"));
+        assert!(p.items.values().all(|i| i.name != "Graphic"), "no stand-in source");
+        assert!(p.source_graphics.contains_key(&spare), "a title no sequence uses is still a title");
+        let master = &p.source_graphics[&card];
+        let clips = &p.sequence(seq).unwrap().video_tracks[0].items;
+        assert_eq!(clips.len(), 2);
+        for c in clips {
+            assert_eq!(c.item, card);
+            let layers: Vec<_> = c.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).cloned().collect();
+            assert_eq!(layers, master.layers, "the clip shows what the bin item holds");
+        }
+    };
+    check(&imp.project, imp.sequences[0]);
+
+    let mut open = filmcraft_project::Project::new("Open");
+    let seqs = filmcraft_interchange::merge_into(&mut open, imp, None);
+    check(&open, seqs[0]);
+}
+
+/// `MINI` turned into a 5.1 sequence: a 5.1 Mix and track with their faders turned down, and the clip's six speakers fed
+/// from the file's two channels (the last from nothing).
+fn surround() -> String {
+    let fader = |chain: u32, fader: u32, param: u32, gain: &str| {
+        format!(
+            "<AudioComponentChain ObjectID=\"{chain}\"><ComponentChain><Components><Component Index=\"0\" ObjectRef=\"{fader}\"/></Components></ComponentChain></AudioComponentChain>\
+<AudioFader ObjectID=\"{fader}\"><AudioComponent><Component><Params><Param Index=\"0\" ObjectRef=\"{param}\"/></Params></Component></AudioComponent></AudioFader>\
+<AudioComponentParam ObjectID=\"{param}\"><Name>Volume</Name><StartKeyframe>-91445760000000000,{gain},0,0,0,0,0,0</StartKeyframe></AudioComponentParam>"
+        )
+    };
+    let channels: String = ["0", "1", "0", "0", "0", "18446744073709551615"]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("<SecondaryContent ObjectID=\"{}\"><ChannelIndex>{c}</ChannelIndex></SecondaryContent>", 600 + i))
+        .collect();
+    let items: String = (0..6).map(|i| format!("<SecondaryContentItem Index=\"{i}\" ObjectRef=\"{}\"/>", 600 + i)).collect();
+    let mix = "<AudioMixTrack ObjectID=\"500\"><AudioTrack><ComponentOwner><Components ObjectRef=\"501\"/></ComponentOwner><ChannelType>2</ChannelType></AudioTrack></AudioMixTrack>";
+    let extra = format!("{mix}{}{}{channels}", fader(501, 502, 503, "0.5"), fader(511, 512, 513, "0.25"));
+    let changed = MINI
+        .replacen("<FrameRate>5292000</FrameRate></TrackGroup>", "<FrameRate>5292000</FrameRate></TrackGroup><MasterTrack ObjectRef=\"500\"/>", 1)
+        .replacen(
+            "<AudioClipTrack ObjectUID=\"at1\" ClassID=\"097f6203-99ae-11d5-84f2-8cf14bde7040\" Version=\"6\">",
+            "<AudioClipTrack ObjectUID=\"at1\" ClassID=\"097f6203-99ae-11d5-84f2-8cf14bde7040\" Version=\"6\"><AudioTrack><ComponentOwner><Components ObjectRef=\"511\"/></ComponentOwner><ChannelType>2</ChannelType></AudioTrack>",
+            1,
+        )
+        .replacen("<Gain>0.5</Gain>", &format!("<SecondaryContents>{items}</SecondaryContents><Gain>0.5</Gain>"), 1)
+        .replacen("</PremiereData>", &format!("{extra}</PremiereData>"), 1);
+    assert!(changed.contains("MasterTrack ObjectRef") && changed.contains("SecondaryContentItem") && changed.contains("ObjectRef=\"511\""));
+    changed
+}
+
+#[test]
+fn a_surround_sequence_keeps_its_format_speaker_map_and_faders() {
+    let (imp, _) = import(surround().as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    assert_eq!(seq.settings.audio_master, AudioChannels::Surround51);
+    // the Mix at half gain, the track at a quarter
+    assert!((seq.master_volume_db + 6.0206).abs() < 1e-3, "{}", seq.master_volume_db);
+    let track = &seq.audio_tracks[0];
+    assert_eq!(track.channels, AudioChannels::Surround51);
+    assert!((track.volume_db + 12.0412).abs() < 1e-3, "{}", track.volume_db);
+    assert_eq!(track.items[0].source_channels, vec![0, 1, 0, 0, 0, SILENT_CHANNEL]);
+    // and the plain fixture is still a stereo sequence, its track and clip as they were
+    let (imp, _) = import(MINI.as_bytes(), Format::Prproj, None).unwrap();
+    let seq = imp.project.sequence(imp.sequences[0]).unwrap();
+    assert_eq!(seq.settings.audio_master, AudioChannels::Stereo);
+    assert_eq!(seq.audio_tracks[0].channels, AudioChannels::Stereo);
+    assert_eq!((seq.master_volume_db, seq.audio_tracks[0].volume_db), (0.0, 0.0));
+    assert!(seq.audio_tracks[0].items[0].source_channels.is_empty());
 }

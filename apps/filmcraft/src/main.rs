@@ -354,11 +354,13 @@ fn app_creator(
                 .collect()
         }));
         // Link Media ▸ Locate…, Attach Proxies, Reconnect Full Resolution: one path, not imported.
-        app.hooks.pick_file_for_relink = Some(Box::new(|exts: &[&str], _hint| {
-            rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts))
-                .pick_file()
-                .map(|p| p.to_string_lossy().to_string())
+        app.hooks.pick_file_for_relink = Some(Box::new(|exts: &[&str], hint| {
+            let mut dialog = rfd::FileDialog::new().add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts));
+            // a relink of one file opens where that file is
+            if let Some(folder) = hint.as_ref().and_then(|h| h.params["folder"].as_str()).map(std::path::Path::new).filter(|d| d.is_dir()) {
+                dialog = dialog.set_directory(folder);
+            }
+            dialog.pick_file().map(|p| p.to_string_lossy().to_string())
         }));
         app.hooks.pick_save = Some(Box::new(|name: &str| {
             rfd::FileDialog::new()

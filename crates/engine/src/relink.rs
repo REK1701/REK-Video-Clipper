@@ -418,14 +418,38 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
     out
 }
 
+/// How the new file is unlike what the item had, in words: a link made with `force` says so.
+fn differences(old: &MediaInfo, new: &MediaInfo) -> Vec<String> {
+    let mut out = Vec::new();
+    if old.duration > Tick::ZERO && (new.duration.0.saturating_sub(old.duration.0)).saturating_abs() > old.frame_rate().frame_duration().0 {
+        out.push(format!("length {:.1}s, was {:.1}s", new.duration.seconds(), old.duration.seconds()));
+    }
+    match (&old.video, &new.video) {
+        (Some(a), Some(b)) => {
+            if (a.width, a.height) != (b.width, b.height) {
+                out.push(format!("picture {}×{}, was {}×{}", b.width, b.height, a.width, a.height));
+            }
+            if a.frame_rate != b.frame_rate {
+                out.push(format!("{}, was {}", b.frame_rate.label(), a.frame_rate.label()));
+            }
+        }
+        (Some(_), None) => out.push("no picture".into()),
+        _ => {}
+    }
+    if old.audio().is_some() && new.audio().is_none() {
+        out.push("no sound".into());
+    }
+    out
+}
+
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
 pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.relink", "need `item`"))?;
     let path = str_p(p, "path").ok_or_else(|| bad("media.relink", "need `path`"))?.to_string();
     let force = bool_p(p, "force").unwrap_or(false);
     let o = MatchOptions::from_params(p);
-    let old = match s.project.item(item).and_then(|i| i.as_media()).map(|m| m.media.clone()) {
-        Some(MediaRef::File { path }) => path,
+    let (old, old_info) = match s.project.item(item).and_then(|i| i.as_media()).map(|m| (m.media.clone(), m.info.clone())) {
+        Some((MediaRef::File { path }, info)) => (path, info),
         _ => return Err(bad("media.relink", format!("item {} is not file media", item.0))),
     };
     let mut c = check_candidate(s, item, &path, &o)?;
@@ -441,12 +465,13 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         c.info = Some(src.info().clone());
         c.source = Some(src);
     }
+    let unlike = c.info.as_ref().map(|new| differences(&old_info, new)).unwrap_or_default();
     let mut plans = vec![Plan { item, cand: c }];
     if o.relink_others {
         plans.extend(others(s, item, &old, &path, &o));
     }
     let rows = apply(s, plans, o.align_timecode, "Link Media")?;
-    Ok(json!({"relinked": rows, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    Ok(json!({"relinked": rows, "differences": unlike, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
 /// `media.replaceFootage {item, path}`: the item takes another file, whatever it is, with no checks. Every clip
@@ -710,7 +735,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Link Media…",
             menu: &["File"],
             shortcut: None,
-            params: r#"{}  (opens the Link Media dialog; agents use media.relink / media.autoRelink)"#,
+            params: r#"{"item":id?}  (opens the Link Media dialog, or with `item` the app asks for that one file; agents use media.relink / media.autoRelink)"#,
             enabled: always,
             run: |s, _| {
                 let list = refresh(s);

@@ -183,6 +183,20 @@ pub fn zoomed_thumbnail_tiles(
     tiles.into_iter().map(|(x, t)| (x0 + (x - x0) * r, tile_w * r, t)).collect()
 }
 
+/// The media with an attached proxy behind a clip's picture (through subclips and the shown multi-camera angle).
+pub(super) fn proxied_media(app: &FilmcraftApp, it: &TrackItem) -> Option<filmcraft_project::ItemId> {
+    let p = &app.session.project;
+    let item = p
+        .sequence(it.item)
+        .and_then(|q| {
+            let track = q.angle_video_track_index(it.multicam_angle(q)?)?;
+            q.video_tracks.get(track)?.item_at(it.source_in).map(|inner| inner.item)
+        })
+        .unwrap_or(it.item);
+    p.resolve_media(item).filter(|(_, m, _)| m.proxy.is_some()).map(|(id, _, _)| id)
+}
+
+/// Draws one clip. Returns where its "P" badge went, when the clip has a proxy.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_clip(
     app: &mut FilmcraftApp,
@@ -195,7 +209,7 @@ pub(super) fn draw_clip(
     selected: bool,
     t: &Tokens,
     rate: FrameRate,
-) {
+) -> Option<Rect> {
     // a custom (hex) label colour wins over the label preset's
     let base = it.custom_label_color.map_or_else(
         || label_color(app, it.label),
@@ -263,7 +277,18 @@ pub(super) fn draw_clip(
     // name band (View ▸ the wrench menu's Show Video Names / Show Audio Names): a hidden name keeps
     // the multicam angle and the speed, which say something the name does not
     let names = if kind == TrackKind::Video { app.ui.timeline.show_video_names } else { app.ui.timeline.show_audio_names };
+    // "P" at the right of the name band (left of "fx") on a video clip with a proxy; lit while proxies are in use
+    let fx = (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0;
+    let badge = (kind == TrackKind::Video && w > 24.0 && proxied_media(app, it).is_some()).then(|| {
+        let right = body.max.x - if fx { 24.0 } else { 6.0 };
+        Rect::from_min_max(pos2(right - 14.0, body.min.y + 2.0), pos2(right, body.min.y + 15.0))
+    });
     if w > 24.0 {
+        // the name stops at the badge
+        let name_p = match badge {
+            Some(b) => clip_p.with_clip_rect(Rect::from_min_max(body.min, pos2(b.min.x - 3.0, body.max.y)).intersect(clip_p.clip_rect())),
+            None => clip_p.clone(),
+        };
         let mut label = if names { it.name.clone() } else { String::new() };
         if let Some(m) = it.multicam.filter(|m| m.enabled) {
             let cam = app.session.project.sequence(it.item).and_then(|q| q.cameras().cameras.get(m.angle as usize).map(|c| c.name.clone()));
@@ -274,7 +299,7 @@ pub(super) fn draw_clip(
             label = if label.is_empty() { speed } else { format!("{label} {speed}") };
         }
         if !label.is_empty() {
-            clip_p.text(
+            name_p.text(
                 pos2(body.min.x + 6.0, body.min.y + 8.5),
                 Align2::LEFT_CENTER,
                 label,
@@ -283,8 +308,12 @@ pub(super) fn draw_clip(
             );
         }
     }
+    if let Some(b) = badge {
+        clip_p.rect_filled(b, 2.0, if app.session.media.use_proxies() { t.accent } else { Color32::from_gray(70) });
+        clip_p.text(b.center(), Align2::CENTER_CENTER, "P", Tokens::ui(10.0), Color32::WHITE);
+    }
     // fx badge right-aligned in the header (italic-ish "fx")
-    if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
+    if fx {
         let col = if it.has_standard_effects() { Color32::from_rgb(0xe8, 0xc5, 0x4a) } else { Color32::from_rgb(0x91, 0xa2, 0xac) };
         clip_p.text(
             pos2(body.max.x - 6.0, body.min.y + 8.5),
@@ -316,6 +345,7 @@ pub(super) fn draw_clip(
         p.rect_stroke(body.shrink(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
         p.rect_stroke(body, 0.0, Stroke::new(2.0, t.clip_selected_border), StrokeKind::Inside);
     }
+    badge
 }
 
 /// 45° hatching over `r` (transitions, and the empty end of a nested sequence clip).

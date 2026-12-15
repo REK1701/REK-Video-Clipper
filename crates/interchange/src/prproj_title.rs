@@ -164,9 +164,8 @@ fn rgb(spec: Node) -> Option<[f32; 4]> {
     Some([c("red")?, c("green")?, c("blue")?, 1.0])
 }
 
-/// The title a `Media` object holds, if its data reads.
-pub(crate) fn read(media: Node) -> Option<Title> {
-    let prefs = child(media, "ImporterPrefs")?.text()?;
+/// The title a `Media` object's `ImporterPrefs` holds, if it reads.
+pub(crate) fn read(prefs: &str) -> Option<Title> {
     let xml = layout_xml(prefs)?;
     let doc = parse(&xml).ok()?;
     let root = doc.root_element();
@@ -387,6 +386,11 @@ pub(crate) fn read(media: Node) -> Option<Title> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The title of a `Media` element that holds its own data.
+    fn read(media: Node) -> Option<Title> {
+        super::read(child(media, "ImporterPrefs")?.text()?)
+    }
 
     const LAYOUT: &str = r#"<?xml version="1.0" encoding="UTF-16" ?><Adobe_Root><InscriberLayouts><Layout><LayoutDimension><pXPIXELS>1920</pXPIXELS><pYLINES>1080</pYLINES></LayoutDimension>
 <Layers><Layer><TextPage><TextChain><ChainProperty><Position><x>100</x><y>400</y></Position><Size><x>1000</x><y>200</y></Size></ChainProperty>

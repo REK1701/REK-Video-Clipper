@@ -259,6 +259,7 @@ impl MpegSource {
                     };
                     src.file = Some(file);
                     src.video = Some(track);
+                    src.refuse_field_pictures()?;
                     src.describe_video(rate_from_pts)?;
                     if let Some(file) = src.file.take() {
                         src.setup_audio(file, origin);
@@ -384,6 +385,16 @@ impl MpegSource {
         }
         let file = self.file.as_ref().ok_or_else(|| CodecError::Container("no stream file".into()))?;
         file.read_unit(&self.bytes, v.stream, u).map_err(|e| CodecError::Container(e.to_string()))
+    }
+
+    /// Field pictures are not decoded, and one met part way through would fail there. An H.264 stream that may hold them
+    /// is looked through on opening, so it is refused whole (cameras write whole frames into such streams for 30p).
+    fn refuse_field_pictures(&self) -> crate::Result<()> {
+        let Some(v) = self.video.as_ref().filter(|v| v.kind == VKind::H264) else { return Ok(()) };
+        if filmcraft_h264::any_field_picture((0..v.units.len()).map_while(|i| self.read_unit(v, i).ok())) {
+            return Err(CodecError::Unsupported("H.264: interlaced (field picture) coding".into()));
+        }
+        Ok(())
     }
 
     /// Fill in the video stream info from the first picture.

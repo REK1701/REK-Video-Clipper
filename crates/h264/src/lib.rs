@@ -1,6 +1,6 @@
 //! Clean-room pure-Rust H.264 / AVC decoder, implemented from ITU-T Rec. H.264 (ISO/IEC 14496-10).
 //!
-//! Supported: progressive (frame) coding, 8-bit 4:2:0, Baseline / Main / High profiles — CAVLC and CABAC,
+//! Supported: frame pictures (progressive, or in a stream that also allows field coding), 8-bit 4:2:0, Baseline / Main / High profiles — CAVLC and CABAC,
 //! I/P/B slices, 8x8 transform, custom scaling matrices, weighted prediction, spatial/temporal direct,
 //! multiple slices, long-term references and all MMCOs, deblocking.
 //!
@@ -28,6 +28,7 @@ mod deblock;
 mod decoder;
 pub mod dpb;
 mod error;
+mod fields;
 mod inter;
 mod intra;
 mod mbtypes;
@@ -43,6 +44,7 @@ mod transform;
 
 pub use decoder::{DecodeStats, Decoder, default_threads};
 pub use error::{Error, Result};
+pub use fields::any_field_picture;
 
 /// Colour description from the VUI (ITU-T H.273 code points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

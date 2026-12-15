@@ -389,14 +389,19 @@ pub fn grid_cells(pic: Rect, area: Rect) -> Vec<Rect> {
 /// Paint the Transparency Grid behind the picture `pic`, where it overlaps `visible`: light
 /// squares as one rectangle, the dark ones as one mesh.
 pub fn transparency_grid(p: &egui::Painter, pic: Rect, visible: Rect) {
+    checker(p, pic, visible, GRID_LIGHT, GRID_DARK);
+}
+
+/// [`transparency_grid`] in squares of the given colours.
+pub fn checker(p: &egui::Painter, pic: Rect, visible: Rect, light: Color32, dark: Color32) {
     let area = pic.intersect(visible);
     if !area.is_positive() {
         return;
     }
-    p.rect_filled(area, 0.0, GRID_LIGHT);
+    p.rect_filled(area, 0.0, light);
     let mut mesh = egui::Mesh::default();
     for cell in grid_cells(pic, area) {
-        mesh.add_colored_rect(cell, GRID_DARK);
+        mesh.add_colored_rect(cell, dark);
     }
     p.add(egui::Shape::mesh(mesh));
 }

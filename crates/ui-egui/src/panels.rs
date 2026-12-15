@@ -449,6 +449,14 @@ pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKin
             let _ = crate::menus::invoke(app, ui.ctx(), "sequence.createProxies", serde_json::json!({}));
             close = true;
         }
+        let r = ui.add_enabled(app.session.state.active_sequence.is_some(), egui::Button::new(tl!("Delete Proxies…")));
+        app.auto.add("panel.menu.Timeline.deleteProxies", r.rect, "Delete Proxies…");
+        if r.clicked() {
+            if let Err(e) = crate::menus::invoke(app, ui.ctx(), "sequence.deleteProxies", serde_json::json!({})) {
+                app.ui.status = e;
+            }
+            close = true;
+        }
         let r = ui.add_enabled(app.session.state.active_sequence.is_some(), egui::Button::new(tl!("Reveal Sequence in Project")));
         app.auto.add("panel.menu.Timeline.revealSequence", r.rect, "Reveal Sequence in Project");
         if r.clicked() {

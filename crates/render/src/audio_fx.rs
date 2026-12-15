@@ -7,7 +7,7 @@
 //! chain's tails to build up. Latency (limiter look-ahead, STFT effects) is compensated by feeding
 //! the chain ahead of its output.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 use filmcraft_audio_dsp::AudioEffect;
@@ -380,6 +380,54 @@ fn structure_hash(item: &TrackItem) -> u64 {
 
 const BLOCK: usize = 256;
 
+/// What a clip's Surround Reverb heard and answered with: the peak of each channel (L, R, C, LFE, Ls, Rs; a stereo clip
+/// has the first two) over a stretch of the timeline. For the meters of its window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Levels {
+    pub input: [f32; 6],
+    pub output: [f32; 6],
+}
+
+impl Levels {
+    fn louder(self, other: Levels) -> Levels {
+        let max = |a: [f32; 6], b: [f32; 6]| std::array::from_fn(|i| a.get(i).copied().unwrap_or(0.0).max(b.get(i).copied().unwrap_or(0.0)));
+        Levels { input: max(self.input, other.input), output: max(self.output, other.output) }
+    }
+}
+
+/// Levels by clip, then by block of the timeline. Sound is made a little ahead of being heard, so they are kept by place
+/// rather than as "the latest".
+fn levels() -> &'static Mutex<HashMap<u64, BTreeMap<i64, Levels>>> {
+    static L: OnceLock<Mutex<HashMap<u64, BTreeMap<i64, Levels>>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+/// The levels of clip `clip`'s Surround Reverb heard in the 50 ms up to timeline sample `sample`.
+pub fn levels_at(clip: u64, sample: i64, sr: u32) -> Option<Levels> {
+    let last = sample.div_euclid(BLOCK as i64);
+    let first = last.saturating_sub(i64::from(sr / 20) / BLOCK as i64);
+    let all = levels().lock().unwrap_or_else(|e| e.into_inner());
+    all.get(&clip)?.range(first..=last).map(|(_, l)| *l).reduce(Levels::louder)
+}
+
+fn note_levels(clip: u64, at: i64, heard: Levels) {
+    let mut all = levels().lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() > 16 && !all.contains_key(&clip) {
+        all.clear();
+    }
+    let blocks = all.entry(clip).or_default();
+    if blocks.len() > 8192 {
+        blocks.clear();
+    }
+    let block = blocks.entry(at.div_euclid(BLOCK as i64)).or_default();
+    // a block made again replaces what it held; the rest of one is added to it
+    *block = if at.rem_euclid(BLOCK as i64) == 0 { heard } else { block.louder(heard) };
+}
+
+fn peaks_of(channels: &[&mut [f32]]) -> [f32; 6] {
+    std::array::from_fn(|i| channels.get(i).map_or(0.0, |c| c.iter().fold(0.0f32, |m, x| m.max(x.abs()))))
+}
+
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
 /// chain, setting keyframed parameters per block.
 fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
@@ -395,8 +443,12 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
             (m.apply)(d.as_mut(), e, mt);
         }
         let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
-        for d in chain.fx.iter_mut() {
+        for ((e, _), d) in act.iter().zip(chain.fx.iter_mut()) {
+            let metered = (e.effect == "surround_reverb").then(|| peaks_of(&chans));
             d.process(&mut chans);
+            if let Some(input) = metered {
+                note_levels(item.id.0, pos.saturating_sub(chain.latency as i64), Levels { input, output: peaks_of(&chans) });
+            }
         }
         i = end;
     }

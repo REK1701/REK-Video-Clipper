@@ -617,6 +617,8 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
     let mut root = frag.root;
     remap_bin(&mut root, &items, target);
     target.items.extend(new_items);
+    // the objects of the titles in the bin go with their items
+    target.source_graphics.extend(frag.source_graphics.into_iter().filter_map(|(old, g)| Some((*items.get(&old)?, g))));
     let dest = match bin.and_then(|b| target.root.find_bin_mut(b)) {
         Some(b) => b,
         None => &mut target.root,

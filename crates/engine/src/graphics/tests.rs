@@ -178,6 +178,32 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     assert_eq!(text_of(&layers(&s, clip)[0]), "");
 }
 
+/// Typing in another layer, or again after the editing session ended, is its own undo step: one
+/// Undo used to take back every piece of typing since the last other edit.
+#[test]
+fn one_undo_takes_back_only_the_last_typing_session() {
+    let mut s = demo();
+    let r = s.execute("graphics.newText", json!({"text": "Job"})).unwrap();
+    let clip = ClipId(r["clip"].as_u64().unwrap());
+    s.execute("graphics.newText", json!({"clip": clip.0, "text": "Name"})).unwrap();
+    let texts = |s: &Session| layers(s, clip).iter().map(text_of).collect::<Vec<_>>();
+    let before = texts(&s);
+    let type_in = |s: &mut Session, layer: u64, t: &str| {
+        s.execute("graphics.setText", json!({"clip": clip.0, "layer": layer, "text": t, "merge": true})).unwrap();
+    };
+    type_in(&mut s, 0, "First");
+    type_in(&mut s, 1, "Second");
+    let after_two = texts(&s);
+    // the editor is closed (Escape) and the same layer is typed into again
+    s.history.merge_key = None;
+    type_in(&mut s, 1, "Third");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(texts(&s), after_two, "only the last session");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(texts(&s)[1], before[1], "then the other layer's");
+    assert_eq!(texts(&s)[0], "First");
+}
+
 /// A drag of a property is one undo step: `graphics.set` with `merge` folds consecutive calls
 /// into the step the first change of the press began (`begin`), so one undo restores the
 /// original value (the color picker in Essential Graphics was committing one step per frame).

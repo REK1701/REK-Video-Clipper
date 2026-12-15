@@ -35,7 +35,30 @@ fn level(it: &TrackItem) -> Option<&Param> {
 
 /// The level (dB) the clip plays at timeline time `t`.
 fn level_at(it: &TrackItem, t: Tick) -> f64 {
-    level(it).map_or(0.0, |p| p.f64_at(it.source_time_at(t)))
+    level(it).map_or(0.0, |p| p.db_at(it.source_time_at(t)))
+}
+
+/// The height of the line at timeline time `t`: straight from one keyframe to the next, as Premiere draws it.
+fn line_y(it: &TrackItem, body: Rect, t: Tick) -> f32 {
+    match level(it).and_then(|p| p.segment_at(it.source_time_at(t))) {
+        Some((a, b, e)) => {
+            let at = |k: &filmcraft_project::Keyframe| y_of(body, k.value.as_f64().unwrap_or(0.0));
+            at(a) + (at(b) - at(a)) * e.clamp(0.0, 1.0) as f32
+        }
+        None => y_of(body, level_at(it, t)),
+    }
+}
+
+/// The level (dB) the line shows at `t`, for dragging it and for a keyframe clicked onto it. On a fade it is not the
+/// level playing there ([`level_at`]): the line is straight between its keyframes.
+fn line_db(it: &TrackItem, body: Rect, t: Tick) -> f64 {
+    match level(it).and_then(|p| p.segment_at(it.source_time_at(t))) {
+        Some((a, b, _)) if a.value != b.value => {
+            let band = band(body);
+            pos_to_db((band.max.y - line_y(it, body, t)) / band.height().max(1.0))
+        }
+        _ => level_at(it, t),
+    }
 }
 
 /// The clip's Volume as a gain at timeline time `t`, for its waveform (1 when Volume is off or
@@ -73,7 +96,7 @@ fn line(it: &TrackItem, body: Rect, x0: f32, x1: f32) -> Vec<Pos2> {
     (0..=n)
         .map(|i| {
             let x = x0 + (x1 - x0) * i as f32 / n as f32;
-            pos2(x, y_of(body, level_at(it, t_at(it, body, x))))
+            pos2(x, line_y(it, body, t_at(it, body, x)))
         })
         .collect()
 }
@@ -134,20 +157,21 @@ pub fn on_line(seq: &Sequence, layout: &Layout, clip: ClipId, pos: Pos2) -> bool
         return false;
     }
     let body = body(layout, r, it);
-    band(body).height() >= 6.0 && (pos.y - y_of(body, level_at(it, t_at(it, body, pos.x)))).abs() <= 4.0
+    band(body).height() >= 6.0 && (pos.y - line_y(it, body, t_at(it, body, pos.x))).abs() <= 4.0
 }
 
 /// A press on `clip`'s line at `at` that became a drag.
 pub fn start(seq: &Sequence, layout: &Layout, clip: ClipId, at: Pos2) -> Option<LineDrag> {
     let (r, it) = find(seq, layout, clip)?;
-    let t = t_at(it, body(layout, r, it), at.x);
+    let b = body(layout, r, it);
+    let t = t_at(it, b, at.x);
     let m = it.source_time_at(t);
     let keys = level(it).filter(|p| p.is_animated()).map_or([None, None], |p| {
         let i = p.keyframes.partition_point(|k| k.time <= m);
         let kv = |j: Option<usize>| j.and_then(|j| p.keyframes.get(j)).map(|k| (k.time, k.value.as_f64().unwrap_or(0.0)));
         [kv(i.checked_sub(1)), kv(Some(i))]
     });
-    Some(LineDrag { clip, from: level_at(it, t), y: at.y, keys, last: None })
+    Some(LineDrag { clip, from: line_db(it, b, t), y: at.y, keys, last: None })
 }
 
 /// Follow the pointer, now at height `y`. The clip changes as the line moves, so it is heard.
@@ -178,7 +202,7 @@ pub fn drag(app: &mut FilmcraftApp, ui: &egui::Ui, seq: &Sequence, layout: &Layo
 pub fn hover(ui: &egui::Ui, seq: &Sequence, layout: &Layout, clip: ClipId, pos: Pos2, adding: bool) {
     let Some((r, it)) = find(seq, layout, clip) else { return };
     let b = body(layout, r, it);
-    let y = y_of(b, level_at(it, t_at(it, b, pos.x)));
+    let y = line_y(it, b, t_at(it, b, pos.x));
     let p = ui.painter().with_clip_rect(b.intersect(layout.content));
     let c = pos2(pos.x, y);
     p.add(egui::Shape::line(
@@ -219,8 +243,16 @@ pub fn add_keyframes_at(app: &mut FilmcraftApp, time: Tick) -> usize {
 /// The Pen tool or a Cmd/Ctrl-click on `clip`'s line at `x`: a keyframe there.
 pub fn add_keyframe(app: &mut FilmcraftApp, seq: &Sequence, layout: &Layout, clip: ClipId, x: f32) {
     let Some((r, it)) = find(seq, layout, clip) else { return };
-    let t = seq.settings.frame_rate.snap_nearest(t_at(it, body(layout, r, it), x));
-    run(app, vec![("effects.addKeyframe", json!({"clip": clip.0, "effect": "volume", "param": "level", "time": t.0}))]);
+    let b = body(layout, r, it);
+    let t = seq.settings.frame_rate.snap_nearest(t_at(it, b, x));
+    // between two keyframes the new one goes where the line is drawn, so the line does not jump
+    let m = it.source_time_at(t);
+    let on_fade = level(it).is_some_and(|p| p.segment_at(m).is_some_and(|(a, z, _)| a.value != z.value && a.time != m));
+    let mut p = json!({"clip": clip.0, "effect": "volume", "param": "level", "time": t.0});
+    if on_fade && let Some(o) = p.as_object_mut() {
+        o.insert("value".into(), json!(line_db(it, b, t)));
+    }
+    run(app, vec![("effects.addKeyframe", p)]);
 }
 
 fn run(app: &mut FilmcraftApp, acts: Vec<(&str, Value)>) {
@@ -291,7 +323,7 @@ pub fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             let (x0, x1) = (vis.min.x.max(body.min.x + edge), vis.max.x.min(body.max.x - edge));
             if x1 > x0 {
                 let xm = (x0 + x1) / 2.0;
-                let c = pos2(xm, y_of(body, level_at(it, t_at(it, body, xm))));
+                let c = pos2(xm, line_y(it, body, t_at(it, body, xm)));
                 app.auto.add(&format!("timeline.clip.{}.volume", it.id.0), Rect::from_center_size(c, vec2(12.0, 8.0)), "Volume");
             }
             let ks = keys(it, body);
@@ -447,6 +479,11 @@ mod tests {
         p.put_keyframe(Tick(4_500), filmcraft_project::ParamValue::Float(-20.0));
         let ramp = line(&it, body, 0.0, 400.0);
         assert!(ramp.len() > 100);
+        // straight from one keyframe to the next, whatever the level does in between
+        let (first, last) = (ramp[0], ramp[ramp.len() - 1]);
+        let mid = ramp[ramp.len() / 2];
+        let on_chord = first.y + (last.y - first.y) * (mid.x - first.x) / (last.x - first.x);
+        assert!((mid.y - on_chord).abs() < 1.0, "{} against {on_chord}", mid.y);
         assert!(ramp.windows(2).all(|w| w[1].y >= w[0].y), "goes down as the level falls");
         assert!(ramp.last().unwrap().y > y_of(body, -19.0));
         // damaged geometry draws nothing silly rather than looping or panicking

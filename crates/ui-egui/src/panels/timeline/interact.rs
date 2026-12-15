@@ -1053,6 +1053,41 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                         ui.close();
                     }
                 }
+                // next to Edit Original: another file for the one behind the clip right-clicked
+                if group.iter().any(|(_, c)| *c == "edit.editOriginal") {
+                    let file = ctx
+                        .data(|d| d.get_temp::<ClipId>(menu_clip_id))
+                        .filter(|c| sel.contains(c))
+                        .and_then(|c| seq.find_item(c))
+                        .and_then(|(_, it)| app.session.project.resolve_media(it.item))
+                        .filter(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }))
+                        .map(|(id, _, _)| id.0);
+                    if let Some(item) = file {
+                        let label = tl!("Link Media…");
+                        let r = ui.button(label);
+                        app.auto.add("timeline.clipMenu.media.linkMedia", r.rect, label);
+                        if r.clicked() {
+                            if let Err(e) = crate::menus::invoke(app, &ctx, "media.linkMedia", json!({"item": item})) {
+                                app.ui.status = e;
+                            }
+                            ui.close();
+                        }
+                    }
+                }
+            }
+            // proxies belong to the media, so this reaches every clip of it on every timeline
+            let proxied: std::collections::BTreeSet<u64> = picked.iter().filter_map(|it| super::clips::proxied_media(app, it)).map(|id| id.0).collect();
+            if !proxied.is_empty() {
+                ui.separator();
+                let label = tl!("Delete Proxies…");
+                let r = ui.button(label);
+                app.auto.add("timeline.clipMenu.media.deleteProxies", r.rect, label);
+                if r.clicked() {
+                    if let Err(e) = crate::menus::invoke(app, &ctx, "media.deleteProxies", json!({"items": proxied})) {
+                        app.ui.status = e;
+                    }
+                    ui.close();
+                }
             }
         });
     });

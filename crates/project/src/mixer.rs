@@ -423,6 +423,11 @@ impl crate::Sequence {
 /// points closer than `min_interval` to the previous kept one (except the last). `hold` lanes keep
 /// only the points where the value changes.
 pub fn thin_points(points: &[(Tick, f64)], tolerance: f64, min_interval: Tick, hold: bool) -> Vec<(Tick, f64)> {
+    thin_points_along(points, tolerance, min_interval, hold, |a, b, u| a + (b - a) * u)
+}
+
+/// [`thin_points`] for values that move from one kept point to the next as `between(from, to, fraction)`.
+pub fn thin_points_along(points: &[(Tick, f64)], tolerance: f64, min_interval: Tick, hold: bool, between: fn(f64, f64, f64) -> f64) -> Vec<(Tick, f64)> {
     let mut pts: Vec<(Tick, f64)> = Vec::with_capacity(points.len());
     for &(t, v) in points {
         match pts.last_mut() {
@@ -456,7 +461,7 @@ pub fn thin_points(points: &[(Tick, f64)], tolerance: f64, min_interval: Tick, h
         let mut worst = (0.0f64, 0usize);
         for (i, p) in pts.iter().enumerate().take(b).skip(a + 1) {
             let u = (p.0.0 as f64 - ta) / (tb - ta);
-            let d = (p.1 - (va + (vb - va) * u)).abs();
+            let d = (p.1 - between(va, vb, u)).abs();
             if d > worst.0 {
                 worst = (d, i);
             }

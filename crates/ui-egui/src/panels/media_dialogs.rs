@@ -18,7 +18,7 @@ use egui::{Color32, RichText};
 use serde_json::{Value, json};
 
 use crate::native_dialogs::FileDialog;
-use crate::state::{LinkMediaDraft, ProjectManagerDraft, ProxyDraft};
+use crate::state::{DeleteProxiesDraft, LinkMediaDraft, ProjectManagerDraft, ProxyDraft};
 use crate::{FilmcraftApp, RelinkHint};
 
 type Elems = Vec<(String, egui::Rect, String)>;
@@ -45,6 +45,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if app.ui.create_proxies.is_some() {
         create_proxies(app, ctx);
     }
+    if app.ui.delete_proxies.is_some() {
+        delete_proxies(app, ctx);
+    }
     if app.ui.project_manager.is_some() {
         project_manager(app, ctx);
     }
@@ -55,6 +58,16 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     // asked for without a preset (a menu or the Timeline's button, with or without a sequence): ask in a dialog
     if id == "sequence.createProxies" && params.get("preset").is_none() && params.get("replace").is_none() {
         return Some(open_timeline_proxies(app, params.get("sequence").and_then(Value::as_u64)));
+    }
+    // asked for without saying what happens to the files: ask
+    if (id == "sequence.deleteProxies" || id == "media.deleteProxies") && params.get("files").is_none() {
+        return Some(open_delete_proxies(app, id, params));
+    }
+    // asked for one clip (right-click ▸ Link Media…): choose its file straight away
+    if id == "media.linkMedia"
+        && let Some(item) = params.get("item").and_then(Value::as_u64)
+    {
+        return Some(link_one(app, item));
     }
     let empty = params.as_object().is_none_or(|m| m.is_empty());
     if !empty {
@@ -127,6 +140,39 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
         })),
         _ => None,
     }
+}
+
+/// Link one item to a file chosen in the file browser, which starts in the folder the item's file is in. The choice is
+/// taken as it is (the file may be online, just unreadable); the status line says how it differs.
+fn link_one(app: &mut FilmcraftApp, item: u64) -> Result<Value, String> {
+    let id = filmcraft_project::ItemId(item);
+    let Some(filmcraft_project::MediaRef::File { path }) = app.session.project.item(id).and_then(|i| i.as_media()).map(|m| m.media.clone()) else {
+        return Err("select a file in the Project panel".into());
+    };
+    let folder = app.session.media.follow(&path).ok().and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()));
+    let exts: Vec<String> = [filmcraft_media::VIDEO_EXTENSIONS, filmcraft_media::AUDIO_EXTENSIONS, filmcraft_media::STILL_EXTENSIONS]
+        .concat()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let hint = RelinkHint { command: "media.relink".into(), params: json!({"item": item, "force": true, "folder": folder}) };
+    app.pick(FileDialog::Relink { exts, hint }, move |app, paths| {
+        let Some(picked) = paths.into_iter().next() else { return Ok(Value::Null) };
+        let r = app.session.execute("media.relink", json!({"item": item, "path": picked, "force": true})).map_err(|e| e.to_string());
+        match &r {
+            Ok(v) => {
+                let name = app.session.project.item(id).map(|i| i.name.clone()).unwrap_or_default();
+                let unlike = v["differences"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default();
+                app.ui.status = if unlike.is_empty() {
+                    tlf!("Linked {name}", name = name)
+                } else {
+                    tlf!("Linked {name}. The new file differs: {what}", name = name, what = unlike)
+                };
+            }
+            Err(e) => app.ui.status = e.clone(),
+        }
+        r
+    })
 }
 
 fn missing_list(app: &FilmcraftApp) -> Vec<(u64, String, String, String, &'static str)> {
@@ -453,6 +499,126 @@ fn open_timeline_proxies(app: &mut FilmcraftApp, sequence: Option<u64>) -> Resul
     Ok(json!({"dialog": "createProxies"}))
 }
 
+/// Open Delete Proxies for a timeline's videos, or for the named (else selected) clips.
+fn open_delete_proxies(app: &mut FilmcraftApp, id: &str, params: &Value) -> Result<Value, String> {
+    use filmcraft_project::ItemId;
+    let items: Vec<ItemId> = if id == "sequence.deleteProxies" {
+        let seq = params.get("sequence").and_then(Value::as_u64).map(ItemId).or(app.session.state.active_sequence).ok_or("no timeline is open")?;
+        filmcraft_engine::proxies::timeline_media(&app.session, seq)
+    } else {
+        match params.get("items").and_then(Value::as_array) {
+            Some(a) => a.iter().filter_map(Value::as_u64).map(ItemId).collect(),
+            None => app.session.state.project_selection.clone(),
+        }
+    };
+    let found = filmcraft_engine::proxies::proxy_removal(&app.session, &items);
+    if found.items.is_empty() && found.unattached.is_empty() {
+        return Err(match found.encoding {
+            0 => tl!("There are no proxies to delete.").into(),
+            _ => tl!("The proxies are still being made. Cancel that job first.").into(),
+        });
+    }
+    app.ui.delete_proxies = Some(DeleteProxiesDraft {
+        items: items.iter().map(|i| i.0).collect(),
+        clips: found.items.len(),
+        files: found.files.len(),
+        bytes: found.bytes,
+        unattached: found.unattached.len(),
+        unattached_bytes: found.unattached_bytes,
+        kept: found.kept.len(),
+        delete_files: true,
+        delete_unattached: false,
+        folders: found
+            .files
+            .iter()
+            .chain(&found.unattached)
+            .filter_map(|f| f.parent())
+            .map(|d| d.display().to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    });
+    Ok(json!({"dialog": "deleteProxies"}))
+}
+
+fn delete_proxies(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(mut d) = app.ui.delete_proxies.clone() else { return };
+    let mut elems: Elems = Vec::new();
+    let mut keep = true;
+    let mut ok = false;
+    egui::Window::new(tl!("Delete Proxies"))
+        .id(egui::Id::unique("Delete Proxies"))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(440.0)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(crate::widgets::dialog_center(ctx))
+        .show(ctx, |ui| {
+            ui.label(tlf!("{n} clip(s) have a proxy attached.", n = d.clips));
+            ui.label(tlf!("{n} attached proxy file(s) on disk, {size}.", n = d.files, size = mb(d.bytes)));
+            // where they are, so nothing goes from a folder the user didn't expect
+            for folder in d.folders.iter().take(4) {
+                ui.label(RichText::new(folder).weak());
+            }
+            if d.folders.len() > 4 {
+                ui.label(RichText::new(tlf!("…and {n} more folder(s)", n = d.folders.len() - 4)).weak());
+            }
+            ui.add_space(4.0);
+            ui.label(tl!("The clips play from their original files again, on every timeline that uses them. Original files are never touched."));
+            ui.add_space(6.0);
+            let r = ui.add_enabled(d.files > 0, egui::Checkbox::new(&mut d.delete_files, tl!("Also delete the proxy files from disk")));
+            push(&mut elems, "deleteProxies.files", &r, "Also delete the proxy files from disk");
+            if d.unattached > 0 {
+                let label = tlf!("Also delete {n} unattached proxy file(s) with matching names, {size}", n = d.unattached, size = mb(d.unattached_bytes));
+                let r = ui.checkbox(&mut d.delete_unattached, label);
+                push(&mut elems, "deleteProxies.unattached", &r, "Also delete unattached proxy files");
+            }
+            if (d.delete_files && d.files > 0) || d.delete_unattached {
+                ui.label(RichText::new(tl!("Deleted files can't be brought back with Undo.")).weak());
+            }
+            if d.kept > 0 {
+                ui.label(
+                    RichText::new(tlf!("{n} attached file(s) stay on disk: another clip uses them, or Create Proxies didn't make them.", n = d.kept)).weak(),
+                );
+            }
+            if app.session.prefs.media.auto_proxy {
+                ui.label(RichText::new(tl!("Auto Proxy is on: it will make them again the next time this project is opened.")).weak());
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                // with only loose files to remove, leaving them on disk would leave nothing to do
+                let r = ui.add_enabled(d.clips > 0 || d.delete_unattached, egui::Button::new(tl!("Delete Proxies")));
+                push(&mut elems, "deleteProxies.ok", &r, "Delete Proxies");
+                ok = r.clicked();
+                let r = ui.button(tl!("Cancel"));
+                push(&mut elems, "deleteProxies.cancel", &r, "Cancel");
+                keep &= !r.clicked();
+            });
+        });
+    for (id, r, l) in elems {
+        app.auto.add(&id, r, &l);
+    }
+    if ok {
+        let files = d.delete_files && d.files > 0;
+        match app.session.execute("media.deleteProxies", json!({"items": d.items, "files": files, "unattached": d.delete_unattached})) {
+            Ok(v) => {
+                let n = |key: &str| v[key].as_u64().unwrap_or(0);
+                app.ui.status = if files || d.delete_unattached {
+                    tlf!("Deleted {n} proxy file(s), {size}", n = n("deleted"), size = mb(n("bytes")))
+                } else {
+                    tlf!("Removed the proxies from {n} clip(s)", n = n("detached"))
+                };
+            }
+            Err(e) => {
+                app.ui.status = e.to_string();
+                app.session.error_toast("proxy", e.to_string());
+            }
+        }
+        keep = false;
+    }
+    app.ui.delete_proxies = (keep && !crate::widgets::escape_closes(ctx)).then_some(d);
+}
+
 /// "Replace them?", asked before the format dialog when some videos of the timeline already have a proxy.
 fn replace_question(app: &mut FilmcraftApp, ctx: &egui::Context, mut d: ProxyDraft) {
     let mut elems: Elems = Vec::new();
@@ -570,7 +736,13 @@ fn create_proxies(app: &mut FilmcraftApp, ctx: &egui::Context) {
             None => ("media.createProxies", json!({"items": d.items, "preset": d.preset, "destination": destination})),
         };
         match app.session.execute(command, p) {
-            Ok(v) => app.ui.status = tlf!("Creating {n} proxy file(s)…", n = v["outputs"].as_array().map_or(0, Vec::len)),
+            Ok(v) => {
+                let making = v["outputs"].as_array().map_or(0, Vec::len);
+                app.ui.status = match v["reused"].as_u64().unwrap_or(0) {
+                    0 => tlf!("Creating {n} proxy file(s)…", n = making),
+                    found => tlf!("Attached {found} proxy file(s) already on disk; creating {n}", found = found, n = making),
+                };
+            }
             // a pop-up as well: the status line alone is easy to miss, and then nothing seems to happen
             Err(e) => {
                 app.ui.status = e.to_string();

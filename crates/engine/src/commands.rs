@@ -2317,6 +2317,10 @@ fn build() -> Vec<CommandSpec> {
                         if let Some(copy) = p.item_mut(nid) {
                             copy.custom_label_color = it.custom_label_color;
                         }
+                        // a title is its objects: without them the copy is an empty graphic the panel does not list
+                        if let Some(title) = p.source_graphics.get(&id).cloned() {
+                            p.source_graphics.insert(nid, title);
+                        }
                         out.push(nid);
                     }
                 }
@@ -3992,7 +3996,7 @@ fn build() -> Vec<CommandSpec> {
             "Add/Remove Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?,"value":any?}"#,
             has_seq,
             |s, p| { keyframe_op(s, p, "add") }
         ),
@@ -4242,13 +4246,20 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
+        let effect = e.effect.clone();
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
                 // toggle: remove if a keyframe sits at the playhead, else add
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
-                    prm.add_keyframe(mt_now);
+                    prm.add_keyframe_for(&effect, &pid, mt_now);
+                    // (a given value: a keyframe clicked onto a drawn line goes where it was clicked)
+                    if let Some(v) = p.get("value")
+                        && let Some(k) = prm.keyframes.iter_mut().find(|k| k.time == mt_now)
+                    {
+                        k.value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                    }
                 }
                 reply = json!({"added": added, "mediaTime": mt_now.0});
             }

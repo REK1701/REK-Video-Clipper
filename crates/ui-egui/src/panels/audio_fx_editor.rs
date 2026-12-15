@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::theme::Tokens;
+use filmcraft_engine::presets::DEFAULT_SETTINGS;
 
 mod restore;
 
@@ -107,6 +108,13 @@ struct Ed<'a> {
     drafts: HashMap<String, f64>,
     acts: Vec<(String, Value)>,
     autos: Vec<(String, Rect, String)>,
+    /// How many channels the edited strip or clip has (2, or 6 on a 5.1 track).
+    channels: usize,
+    /// What the effect is hearing and putting out at the playhead, while playing (Surround Reverb).
+    levels: Option<filmcraft_render::audio_fx::Levels>,
+    /// The Presets menu's entries (name, whether the user saved it) and the one the controls are at now.
+    presets: Vec<(String, bool)>,
+    preset: String,
 }
 
 impl Ed<'_> {
@@ -195,6 +203,40 @@ impl Ed<'_> {
     }
 }
 
+/// The channels of the track a window's effect is on, and its levels at the playhead while it plays.
+fn heard(app: &FilmcraftApp, target: &FxTarget) -> (usize, Option<filmcraft_render::audio_fx::Levels>) {
+    let Some(seq) = app.session.active_sequence() else { return (2, None) };
+    let format = match target {
+        FxTarget::Clip { clip, .. } => seq.find_item(ClipId(*clip)).and_then(|(t, _)| seq.track(t)).map(|t| t.channels),
+        FxTarget::Insert { strip, .. } => seq.strip(TrackId(*strip)).map(|t| t.channels),
+    };
+    let channels = format.map_or(2, filmcraft_render::mixer::width_of);
+    let levels = match target {
+        FxTarget::Clip { clip, .. } if app.playback.playing => {
+            let sr = seq.settings.sample_rate;
+            filmcraft_render::audio_fx::levels_at(*clip, app.session.playhead().to_units_floor(i64::from(sr)), sr)
+        }
+        _ => None,
+    };
+    (channels, levels)
+}
+
+/// The Presets menu of an effect's window, and the name of the entry whose settings the controls show.
+fn presets_of(app: &FilmcraftApp, inst: &EffectInstance, mt: Tick) -> (Vec<(String, bool)>, String) {
+    let Some(def) = inst.def() else { return (Vec::new(), DEFAULT_SETTINGS.to_string()) };
+    let at = |e: &EffectInstance| def.params.iter().map(|p| e.f64_at(p.id, mt)).collect::<Vec<_>>();
+    let now = at(inst);
+    let same = |other: Vec<f64>| now.iter().zip(&other).all(|(a, b)| (a - b).abs() < 1e-6);
+    let list = app.session.presets.settings(&inst.effect);
+    let current = if same(at(&def.instance())) {
+        DEFAULT_SETTINGS.to_string()
+    } else {
+        let matching = list.iter().find(|p| p.effects.first().is_some_and(|e| same(at(e))));
+        matching.map_or_else(|| tl!("(Custom)").to_string(), |p| p.name.clone())
+    };
+    (list.into_iter().map(|p| (p.name, !p.builtin)).collect(), current)
+}
+
 /// Show every open editor window.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let targets = app.ui.audio_fx_editors.clone();
@@ -215,7 +257,10 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let drafts_id = egui::Id::unique(("fx-editor-drafts", &k));
         let drafts: HashMap<String, f64> = ctx.data(|d| d.get_temp(drafts_id)).unwrap_or_default();
         let fx_id = inst.effect.clone();
-        let mut ed = Ed { t: app.tokens, fx: &fx_id, target: &target, inst, mt, drafts, acts: Vec::new(), autos: Vec::new() };
+        let (channels, levels) = heard(app, &target);
+        let (presets, preset) = presets_of(app, &inst, mt);
+        let mut ed =
+            Ed { t: app.tokens, fx: &fx_id, target: &target, inst, mt, drafts, acts: Vec::new(), autos: Vec::new(), channels, levels, presets, preset };
         let mut open = true;
         let mut closed = false;
         let mut save_preset = false;

@@ -1107,13 +1107,18 @@ pub fn commands() -> Vec<CommandSpec> {
             "Edit Text",
             &[],
             None,
-            r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool? (coalesce with the previous Edit Text undo step)}"#,
+            r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool? (coalesce with the previous Edit Text undo step of the same layer, when nothing else was done since)}"#,
             has_graphic,
             |s, p| {
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
                 let (_, ei) = layer_effect_index(s, clip, p)?;
                 let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
-                let merge = p.get("merge").and_then(Value::as_bool).unwrap_or(false) && s.history.undo.last().is_some_and(|h| h.0 == "Edit Text");
+                // only this layer's own typing: another layer's, or a later editing session's, is a step of its own, so one
+                // Undo never takes back more than what was just typed
+                let key = format!("graphics.setText:{}:{ei}", clip.0);
+                let merge = p.get("merge").and_then(Value::as_bool).unwrap_or(false)
+                    && s.history.merge_key.as_deref() == Some(key.as_str())
+                    && s.history.undo.last().is_some_and(|h| h.0 == "Edit Text");
                 let mut props = serde_json::Map::new();
                 props.insert("text".into(), Value::String(text));
                 let ph = s.playhead();
@@ -1122,6 +1127,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     // keep the snapshot from before the typing session
                     s.history.undo.pop();
                 }
+                s.history.merge_key = Some(key);
                 Ok(Value::Null)
             },
         ),

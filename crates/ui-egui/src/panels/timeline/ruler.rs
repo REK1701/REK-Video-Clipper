@@ -50,7 +50,7 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
         (Icon::Captions, "captions", false, false, tl!("Caption track options")),
         (Icon::Marker, "marker", false, false, tl!("Add Marker (M)")),
         (Icon::Wrench, "settings", false, false, tl!("Timeline Display Settings")),
-        (Icon::Proxy, "proxies", false, false, tl!("Create Proxies for the videos on this timeline")),
+        (Icon::Proxy, "proxies", false, false, tl!("Proxies for the videos on this timeline")),
     ];
     for (icon, key, on, toggle, tip) in toggles {
         let r = Rect::from_min_size(pos2(x, y), vec2(step.min(28.0), 28.0));
@@ -70,12 +70,23 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
                 "marker" => app.session.execute("markers.add", json!({})),
                 _ => Ok(Value::Null),
             };
-            if key == "proxies" {
-                let ctx = ui.ctx().clone();
-                if let Err(e) = crate::menus::invoke(app, &ctx, "sequence.createProxies", json!({})) {
-                    app.ui.status = e;
+        }
+        if key == "proxies" {
+            egui::Popup::menu(&resp).show(|ui| {
+                for (id, label, command) in
+                    [("create", tl!("Create Proxies…"), "sequence.createProxies"), ("delete", tl!("Delete Proxies…"), "sequence.deleteProxies")]
+                {
+                    let r = ui.button(label);
+                    app.auto.add(&format!("timeline.proxies.{id}"), r.rect, label);
+                    if r.clicked() {
+                        let ctx = ui.ctx().clone();
+                        if let Err(e) = crate::menus::invoke(app, &ctx, command, json!({})) {
+                            app.ui.status = e;
+                        }
+                        ui.close();
+                    }
                 }
-            }
+            });
         }
         if key == "settings" {
             // stays open while options are toggled: only a click outside it (or an action) closes it

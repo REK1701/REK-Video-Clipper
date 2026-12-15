@@ -282,6 +282,12 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
             actions.push(("sequence.createProxies".into(), json!({"sequence": id.0})));
             ui.close();
         }
+        let b = ui.button(tl!("Delete Proxies…")).on_hover_text(tl!("Delete the proxies of the videos on this timeline"));
+        app.auto.add("project.itemMenu.deleteTimelineProxies", b.rect, "Delete Proxies…");
+        if b.clicked() {
+            actions.push(("sequence.deleteProxies".into(), json!({"sequence": id.0})));
+            ui.close();
+        }
     }
     if ui.button(tl!("New Sequence From Clip")).clicked() {
         actions.push(("file.newSequenceFromClip".into(), json!({"items": group})));
@@ -375,9 +381,13 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
             ui.close();
         }
         for (label, cmd) in [(tl!("Link Media…"), "media.linkMedia"), (tl!("Make Offline…"), "media.makeOffline")] {
-            if ui.button(label).clicked() {
+            let b = ui.button(label);
+            app.auto.add(&format!("project.itemMenu.{cmd}"), b.rect, label);
+            if b.clicked() {
                 actions.push(("project.select".into(), sel()));
-                actions.push((cmd.into(), json!({})));
+                // Link Media on one file asks for its new file; on several it lists what is missing
+                let one = cmd == "media.linkMedia" && group.len() == 1;
+                actions.push((cmd.into(), if one { json!({"item": id.0}) } else { json!({}) }));
                 ui.close();
             }
         }
@@ -387,6 +397,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
                 (tl!("Attach Proxies…"), "media.attachProxies"),
                 (tl!("Reconnect Full Resolution Media…"), "media.reconnectFullRes"),
                 (tl!("Detach Proxies"), "media.detachProxies"),
+                (tl!("Delete Proxies…"), "media.deleteProxies"),
             ] {
                 if ui.button(label).clicked() {
                     actions.push(("project.select".into(), sel()));
@@ -903,15 +914,23 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
         let name_r = Rect::from_min_max(pos2(icon_x + 26.0, r.min.y + 2.0), pos2(x + name_w - 4.0, r.max.y - 2.0));
         let badge = media_badge(app, &it);
         if !rename_field(app, ui, name_r, Some(id.0), None, &v.prefix) {
-            let nr = ui.painter().with_clip_rect(name_r).text(
+            // the badges always show: after the name when it is short, else at the end of the column with the name cut there
+            let badges_w = f32::from(u8::from(badge.offline)) * 18.0 + f32::from(u8::from(badge.proxy)) * 16.0;
+            let name_end = if badges_w > 0.0 { (name_r.max.x - badges_w - 6.0).max(name_r.min.x) } else { name_r.max.x };
+            let nr = ui.painter().with_clip_rect(Rect::from_min_max(name_r.min, pos2(name_end, name_r.max.y))).text(
                 pos2(name_r.min.x + 2.0, r.center().y),
                 Align2::LEFT_CENTER,
                 &it.name,
                 Tokens::ui(lc.font),
                 if badge.offline { OFFLINE } else { t.text },
             );
-            if nr.max.x + 40.0 < name_r.max.x {
-                paint_badges(ui, &badge, pos2(nr.max.x + 6.0, r.center().y), &t);
+            if badges_w > 0.0 {
+                let at = pos2((nr.max.x + 6.0).min(name_end + 6.0), r.center().y);
+                paint_badges(ui, &badge, at, &t);
+                if badge.proxy {
+                    let p_at = Rect::from_min_size(pos2(at.x + badges_w - 16.0, at.y - 7.0), vec2(16.0, 14.0));
+                    app.auto.add(&format!("{}.item.{}.proxy", v.prefix, id.0), p_at.intersect(ui.clip_rect()), "Proxy attached");
+                }
             }
         }
         x += name_w;

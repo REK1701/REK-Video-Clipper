@@ -627,3 +627,102 @@ fn transparent_video_gets_no_timeline_or_auto_proxy() {
     assert!(!root.join("Proxies").join("overlay_Proxy.mp4").exists());
     assert!(s.project.item(items[1]).unwrap().as_media().unwrap().proxy.is_none());
 }
+
+#[test]
+fn deleting_proxies_takes_the_files_and_leftovers_but_never_originals_or_other_peoples_files() {
+    let root = tmp_dir("proxy-delete");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    for path in [&a, &b] {
+        make_movie(path, DemoScene::OceanSunset, W, H, 12);
+    }
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    s.execute("sequence.createProxies", json!({"preset": "h264_quarter", "wait": true})).unwrap();
+    let proxies = root.join("Proxies");
+    // a replaced proxy left on disk, a file that only looks similar, and a hand-attached proxy of another name
+    std::fs::copy(proxies.join("a_Proxy.mp4"), proxies.join("a_Proxy 2.mp4")).unwrap();
+    std::fs::copy(proxies.join("a_Proxy.mp4"), proxies.join("a_Proxy notes.mp4")).unwrap();
+    let own = root.join("my low res b.mp4");
+    std::fs::copy(proxies.join("b_Proxy.mp4"), &own).unwrap();
+    s.execute("media.attachProxies", json!({"item": items[1].0, "path": own.to_string_lossy()})).unwrap();
+
+    let found = crate::proxies::proxy_removal(&s, &items);
+    // a's replaced copy and b's earlier proxy are attached to nothing now
+    assert_eq!((found.items.len(), found.files.len(), found.unattached.len(), found.kept.len()), (2, 1, 2, 1), "{found:?}");
+    assert!(found.bytes > 0);
+    // the frames were read, so a reader may hold a proxy open
+    assert!(s.media.source_for(&s.project, items[0], &*s.services).is_some());
+
+    // unless asked, only attached files go
+    let r = s.execute("sequence.deleteProxies", json!({})).unwrap();
+    assert_eq!((r["detached"].clone(), r["deleted"].clone()), (json!(2), json!(1)), "{r}");
+    assert!(!proxies.join("a_Proxy.mp4").exists() && proxies.join("a_Proxy 2.mp4").exists() && proxies.join("b_Proxy.mp4").exists());
+    let r = s.execute("sequence.deleteProxies", json!({"unattached": true})).unwrap();
+    assert_eq!((r["detached"].clone(), r["deleted"].clone()), (json!(0), json!(2)), "{r}");
+    assert!(proxy_of(&s, items[0]).is_none() && proxy_of(&s, items[1]).is_none());
+    assert!(!proxies.join("a_Proxy.mp4").exists() && !proxies.join("a_Proxy 2.mp4").exists() && !proxies.join("b_Proxy.mp4").exists());
+    assert!(proxies.join("a_Proxy notes.mp4").exists() && own.exists() && a.exists() && b.exists(), "only proxies made here go");
+    // one undo step brings the links back (the second run added none); a deleted file is then no proxy at all
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(proxy_of(&s, items[0]).is_some());
+    let seq = s.state.active_sequence.unwrap();
+    assert_eq!(crate::proxies::timeline_videos(&s, seq).without_proxy, vec![items[0]]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_project_naming_an_original_as_a_proxy_cannot_get_it_deleted() {
+    let root = tmp_dir("proxy-hostile");
+    let (a, b) = (root.join("a.mov"), root.join("b_Proxy.mov"));
+    for path in [&a, &b] {
+        make_movie(path, DemoScene::OceanSunset, W, H, 12);
+    }
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    s.execute("media.attachProxies", json!({"item": items[0].0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    let r = s.execute("media.deleteProxies", json!({"items": [items[0].0]})).unwrap();
+    assert_eq!((r["detached"].clone(), r["deleted"].clone()), (json!(1), json!(0)), "{r}");
+    assert!(b.exists(), "another clip's own file is never deleted");
+    assert!(s.execute("media.deleteProxies", json!({"items": [items[0].0]})).is_err(), "nothing left to delete");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn keeping_the_files_and_finding_them_again_without_encoding() {
+    let root = tmp_dir("proxy-reuse");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    for path in [&a, &b] {
+        make_movie(path, DemoScene::OceanSunset, W, H, 12);
+    }
+    // a take's sound recorded beside it under the same name must not get in the way
+    let sound = root.join("a.wav");
+    let samples = 4000u32;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + samples * 2).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    for field in [16u32, 0x0001_0001, 8000, 16000, 0x0010_0002] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(samples * 2).to_le_bytes());
+    wav.resize(wav.len() + samples as usize * 2, 0);
+    std::fs::write(&sound, wav).unwrap();
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    let imported = s.execute("file.import", json!({"paths": [sound.to_string_lossy()]})).unwrap();
+    assert_eq!(imported["items"].as_array().map(Vec::len), Some(1), "{imported}");
+    s.execute("sequence.createProxies", json!({"preset": "h264_quarter", "wait": true})).unwrap();
+    let made = (proxy_of(&s, items[0]).unwrap(), proxy_of(&s, items[1]).unwrap());
+    s.execute("media.deleteProxies", json!({"items": [items[0].0, items[1].0], "files": false})).unwrap();
+    assert!(std::path::Path::new(&made.0).is_file() && proxy_of(&s, items[0]).is_none());
+
+    // b's file is cut short, as an interrupted run leaves it: it is encoded again, a's is attached as it is
+    std::fs::write(&made.1, b"half a file").unwrap();
+    let r = s.execute("sequence.createProxies", json!({"preset": "h264_quarter", "wait": true})).unwrap();
+    assert_eq!((r["reused"].clone(), r["outputs"].as_array().unwrap().len()), (json!(1), 1), "{r}");
+    assert_eq!(proxy_of(&s, items[0]), Some(made.0.clone()));
+    assert_ne!(proxy_of(&s, items[1]), Some(made.1), "the broken file is not used");
+    // another size is asked for: a file of the wrong size is not reused
+    s.execute("media.deleteProxies", json!({"items": [items[0].0], "files": false})).unwrap();
+    let r = s.execute("sequence.createProxies", json!({"preset": "h264_half", "wait": true})).unwrap();
+    assert_eq!(r["reused"], json!(0), "{r}");
+    let _ = std::fs::remove_dir_all(&root);
+}

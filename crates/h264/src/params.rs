@@ -530,8 +530,11 @@ impl Sps {
         if u64::from(self.width()).saturating_mul(u64::from(self.height())) > MAX_LUMA_SAMPLES {
             return unsupported("picture dimensions exceed the decoder memory limit");
         }
-        if !self.frame_mbs_only {
-            return unsupported("interlaced (field / MBAFF) coding");
+        // `frame_mbs_only_flag` 0 alone only says field coding may appear: cameras set it on 30p recorded inside an
+        // interlaced stream (AVCHD PF30), every picture a whole frame, which decodes as any progressive picture.
+        // Field pictures are refused slice by slice; MBAFF (field macroblock pairs inside a frame) here.
+        if !self.frame_mbs_only && self.mb_adaptive_frame_field {
+            return unsupported("interlaced (MBAFF) coding");
         }
         if self.chroma_array_type() != 1 {
             return unsupported(format!("chroma_format_idc {} (only 4:2:0 is implemented)", self.chroma_format_idc));

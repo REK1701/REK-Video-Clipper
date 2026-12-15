@@ -103,6 +103,8 @@ pub type PeakKey = (ItemId, usize);
 #[derive(Default)]
 pub struct TlState {
     pub drag: Option<Drag>,
+    /// A clip to scroll into view once its sequence is on screen.
+    pub reveal: Option<ClipId>,
     /// The track whose name is being typed in its header: (track, text, the field still to take focus).
     pub renaming_track: Option<(TrackId, String, bool)>,
     /// What the primary button went down on in the Timeline (#259); see [`Pressed`].
@@ -445,6 +447,29 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let layout = Layout { content, ruler, rows: rows.clone(), pps, scroll, split_y };
     app.tl.layout = Some(layout.clone());
 
+    // a clip asked for by name (Open in the Clear question) comes into view, sideways and up or down
+    if let Some(clip) = app.tl.reveal
+        && app.timeline_view_of == Some(seq_id)
+        && !app.ui.timeline.fit_pending
+    {
+        app.tl.reveal = None;
+        if let Some((track, start)) = seq.all_tracks().find_map(|tr| tr.items.iter().find(|c| c.id == clip).map(|c| (tr.id, c.start))) {
+            let v = &mut app.ui.timeline;
+            if let Some(s) = scroll_to_reveal(start.seconds(), v.target_scroll, v.target_pps, f64::from(content.width())) {
+                (v.scroll, v.target_scroll) = (s, s);
+            }
+            if let Some(row) = rows.iter().find(|r| r.track == track) {
+                // the video tracks move down as their scroll grows, the audio tracks up
+                if row.kind == TrackKind::Video {
+                    v.v_scroll += (video_area.min.y - row.rect.min.y).max(0.0) - (row.rect.max.y - video_area.max.y).max(0.0);
+                } else {
+                    v.a_scroll += (row.rect.max.y - audio_area.max.y).max(0.0) - (audio_area.min.y - row.rect.min.y).max(0.0);
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
     // ---- backgrounds
     painter.rect_filled(Rect::from_min_max(pos2(content.min.x, content.min.y), content.max), 0.0, t.tl_bg);
     let vclip = Rect::from_min_max(pos2(rect.min.x, video_area.min.y), video_area.max);
@@ -522,7 +547,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let x0 = layout.x_of(start);
             let x1 = layout.x_of(start + dur);
             let body = Rect::from_min_max(pos2(x0, r.rect.min.y + 1.0), pos2(x1.max(x0 + 1.0), r.rect.max.y - 1.0));
-            draw_clip(app, &ctx, &p, body, it, r.kind, track_channels(seq, r.track), selection.contains(&it.id), &t, rate);
+            let proxy_badge = draw_clip(app, &ctx, &p, body, it, r.kind, track_channels(seq, r.track), selection.contains(&it.id), &t, rate);
             if volume_line {
                 super::timeline_volume::paint(&p, body, it);
             }
@@ -535,6 +560,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 paint_duplicate_stripes(app, &inside, &layout, &d.ranges, start - it.start, (body.max.y - 3.0, body.max.y), visible, col, it.id);
             }
             app.auto.add(&format!("timeline.clip.{}", it.id.0), body.intersect(content), &it.name);
+            if let Some(b) = proxy_badge {
+                app.auto.add(&format!("timeline.clip.{}.proxy", it.id.0), b.intersect(content), "Proxy attached");
+            }
             // a nest that runs past the end of its sequence's contents: that part is empty
             if !previews.contains_key(&it.id)
                 && let Some(empty) = app.session.project.nest_overhang(it)

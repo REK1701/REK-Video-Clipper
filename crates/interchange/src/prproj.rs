@@ -34,9 +34,11 @@ use std::collections::{HashMap, HashSet};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::{Generator, MediaKind};
+use filmcraft_project::graphic_design::{GraphicMeta, Roll, RollMode, SourceGraphic};
+use filmcraft_project::mixer::LANE_VOLUME;
 use filmcraft_project::{
-    BinId, ClipId, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, Mask, MaskMode, MaskPath, Param, ParamValue, Sequence,
-    TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, effect::find_effect_by_name, find_effect,
+    AudioChannels, BinId, ClipId, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, Mask, MaskMode, MaskPath, Param, ParamValue,
+    SILENT_CHANNEL, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, effect::find_effect_by_name, find_effect,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use roxmltree::Node;
@@ -102,8 +104,8 @@ fn comp_of<'a>(c: N<'a>) -> Option<N<'a>> {
 struct Doc<'a> {
     ids: HashMap<u64, N<'a>>,
     uids: HashMap<&'a str, N<'a>>,
-    /// The base64 of each binary parameter value by its `BinaryHash`: Premiere writes a value once and the next
-    /// parameters with the same bytes carry only the hash.
+    /// The base64 of each binary parameter value and `ImporterPrefs` by its `BinaryHash`: Premiere writes bytes once, and
+    /// the next place holding the same ones carries only the hash.
     blobs: HashMap<&'a str, &'a str>,
 }
 
@@ -119,9 +121,10 @@ impl<'a> Doc<'a> {
                 uids.insert(uid, n);
             }
         }
-        // A binary value that several parameters share is written once, in the first of them; the others carry only its
-        // `BinaryHash`. The values sit inside the objects, so this looks at every element, not just the objects.
-        for n in root.descendants().filter(|n| n.is_element() && n.tag_name().name() == "StartKeyframeValue") {
+        // Bytes that several places share (a parameter's value, a title's layout) are written once, in the first of them;
+        // the others carry only the `BinaryHash`. They sit inside the objects, so this looks at every element, not just the
+        // objects.
+        for n in root.descendants().filter(|n| n.is_element() && matches!(n.tag_name().name(), "StartKeyframeValue" | "ImporterPrefs")) {
             if let (Some(hash), Some(text)) = (n.attribute("BinaryHash"), n.text().map(str::trim).filter(|t| !t.is_empty())) {
                 blobs.entry(hash).or_insert(text);
             }
@@ -134,6 +137,15 @@ impl<'a> Doc<'a> {
         let text = if p.blob.is_empty() { self.blobs.get(p.blob_hash).copied()? } else { p.blob };
         // (a blob is a few kilobytes; a damaged file must not make one large)
         (text.len() <= 1 << 20).then(|| prproj_title::base64(text)).flatten()
+    }
+
+    /// A media object's `ImporterPrefs`: its own, else the shared copy its `BinaryHash` names.
+    fn importer_prefs(&self, media: N<'a>) -> Option<&'a str> {
+        let prefs = child(media, "ImporterPrefs")?;
+        match prefs.text().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(own) => Some(own),
+            None => self.blobs.get(prefs.attribute("BinaryHash")?).copied(),
+        }
     }
 
     /// The object a reference element points at.
@@ -185,6 +197,14 @@ struct Par<'a> {
     blob: &'a str,
 }
 
+struct TitleMaster<'a> {
+    /// The media object of the title (its `ObjectUID`).
+    uid: &'a str,
+    media: N<'a>,
+    name: String,
+    bin: Option<BinId>,
+}
+
 struct Imp<'a, 'r> {
     b: Builder,
     opts: &'r ImportOptions,
@@ -198,7 +218,10 @@ struct Imp<'a, 'r> {
     pending: Vec<(N<'a>, Option<BinId>)>,
     adjustment: HashMap<(u32, u32), ItemId>,
     /// The graphic source (a transparent canvas) the titles of a frame size are clips of.
-    graphic_items: HashMap<(u32, u32), ItemId>,
+    /// Premiere's title master clips, in the order of its bins.
+    title_masters: Vec<TitleMaster<'a>>,
+    /// The bin item made for a title at a frame size (media `ObjectUID`, width, height).
+    title_sources: HashMap<(&'a str, u32, u32), ItemId>,
     titles_read: usize,
     title_shapes_skipped: usize,
     /// Rolling credits (a title whose text runs past its canvas).
@@ -234,7 +257,8 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         in_progress: HashSet::new(),
         pending: Vec::new(),
         adjustment: HashMap::new(),
-        graphic_items: HashMap::new(),
+        title_masters: Vec::new(),
+        title_sources: HashMap::new(),
         titles_read: 0,
         title_shapes_skipped: 0,
         rolls: 0,
@@ -266,6 +290,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
             }
         }
     }
+    imp.unused_titles();
     imp.summary();
     if imp.b.p.items.is_empty() {
         return Err(Error::Empty);
@@ -374,6 +399,26 @@ fn key_shapes(keys: &str) -> Vec<KeyShape> {
 /// that nothing here documents, so a clip using another mode is reported, not guessed at. Add a pair as each is learnt.
 const PREMIERE_BLEND_MODES: &[(i64, &str)] = &[(18, "Normal")];
 
+/// Premiere's `ChannelType` numbers for a track or the Mix that need saying here (stereo, 1, and mono, 0, are what a
+/// new track already plays).
+fn premiere_channels(kind: Option<i64>) -> Option<AudioChannels> {
+    match kind {
+        Some(2) => Some(AudioChannels::Surround51),
+        Some(3) => Some(AudioChannels::Adaptive),
+        _ => None,
+    }
+}
+
+/// Premiere keeps a clip's Volume and Channel Volume as a gain where 1.0 is its +15 dB top, so 0 dB is 0.1778.
+fn premiere_level_db(g: f64) -> f64 {
+    if g <= 1e-15 {
+        return gain_to_db(g);
+    }
+    // the stored number is a single-precision one: round off what that adds, so 0 dB reads 0
+    // (+ 0.0 turns a "-0" into 0)
+    ((gain_to_db(g) + 15.0) * 1e4).round() / 1e4 + 0.0
+}
+
 fn float_param(p: &Par, map: impl Fn(f64) -> f64) -> Option<Param> {
     let v = value_token(p.first)?.parse::<f64>().ok().filter(|v| v.is_finite())?;
     let mut pr = Param::new(ParamValue::Float(map(v)));
@@ -464,6 +509,13 @@ impl<'a> Imp<'a, '_> {
                     return;
                 }
                 Some(Source::Media(m)) => {
+                    // a title is made when a sequence says how big it is: remember where Premiere keeps it
+                    if let Some(uid) = m.attribute("ObjectUID")
+                        && child_text(m, "ImplementationID") == Some(IMPL_TITLE)
+                        && self.title_masters.iter().all(|t| t.uid != uid)
+                    {
+                        self.title_masters.push(TitleMaster { uid, media: m, name: name.clone(), bin });
+                    }
                     self.media_item(m, &name, bin, None);
                     return;
                 }
@@ -604,6 +656,11 @@ impl<'a> Imp<'a, '_> {
             settings.sample_rate = sr;
         }
         let frame = Frame { w, h, rate };
+        // the Mix: its channel format is the sequence's, its fader the sequence's level
+        let mix = audio_group.and_then(|g| self.doc.via(g, "MasterTrack")).and_then(|m| child(m, "AudioTrack"));
+        if premiere_channels(mix.and_then(|t| child_i64(t, "ChannelType"))) == Some(AudioChannels::Surround51) {
+            settings.audio_master = AudioChannels::Surround51;
+        }
         let id = self.b.reserve_sequence(&name, settings.clone(), bin);
         self.seqs.insert(uid, id);
         let mut seq = empty_sequence(settings);
@@ -617,6 +674,9 @@ impl<'a> Imp<'a, '_> {
                 }
                 self.track(&mut seq, kind, ti, tn, frame, &mut clip_of);
             }
+        }
+        if let Some(db) = mix.and_then(|t| self.fader_db(t)) {
+            seq.master_volume_db = db;
         }
         self.links(&mut seq, s, &clip_of);
         seq.markers = self.markers(s);
@@ -638,6 +698,21 @@ impl<'a> Imp<'a, '_> {
         {
             track.enabled = !child_bool(t, "IsMuted").unwrap_or(false);
             track.locked = child_bool(t, "IsLocked").unwrap_or(false);
+        }
+        // an audio track's channel format and its mixer fader
+        if kind == TrackKind::Audio
+            && let Some(at) = child(tn, "AudioTrack")
+        {
+            let channels = premiere_channels(child_i64(at, "ChannelType"));
+            let db = self.fader_db(at);
+            if let Some(track) = seq.tracks_mut(kind).get_mut(ti) {
+                if let Some(c) = channels {
+                    track.channels = c;
+                }
+                if let Some(db) = db {
+                    track.set_lane_static(LANE_VOLUME, db);
+                }
+            }
         }
         if let Some(items) = at(ct, &["ClipItems", "TrackItems"]) {
             for n in self.doc.list(items) {
@@ -710,13 +785,15 @@ impl<'a> Imp<'a, '_> {
         // a legacy title whose text can be read becomes a graphic clip with that text on it
         let source = if adjustment { None } else { Some(self.source(clip)?) };
         let title = match &source {
-            Some(Source::Media(m)) if kind == TrackKind::Video && child_text(*m, "ImplementationID") == Some(IMPL_TITLE) => prproj_title::read(*m),
+            Some(Source::Media(m)) if kind == TrackKind::Video && child_text(*m, "ImplementationID") == Some(IMPL_TITLE) => {
+                self.doc.importer_prefs(*m).and_then(prproj_title::read).zip(m.attribute("ObjectUID"))
+            }
             _ => None,
         };
         let item = if adjustment {
             self.adjustment_layer(frame)
-        } else if title.is_some() {
-            self.graphic_source(frame)
+        } else if let Some((title, uid)) = &title {
+            self.title_source(uid, &name, frame, title)
         } else {
             match source? {
                 Source::Sequence(s) => self.sequence(s, None)?,
@@ -762,30 +839,17 @@ impl<'a> Imp<'a, '_> {
         if kind == TrackKind::Audio {
             self.audio_details(&mut ti, clip, item);
         }
-        if let Some(title) = &title {
+        if let Some((title, _)) = &title {
             self.titles_read += 1;
             self.title_shapes_skipped += title.shapes_skipped;
             // a graphic has no source time: Premiere starts a title one hour in, which would put every keyframe of the layers past their end
             ti.source_in = Tick::ZERO;
             self.rolls += usize::from(title.is_roll());
-            if title.is_roll() {
-                // the designer's own Roll title type: the layers keep their layout, the clip rolls them up the screen
-                let frames = |n: f64| frame.rate.tick_of(n.max(0.0).round() as i64);
-                ti.graphic = Some(Box::new(filmcraft_project::graphic_design::GraphicMeta {
-                    roll: filmcraft_project::graphic_design::Roll {
-                        mode: filmcraft_project::graphic_design::RollMode::Roll,
-                        start_off_screen: title.start_off_screen,
-                        end_off_screen: title.end_off_screen,
-                        preroll: frames(title.pre_roll),
-                        postroll: frames(title.post_roll),
-                        ease_in: frames(title.ease_in),
-                        ease_out: frames(title.ease_out),
-                    },
-                    ..Default::default()
-                }));
+            // the clip shows what its bin item holds: the same objects (and roll), so an edit reaches every clip of the title
+            if let Some(master) = self.b.p.source_graphics.get(&item) {
+                ti.graphic = master.meta.clone().map(Box::new);
+                ti.effects.extend(master.layers.iter().cloned());
             }
-            ti.effects.extend(title_layers(title, frame));
-            filmcraft_project::graphic::ensure_layer_uids(&mut ti.effects);
         }
         let src = self.source_size(item).unwrap_or((frame.w, frame.h));
         self.key_base = if title.is_some() { in_point } else { 0 };
@@ -794,7 +858,23 @@ impl<'a> Imp<'a, '_> {
         Some(ti)
     }
 
-    /// The master clip gain and the channel of a mono clip taken from a stereo file.
+    /// The level set on a track's (or the Mix's) mixer fader, in dB: a gain where 1.0 is 0 dB (its top is +15 dB).
+    /// `None` when it was left at 0 dB.
+    fn fader_db(&mut self, audio_track: N<'a>) -> Option<f64> {
+        let chain = child(audio_track, "ComponentOwner").and_then(|o| self.doc.via(o, "Components"))?;
+        let list = at(chain, &["ComponentChain", "Components"])?;
+        let fader = self.doc.list(list).into_iter().find(|c| c.tag_name().name() == "AudioFader")?;
+        let params = self.params_of(fader);
+        let volume = params.iter().find(|p| p.name.eq_ignore_ascii_case("Volume"))?;
+        if !volume.keys.is_empty() {
+            self.report.warn("mixer fader automation was not imported (the fader's starting level was)");
+        }
+        let gain = value_token(volume.first)?.parse::<f64>().ok().filter(|g| g.is_finite() && *g >= 0.0)?;
+        ((gain - 1.0).abs() > 1e-6).then(|| gain_to_db(gain))
+    }
+
+    /// The master clip gain and which source channels the clip plays: one channel of a stereo file, or the six speakers
+    /// of a 5.1 clip.
     fn audio_details(&mut self, ti: &mut TrackItem, clip: N<'a>, item: ItemId) {
         if let Some(g) = child_f64(clip, "Gain").filter(|g| g.is_finite() && *g > 0.0 && (*g - 1.0).abs() > 1e-6) {
             ti.gain_db = gain_to_db(g);
@@ -806,7 +886,20 @@ impl<'a> Imp<'a, '_> {
             && matches!(self.b.p.item(item).map(|i| &i.kind), Some(ItemKind::Media(m)) if m.info.audio().is_some_and(|a| a.channels > 1))
         {
             ti.source_channels = vec![ch];
+            return;
         }
+        if !matches!(contents.len(), 2 | 6) {
+            return;
+        }
+        let Some(ItemKind::Media(m)) = self.b.p.item(item).map(|i| &i.kind) else { return };
+        let Some(have) = m.info.audio().map(|a| u64::from(a.channels)).filter(|n| *n > 0) else { return };
+        // (Premiere writes "no source" as the largest unsigned number)
+        let picks: Vec<u64> = contents.iter().filter_map(|c| child_text(*c, "ChannelIndex").and_then(|t| t.trim().parse().ok())).collect();
+        let in_order = picks.iter().enumerate().all(|(i, p)| u64::try_from(i) == Ok(*p));
+        if picks.len() != contents.len() || in_order || picks.iter().any(|p| *p >= have && *p != u64::MAX) {
+            return;
+        }
+        ti.source_channels = picks.iter().map(|p| u16::try_from(*p).unwrap_or(SILENT_CHANNEL)).collect();
     }
 
     fn source_size(&self, item: ItemId) -> Option<(u32, u32)> {
@@ -824,14 +917,38 @@ impl<'a> Imp<'a, '_> {
         black && name.trim().to_ascii_lowercase().starts_with("adjustment layer")
     }
 
-    /// The graphic source of a frame size: the transparent canvas titles are clips of.
-    fn graphic_source(&mut self, frame: Frame) -> ItemId {
-        if let Some(id) = self.graphic_items.get(&(frame.w, frame.h)) {
+    /// The bin item of a title at a frame size: a source graphic with Premiere's name, in Premiere's bin.
+    fn title_source(&mut self, uid: &'a str, clip_name: &str, frame: Frame, title: &prproj_title::Title) -> ItemId {
+        if let Some(id) = self.title_sources.get(&(uid, frame.w, frame.h)) {
             return *id;
         }
-        let id = self.b.p.add_item("Graphic", Label::Rose, ItemKind::Graphic { width: frame.w, height: frame.h, rate: frame.rate }, None);
-        self.graphic_items.insert((frame.w, frame.h), id);
+        let (name, bin) = self.title_masters.iter().find(|t| t.uid == uid).map_or((clip_name, None), |t| (t.name.as_str(), t.bin));
+        let mut name = if name.is_empty() { "Title".to_string() } else { name.to_string() };
+        // one title used at two picture sizes is two titles here: the later one says which size it is
+        if self.title_sources.keys().any(|k| k.0 == uid) {
+            name = format!("{name} ({}x{})", frame.w, frame.h);
+        }
+        let mut layers = title_layers(title, frame);
+        filmcraft_project::graphic::ensure_layer_uids(&mut layers);
+        let meta = title.is_roll().then(|| roll_meta(title, frame.rate));
+        let id = self.b.p.add_item(&name, Label::Rose, ItemKind::Graphic { width: frame.w, height: frame.h, rate: frame.rate }, bin);
+        self.b.p.source_graphics.insert(id, SourceGraphic { layers, meta });
+        self.title_sources.insert((uid, frame.w, frame.h), id);
         id
+    }
+
+    /// Titles in Premiere's bins that no sequence uses belong in our bins too, at their own size.
+    fn unused_titles(&mut self) {
+        let rate = self.b.p.sequences().find_map(|q| q.as_sequence().map(|s| s.settings.frame_rate));
+        let unused: Vec<(&'a str, N<'a>)> =
+            self.title_masters.iter().filter(|t| self.title_sources.keys().all(|k| k.0 != t.uid)).map(|t| (t.uid, t.media)).collect();
+        for (uid, media) in unused {
+            let Some(title) = self.doc.importer_prefs(media).and_then(prproj_title::read) else { continue };
+            // (the reader only returns positive sizes; a damaged one is held to what a sequence can be)
+            let side = |v: f64| v.round().clamp(1.0, 16_384.0) as u32;
+            let frame = Frame { w: side(title.width), h: side(title.height), rate: rate.unwrap_or_default() };
+            self.title_source(uid, "", frame, &title);
+        }
     }
 
     fn adjustment_layer(&mut self, frame: Frame) -> ItemId {
@@ -1060,7 +1177,7 @@ impl<'a> Imp<'a, '_> {
         let find = |name: &str| params.iter().find(|p| p.name.eq_ignore_ascii_case(name));
         match display {
             "Volume" => {
-                if let Some(pr) = find("Level").and_then(|p| float_param(p, gain_to_db)) {
+                if let Some(pr) = find("Level").and_then(|p| float_param(p, premiere_level_db)) {
                     set_param(ti, "volume", "level", pr);
                 }
                 if let Some(e) = ti.effect_mut("volume") {
@@ -1068,8 +1185,17 @@ impl<'a> Imp<'a, '_> {
                 }
             }
             "Channel Volume" => {
-                for (name, key) in [("Left", "left"), ("Right", "right")] {
-                    if let Some(pr) = find(name).and_then(|p| float_param(p, gain_to_db)) {
+                // (a 5.1 clip has the other four as well)
+                let channels = [
+                    ("Left", "left"),
+                    ("Right", "right"),
+                    ("Center", "center"),
+                    ("LFE", "lfe"),
+                    ("Left Surround", "left_surround"),
+                    ("Right Surround", "right_surround"),
+                ];
+                for (name, key) in channels {
+                    if let Some(pr) = find(name).and_then(|p| float_param(p, premiere_level_db)) {
                         set_param(ti, "channel_volume", key, pr);
                     }
                 }
@@ -1300,6 +1426,23 @@ fn label_of(name: &str) -> Option<Label> {
     Label::ALL.get(n).copied()
 }
 
+/// The roll of a rolling title: the designer's own Roll title type (the layers keep their layout, the clip rolls them up).
+fn roll_meta(title: &prproj_title::Title, rate: FrameRate) -> GraphicMeta {
+    let frames = |n: f64| rate.tick_of(n.max(0.0).round() as i64);
+    GraphicMeta {
+        roll: Roll {
+            mode: RollMode::Roll,
+            start_off_screen: title.start_off_screen,
+            end_off_screen: title.end_off_screen,
+            preroll: frames(title.pre_roll),
+            postroll: frames(title.post_roll),
+            ease_in: frames(title.ease_in),
+            ease_out: frames(title.ease_out),
+        },
+        ..Default::default()
+    }
+}
+
 /// The text layers of a title, positioned for a frame of `frame`'s size (the layout's pixels scaled to it).
 fn title_layers(title: &prproj_title::Title, frame: Frame) -> Vec<filmcraft_project::EffectInstance> {
     let (sx, sy) = (f64::from(frame.w) / title.width, f64::from(frame.h) / title.height);
@@ -1408,5 +1551,17 @@ mod tests {
         let q = float_param(&par(0), |v| v).expect("scale");
         assert_eq!(q.keyframes.len(), 2);
         assert_eq!(q.keyframes.first().map(|k| k.time.0), Some(hour - 914_400));
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    #[test]
+    fn premiere_volume_levels_are_read_on_its_scale() {
+        let db = super::premiere_level_db;
+        assert_eq!(db(0.177_827_939_3), 0.0);
+        assert_eq!(db(0.017_782_794_3), -20.0);
+        assert_eq!(db(1.0), 15.0);
+        assert!(db(0.0) <= -287.0, "silence");
     }
 }

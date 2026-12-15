@@ -599,3 +599,54 @@ fn import_collision_picks_suffixed_filename() {
     let _ = std::fs::remove_dir_all(&src_named);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Fx Editor's Presets menu: every shipped room sets every control within its range, loading one is one undo step,
+/// and a preset the user saved is offered with them.
+#[test]
+fn an_effects_settings_presets_set_every_control() {
+    let (mut s, _) = demo();
+    let q = s.active_sequence().unwrap();
+    let clip = q.audio_tracks[0].items[0].id;
+    s.state.selection = vec![clip];
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "surround_reverb"})).unwrap();
+    let index = item(&s, clip).effects.iter().position(|e| e.effect == "surround_reverb").unwrap();
+    let def = filmcraft_project::find_effect("surround_reverb").unwrap();
+    let rooms = s.presets.settings("surround_reverb");
+    assert!(rooms.len() >= 8);
+    for room in &rooms {
+        let [e] = room.effects.as_slice() else { panic!("{}: one effect", room.name) };
+        for p in &def.params {
+            let v = &e.params.get(p.id).unwrap_or_else(|| panic!("{}: {}", room.name, p.id)).value;
+            if let filmcraft_project::ParamKind::Float { min, max, .. } = p.kind {
+                let v = v.as_f64().unwrap();
+                assert!((min..=max).contains(&v), "{} {}: {v} outside {min}..{max}", room.name, p.id);
+            }
+        }
+        s.execute("effects.loadPreset", json!({"clip": clip.0, "effect": index, "preset": room.name})).unwrap();
+        assert_eq!(item(&s, clip).effects[index].params, e.params, "{}", room.name);
+    }
+    // back to the defaults, and one step undoes it
+    let before = item(&s, clip).effects[index].params.clone();
+    s.execute("effects.loadPreset", json!({"clip": clip.0, "effect": index, "preset": crate::presets::DEFAULT_SETTINGS})).unwrap();
+    assert_eq!(item(&s, clip).effects[index].params, def.instance().params);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(item(&s, clip).effects[index].params, before);
+    // the user's own is offered after them, and loads
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": index, "param": "room_size", "value": 42.0})).unwrap();
+    s.execute("presets.save", json!({"name": "My barn", "clip": clip.0, "effects": [index]})).unwrap();
+    assert_eq!(s.presets.settings("surround_reverb").last().unwrap().name, "My barn");
+    assert!(s.presets.settings("studio_reverb").is_empty(), "only for its own effect");
+    s.execute("effects.loadPreset", json!({"clip": clip.0, "effect": index, "preset": "Cave"})).unwrap();
+    s.execute("effects.loadPreset", json!({"clip": clip.0, "effect": index, "preset": "My barn"})).unwrap();
+    assert_eq!(item(&s, clip).effects[index].param("room_size").unwrap().value, ParamValue::Float(42.0));
+    // a track's effect too
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "surround_reverb"})).unwrap();
+    let track = s.active_sequence().unwrap().audio_tracks[0].id;
+    s.execute("effects.loadPreset", json!({"strip": track.0, "slot": 0, "preset": "Small Room"})).unwrap();
+    let insert = s.active_sequence().unwrap().audio_tracks[0].effects[0].clone();
+    assert_eq!(insert.param("room_size").unwrap().value, ParamValue::Float(35.0));
+    // nonsense is refused
+    assert!(s.execute("effects.loadPreset", json!({"clip": clip.0, "effect": index, "preset": "nope"})).is_err());
+    assert!(s.execute("effects.loadPreset", json!({"clip": clip.0, "effect": 999, "preset": "Cave"})).is_err());
+    assert!(s.execute("effects.loadPreset", json!({"preset": "Cave"})).is_err());
+}

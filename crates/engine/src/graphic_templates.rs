@@ -14,6 +14,7 @@
 //!   every clip of a project item; editing one instance updates the others) and **Replace Fonts
 //!   in Projects**.
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1063,33 +1064,33 @@ fn save_title(s: &mut Session, p: &Value) -> Result<Value> {
 /// After a `graphics.*` command: copy an edited instance of a source graphic to the shared
 /// layers and every other instance (in the same undo step).
 pub fn sync_source_graphics(s: &mut Session) {
-    if s.project.source_graphics.is_empty() {
+    let p = &s.project;
+    if p.source_graphics.is_empty() {
+        return;
+    }
+    // One pass over the clips however many titles there are. For each title the first instance that differs from the
+    // master is the edited one; the active sequence, which a graphics command works on, is looked at first.
+    let active = s.state.active_sequence;
+    let order = active.and_then(|id| p.item(id)).into_iter().chain(p.sequences().filter(|q| Some(q.id) != active));
+    let mut changed: BTreeMap<ItemId, SourceGraphic> = BTreeMap::new();
+    for q in order {
+        let Some(sq) = q.as_sequence() else { continue };
+        for t in sq.video_tracks.iter().flat_map(|tr| tr.items.iter()) {
+            let Some(master) = p.source_graphics.get(&t.item) else { continue };
+            let same = t.effects.iter().filter(|e| graphic::is_layer(e)).eq(master.layers.iter()) && t.graphic.as_deref() == master.meta.as_ref();
+            if !same {
+                changed.entry(t.item).or_insert_with(|| SourceGraphic {
+                    layers: t.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect(),
+                    meta: t.graphic.as_deref().cloned(),
+                });
+            }
+        }
+    }
+    if changed.is_empty() {
         return;
     }
     let p = Arc::make_mut(&mut s.project);
-    let items: Vec<ItemId> = p.source_graphics.keys().copied().collect();
-    for item in items {
-        let master = p.source_graphics[&item].clone();
-        let layers_of = |t: &TrackItem| t.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect::<Vec<_>>();
-        // the first instance that differs from the master is the edited one
-        let mut changed: Option<SourceGraphic> = None;
-        for q in p.sequences() {
-            if let ItemKind::Sequence(sq) = &q.kind {
-                for tr in &sq.video_tracks {
-                    for t in tr.items.iter().filter(|t| t.item == item) {
-                        let l = layers_of(t);
-                        let m = t.graphic.as_deref().cloned();
-                        if l != master.layers || m != master.meta {
-                            changed = Some(SourceGraphic { layers: l, meta: m });
-                        }
-                    }
-                }
-            }
-            if changed.is_some() {
-                break;
-            }
-        }
-        let Some(new) = changed else { continue };
+    for (item, new) in changed {
         write_master(p, item, new);
     }
 }

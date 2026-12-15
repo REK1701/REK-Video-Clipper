@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{ClipId, EffectInstance, Keyframe, Mask, MaskPath, Param, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, EffectInstance, Keyframe, Mask, MaskPath, Param, ParamValue, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -794,6 +794,125 @@ pub fn builtin_presets() -> Vec<EffectPreset> {
     ]
 }
 
+// ---------------------------------------------------------------- settings presets (the Fx Editor's Presets menu)
+
+/// What an editor window's menu calls an effect with every control at its default.
+pub const DEFAULT_SETTINGS: &str = "(Default)";
+
+/// The settings of one effect that ship with the program (original work: values chosen by us). Each sets every control.
+fn builtin_settings(effect_id: &str) -> Vec<EffectPreset> {
+    if effect_id == "surround_reverb" { surround_reverb_rooms() } else { Vec::new() }
+}
+
+/// Surround Reverb rooms.
+fn surround_reverb_rooms() -> Vec<EffectPreset> {
+    // name, impulse (Small Room … Vocal Booth), then: room size, decay, damping LF, damping HF, pre-delay, early
+    // reflections, low cut, front width, surround width, centre wet, front/back balance, mix
+    type Room = (&'static str, u32, [f64; 13]);
+    const ROOMS: [Room; 10] = [
+        ("Cathedral", 3, [100.0, 3.5, 70.0, 65.0, 30.0, 30.0, 20.0, 120.0, 150.0, 20.0, -20.0, 35.0, 0.0]),
+        ("Church", 3, [80.0, 2.4, 70.0, 70.0, 20.0, 40.0, 40.0, 110.0, 130.0, 15.0, -15.0, 30.0, 0.0]),
+        ("Large Hall", 2, [90.0, 3.2, 70.0, 73.0, 25.0, 40.0, 30.0, 120.0, 130.0, 20.0, -10.0, 25.0, 0.0]),
+        ("Medium Room", 1, [55.0, 3.2, 75.0, 65.0, 8.0, 55.0, 60.0, 100.0, 100.0, 20.0, 0.0, 18.0, 0.0]),
+        ("Small Room", 0, [35.0, 3.2, 80.0, 60.0, 2.0, 65.0, 80.0, 90.0, 90.0, 20.0, 0.0, 14.0, 0.0]),
+        ("Dialogue in a Room", 1, [40.0, 2.6, 90.0, 55.0, 10.0, 50.0, 100.0, 90.0, 110.0, 0.0, -25.0, 12.0, 0.0]),
+        ("Surround Wash", 2, [85.0, 3.6, 80.0, 70.0, 40.0, 20.0, 80.0, 150.0, 200.0, 0.0, -70.0, 30.0, 0.0]),
+        ("Cave", 3, [70.0, 4.5, 40.0, 80.0, 45.0, 80.0, 20.0, 130.0, 160.0, 30.0, -10.0, 40.0, 0.0]),
+        ("Plate", 4, [70.0, 3.2, 70.0, 85.0, 0.0, 10.0, 80.0, 120.0, 120.0, 40.0, 0.0, 25.0, 0.0]),
+        ("Outdoors", 5, [100.0, 6.0, 85.0, 45.0, 60.0, 25.0, 100.0, 160.0, 180.0, 5.0, -30.0, 12.0, 0.0]),
+    ];
+    ROOMS
+        .iter()
+        .map(|&(name, impulse, [room, decay, damp_lf, damp_hf, predelay, early, low_cut, width, surround_width, centre_wet, front_back, mix, lfe])| {
+            let f = ParamValue::Float;
+            let e = effect(
+                "surround_reverb",
+                &[
+                    ("center_input", f(100.0)),
+                    ("lfe_input", f(lfe)),
+                    ("impulse", ParamValue::Choice(impulse)),
+                    ("room_size", f(room)),
+                    ("decay", f(decay)),
+                    ("damping_lf", f(damp_lf)),
+                    ("damping", f(damp_hf)),
+                    ("predelay", f(predelay)),
+                    ("early", f(early)),
+                    ("low_cut", f(low_cut)),
+                    ("high_cut", f(12_000.0)),
+                    ("width", f(width)),
+                    ("surround_width", f(surround_width)),
+                    ("center_wet", f(centre_wet)),
+                    ("lr_balance", f(0.0)),
+                    ("fb_balance", f(front_back)),
+                    ("dry", f(100.0 - mix)),
+                    ("wet", f(mix)),
+                    ("gain", f(0.0)),
+                ],
+            );
+            preset(name, "", KeyframeMode::Scale, 10.0, vec![e])
+        })
+        .collect()
+}
+
+impl PresetLibrary {
+    /// What the editor window of an effect offers: the settings that ship for it, then the user's saved presets that are
+    /// exactly that one effect (a user's preset stands in for a shipped one of the same name).
+    pub fn settings(&self, effect_id: &str) -> Vec<EffectPreset> {
+        let own: Vec<&EffectPreset> = self.user.iter().filter(|p| matches!(p.effects.as_slice(), [e] if e.effect == effect_id)).collect();
+        let mut all: Vec<EffectPreset> = builtin_settings(effect_id).into_iter().filter(|b| !own.iter().any(|u| u.name == b.name)).collect();
+        all.extend(own.into_iter().cloned());
+        all
+    }
+}
+
+/// `effects.loadPreset`: set every control of an effect that is already there (a clip's, or a track's insert) from a preset.
+fn load_settings(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "effects.loadPreset";
+    let name = str_p(p, "preset").ok_or_else(|| bad(CMD, "need `preset`"))?.to_string();
+    let index = |key: &str| p.get(key).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+    let strip = p.get("strip").and_then(Value::as_u64).map(TrackId);
+    let clip = clip_p(p, "clip");
+    let (slot, clip_index) = (index("slot"), index("effect"));
+    let id = {
+        let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        let found = match (clip, strip) {
+            (Some(c), _) => seq.find_item(c).and_then(|(_, it)| it.effects.get(clip_index?).map(|e| e.effect.clone())),
+            (None, Some(t)) => seq.strip(t).and_then(|t| t.effects.get(slot?).map(|e| e.effect.clone())),
+            (None, None) => return Err(bad(CMD, "need `clip` and `effect` (its index), or `strip` and `slot`")),
+        };
+        found.ok_or_else(|| bad(CMD, "no such effect"))?
+    };
+    let preset = if name == DEFAULT_SETTINGS {
+        None
+    } else {
+        Some(s.presets.settings(&id).into_iter().find(|p| p.name == name).ok_or_else(|| bad(CMD, format!("no preset `{name}` for this effect")))?)
+    };
+    let fresh = effect_instance(&id);
+    s.edit_sequence(&format!("Load Preset {name}"), move |q, _, _| {
+        // every control: the effect's defaults, then what the preset has
+        let settings = |from: Vec<EffectInstance>| {
+            let mut params = fresh.params.clone();
+            params.extend(from.into_iter().take(1).flat_map(|e| e.params));
+            params
+        };
+        if let Some(c) = clip {
+            let (_, it) = q.find_item_mut(c).ok_or_else(|| bad(CMD, "no such clip"))?;
+            // keyframes are placed on this clip's own stretch of its source
+            let from = preset.as_ref().map(|p| instantiate(p, it, p.source_size)).unwrap_or_default();
+            let e = clip_index.and_then(|i| it.effects.get_mut(i)).ok_or_else(|| bad(CMD, "no such effect"))?;
+            e.params = settings(from);
+        } else if let (Some(t), Some(slot)) = (strip, slot) {
+            // a track's effect holds plain values (its movements are automation)
+            let mut params = settings(preset.as_ref().map(|p| p.effects.clone()).unwrap_or_default());
+            params.values_mut().for_each(|p| p.keyframes.clear());
+            q.with_strip_mut(t, |t| t.effects.get_mut(slot).map(|e| e.params = params).ok_or_else(|| bad(CMD, "no effect in that slot")))
+                .ok_or_else(|| bad(CMD, "no such track"))??;
+        }
+        Ok(())
+    })?;
+    Ok(json!({"preset": name}))
+}
+
 // ---------------------------------------------------------------- save / apply
 
 /// Every parameter of an effect instance (its own and its masks').
@@ -981,6 +1100,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("presets.apply", "Apply Preset", r#"{"preset":str,"clips":[id]?}"#, has_seq, apply, true),
+        spec(
+            "effects.loadPreset",
+            "Load Effect Preset",
+            r#"{"preset":str,"clip":id?,"effect":index?,"strip":trackId?,"slot":index?}"#,
+            has_seq,
+            load_settings,
+            true,
+        ),
         spec("presets.delete", "Delete Preset", r#"{"name":str}"#, always, delete, true),
         spec("presets.rename", "Rename Preset", r#"{"name":str,"to":str}"#, always, rename, true),
         spec("presets.newBin", "New Presets Bin", r#"{"name":str,"parent":str?}"#, always, new_bin, true),

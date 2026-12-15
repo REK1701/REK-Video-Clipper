@@ -551,3 +551,42 @@ fn gain_db(x: f32) -> f32 {
 fn db_to_gain(x: f32) -> f32 {
     crate::db_to_gain(x)
 }
+
+/// What each of the six speakers gets (L, R, C, LFE, Ls, Rs) when only the centre has sound.
+fn surround(set: &[(&str, f32)]) -> Vec<f64> {
+    let mut e = create_effect("surround_reverb", SR, 6).unwrap();
+    for (k, v) in set {
+        e.set_param(k, *v);
+    }
+    e.reset();
+    let n = (SR * 1.0) as usize;
+    let mut rng = crate::testutil::Rng::new(7);
+    let mut ch = vec![vec![0.0f32; n]; 6];
+    for x in ch[2].iter_mut() {
+        *x = rng.uniform() * 0.3;
+    }
+    let mut refs: Vec<&mut [f32]> = ch.iter_mut().map(Vec::as_mut_slice).collect();
+    e.process(&mut refs);
+    ch.iter().map(|c| rms(&c[c.len() / 4..])).collect()
+}
+
+#[test]
+fn surround_reverb_answers_from_every_speaker_but_the_subwoofer() {
+    let base = [("dry", 0.0), ("wet", 100.0)];
+    let all = surround(&base);
+    for c in [0, 1, 2, 4, 5] {
+        assert!(all[c] > 1e-3, "{all:?}");
+    }
+    assert_eq!(all[3], 0.0, "{all:?}");
+    // the front/back balance moves it: towards -100 it is in the surrounds
+    let back = surround(&[base[0], base[1], ("fb_balance", -100.0)]);
+    assert!(back[0] < 1e-6 && back[1] < 1e-6 && back[4] > 1e-3, "{back:?}");
+    let front = surround(&[base[0], base[1], ("fb_balance", 100.0)]);
+    assert!(front[4] < 1e-6 && front[5] < 1e-6 && front[0] > 1e-3, "{front:?}");
+    // C Wet Level is the centre's share
+    let dry_centre = surround(&[base[0], base[1], ("center_wet", 0.0)]);
+    assert!(dry_centre[2] < 1e-6 && dry_centre[0] > 1e-3, "{dry_centre:?}");
+    // Center Input is how much of the centre excites the room
+    let deaf = surround(&[base[0], base[1], ("center_input", 0.0)]);
+    assert!(deaf.iter().all(|x| *x < 1e-6), "{deaf:?}");
+}

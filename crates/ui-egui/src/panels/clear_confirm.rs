@@ -4,7 +4,9 @@
 //! Proceed runs `project.delete` (clips leave the timelines; one undo step brings it all back),
 //! Cancel and Escape leave everything as it was.
 //!
-//! Automation ids: `clearConfirm.list`, `clearConfirm.ok`, `clearConfirm.cancel`.
+//! Each use has an Open button: it shows that sequence with the clips selected, and the question stays up.
+//!
+//! Automation ids: `clearConfirm.list`, `clearConfirm.ok`, `clearConfirm.cancel`, `clearConfirm.open.<row>`.
 
 use serde_json::{Value, json};
 
@@ -34,6 +36,8 @@ pub fn intercept(app: &mut FilmcraftApp, params: &Value) -> Option<Result<Value,
                         u["name"].as_str().unwrap_or_default().to_string(),
                         u["sequenceName"].as_str().unwrap_or_default().to_string(),
                         u["clips"].as_u64().unwrap_or(0) as usize,
+                        u["item"].as_u64().unwrap_or(0),
+                        u["sequence"].as_u64().unwrap_or(0),
                     )
                 })
                 .collect()
@@ -43,9 +47,36 @@ pub fn intercept(app: &mut FilmcraftApp, params: &Value) -> Option<Result<Value,
     Some(Ok(Value::Null))
 }
 
+/// Open `sequence` with the clips of `item` selected, the playhead on the first and that clip in view.
+fn open_found(app: &mut FilmcraftApp, item: u64, sequence: u64) {
+    if let Err(e) = app.session.execute("sequence.open", json!({"item": sequence})) {
+        app.ui.status = e.to_string();
+        return;
+    }
+    let mut found: Vec<(filmcraft_time::Tick, filmcraft_project::ClipId)> = app
+        .session
+        .active_sequence()
+        .map(|q| q.all_tracks().flat_map(|t| &t.items).filter(|c| c.item.0 == item).map(|c| (c.start, c.id)).collect())
+        .unwrap_or_default();
+    found.sort_by_key(|f| (f.0, f.1.0));
+    let Some(&(start, first)) = found.first() else {
+        app.ui.status = tl!("That clip is no longer on this timeline.").into();
+        return;
+    };
+    let ids: Vec<u64> = found.iter().map(|f| f.1.0).collect();
+    let selected = app.session.execute("timeline.select", json!({"clips": ids, "linked": false}));
+    let moved = app.session.execute("playhead.set", json!({"time": start.0}));
+    if let Err(e) = selected.and(moved) {
+        app.ui.status = e.to_string();
+    }
+    app.tl.reveal = Some(first);
+}
+
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(c) = app.ui.clear_confirm.clone() else { return };
     let (mut open, mut proceed, mut cancel) = (true, false, false);
+    let mut look = None;
+    let mut buttons = Vec::new();
     let names: std::collections::BTreeSet<&str> = c.uses.iter().map(|u| u.0.as_str()).collect();
     egui::Window::new(tl!("Clear")).id(egui::Id::unique("clear-confirm")).open(&mut open).collapsible(false).resizable(false).default_width(440.0).show(
         ctx,
@@ -53,15 +84,23 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.label(if names.len() == 1 { tl!("This item is used on a timeline:") } else { tl!("These items are used on a timeline:") });
             ui.add_space(4.0);
             let list = egui::ScrollArea::vertical().max_height(220.0).auto_shrink([true, true]).show(ui, |ui| {
-                for (item, sequence, clips) in &c.uses {
-                    ui.label(
-                        egui::RichText::new(if *clips == 1 {
-                            tlf!("{item} · in {sequence} · 1 clip", item = item, sequence = sequence)
-                        } else {
-                            tlf!("{item} · in {sequence} · {n} clips", item = item, sequence = sequence, n = clips)
-                        })
-                        .strong(),
-                    );
+                for (row, (item, sequence, clips, item_id, sequence_id)) in c.uses.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        // the button first, so a long name never pushes it out of reach
+                        let r = ui.button(tl!("Open")).on_hover_text(tl!("Show this timeline with the clip selected"));
+                        buttons.push((row, r.rect));
+                        if r.clicked() {
+                            look = Some((*item_id, *sequence_id));
+                        }
+                        ui.label(
+                            egui::RichText::new(if *clips == 1 {
+                                tlf!("{item} · in {sequence} · 1 clip", item = item, sequence = sequence)
+                            } else {
+                                tlf!("{item} · in {sequence} · {n} clips", item = item, sequence = sequence, n = clips)
+                            })
+                            .strong(),
+                        );
+                    });
                 }
             });
             app.auto.add("clearConfirm.list", list.inner_rect, "Used on a timeline");
@@ -78,6 +117,12 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             });
         },
     );
+    for (row, rect) in buttons {
+        app.auto.add(&format!("clearConfirm.open.{row}"), rect, "Open");
+    }
+    if let Some((item, sequence)) = look {
+        open_found(app, item, sequence);
+    }
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         cancel = true;
     }

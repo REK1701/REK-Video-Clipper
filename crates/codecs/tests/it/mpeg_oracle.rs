@@ -82,6 +82,33 @@ fn spec(name: &str) -> Vec<String> {
                 "1",
             ],
         ]),
+        // AVCHD 30p (PF30): flagged interlaced (`frame_mbs_only_flag` 0) with every picture a whole frame
+        "m2ts_h264_pf30.mts" => cat(&[
+            &["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001"],
+            NOISE,
+            &[
+                "-t",
+                "1",
+                "-c:v",
+                "libx264",
+                "-bf",
+                "2",
+                "-g",
+                "15",
+                "-x264-params",
+                "fake-interlaced=1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "pcm_bluray",
+                "-ac",
+                "2",
+                "-f",
+                "mpegts",
+                "-mpegts_m2ts_mode",
+                "1",
+            ],
+        ]),
         // AVCHD audio is usually AC-3
         "m2ts_h264_ac3.mts" => cat(&[
             &["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001"],
@@ -189,6 +216,7 @@ pub const ALL: &[&str] = &[
     "ts_h264_intra_refresh.ts",
     "m2ts_h264_lpcm.m2ts",
     "m2ts_h264_ac3.mts",
+    "m2ts_h264_pf30.mts",
     "ts_hevc_latm.ts",
     "ps_mpeg2_mp2.vob",
     "ps_mpeg2_lpcm.vob",
@@ -489,6 +517,16 @@ fn bdav_h264_with_lpcm_sample_exact() {
     assert_eq!((a.codec.as_str(), a.channels, a.bits_per_sample), ("LPCM (Blu-ray)", 2, Some(24)));
     check_video(&ff, &f, 0, 10);
     assert_eq!(check_audio(&ff, &f, 0.0), 0.0);
+}
+
+/// A camcorder's 30p recorded as AVCHD: the stream says it may hold interlaced pictures, none of them is one, and it
+/// was refused as "interlaced (field / MBAFF) coding".
+#[test]
+fn avchd_frame_pictures_in_a_stream_flagged_interlaced() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let f = make(&ff, "m2ts_h264_pf30.mts");
+    let (max, _) = check_video(&ff, &f, 0, 4);
+    assert_eq!(max, 0, "same pictures as ffmpeg");
 }
 
 #[test]

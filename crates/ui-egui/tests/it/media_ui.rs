@@ -489,6 +489,7 @@ fn timeline_create_proxies_asks_before_replacing() {
     assert_eq!(before.len(), 1);
 
     d.click("timeline.toggle.proxies");
+    d.click("timeline.proxies.create");
     assert!(d.app().ui.create_proxies.as_ref().is_some_and(|p| p.attached == 1 && p.replace.is_none()));
     d.snapshot("media-timeline-replace-question");
     d.click("proxies.replace.no");
@@ -509,9 +510,11 @@ fn timeline_create_proxies_asks_before_replacing() {
 
     // both have one now: No means there is nothing to do, and no format dialog opens
     d.click("timeline.toggle.proxies");
+    d.click("timeline.proxies.create");
     d.click("proxies.replace.no");
     assert!(d.app().ui.create_proxies.is_none());
     d.click("timeline.toggle.proxies");
+    d.click("timeline.proxies.create");
     d.click("proxies.replace.yes");
     assert!(d.app().ui.create_proxies.as_ref().is_some_and(|p| p.replace == Some(true)));
     d.click("proxies.cancel");
@@ -674,6 +677,59 @@ fn replace_footage_from_the_project_panel_menu() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Link Media on one file, from the bin or from its clip on the timeline, asks for that file at once (no list of missing
+/// media), starting in its folder; a file that is online can be linked elsewhere, and the status says how it differs.
+#[test]
+fn link_media_on_one_file_asks_for_that_file() {
+    let root = tmp_dir("link-one");
+    let (a, b) = (root.join("Harbour.mov"), root.join("Dunes.mov"));
+    make_movie(&a, DemoScene::Aurora, 160, 90, 12);
+    make_movie(&b, DemoScene::Dunes, 160, 90, 36);
+    let mut s = Session::default();
+    let item = s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap();
+    s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();
+    let mut d = Driver::new(s);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(6);
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let answer = Arc::new(std::sync::Mutex::new(Some(b.to_string_lossy().into_owned())));
+    let (seen, next) = (asked.clone(), answer.clone());
+    d.app().hooks.pick_file_for_relink = Some(Box::new(move |_, hint| {
+        seen.lock().unwrap().push(hint);
+        next.lock().unwrap().take()
+    }));
+    let path = |d: &mut Driver| match &d.app().session.project.item(filmcraft_engine::project::ItemId(item)).unwrap().as_media().unwrap().media {
+        MediaRef::File { path } => path.clone(),
+        _ => String::new(),
+    };
+    d.ok("ui.click", json!({"id": format!("project.item.{item}"), "button": "right"}));
+    d.frames(3);
+    d.click("project.itemMenu.media.linkMedia");
+    d.frames(4);
+    let hint = asked.lock().unwrap().pop().flatten().expect("a file was asked for");
+    assert_eq!(hint.command, "media.relink");
+    assert_eq!(hint.params["item"], json!(item));
+    let folder = hint.params["folder"].as_str().expect("the browser is told where to start");
+    assert_eq!(Path::new(folder), root.as_path());
+    assert!(d.app().ui.link_media.is_none(), "no list of missing media");
+    assert!(path(&mut d).ends_with("Dunes.mov"), "{}", path(&mut d));
+    let status = d.app().ui.status.clone();
+    assert!(status.contains("differs") && status.contains("length"), "{status}");
+
+    // from the clip on the timeline; choosing nothing changes nothing
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{clip}"), "button": "right"}));
+    d.frames(3);
+    d.snapshot("media-link-one-menu");
+    d.click("timeline.clipMenu.media.linkMedia");
+    d.frames(4);
+    assert_eq!(asked.lock().unwrap().len(), 1, "a file was asked for again");
+    assert!(d.app().ui.link_media.is_none());
+    assert!(path(&mut d).ends_with("Dunes.mov"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// An import the file dialog chose that fails says why in the status line, instead of leaving the bin as it was without a
 /// word (a Premiere project refused by the importer looked as if nothing happened).
 #[test]
@@ -730,5 +786,49 @@ fn an_imported_project_document_comes_in_on_the_status_bar_progress() {
     let active = session.state.active_sequence.and_then(|q| session.project.item(q)).map(|i| i.name.clone());
     assert_eq!(active.as_deref(), Some("Cut"), "its sequence is open");
     assert!(session.jobs.iter().any(|j| j.label == "Importing Cut.xml" && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Proxies show as "P" on timeline clips and in the bin (even beside a long name), and the Timeline's button deletes them.
+#[test]
+fn proxies_show_on_the_timeline_and_in_the_bin_and_can_be_deleted() {
+    let root = tmp_dir("proxy-badges");
+    let long = root.join("Christmas Party 12-11-2026 the whole long evening, take number forty seven.mov");
+    make_movie(&long, DemoScene::OceanSunset, 320, 180, 48);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [long.to_string_lossy()]})).unwrap();
+    let item = r["items"][0].as_u64().unwrap();
+    s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();
+    s.execute("sequence.createProxies", json!({"preset": "h264_quarter", "wait": true})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(8);
+    let timeline: Vec<String> = d.ids("timeline.clip.").into_iter().filter(|i| i.ends_with(".proxy")).collect();
+    assert_eq!(timeline.len(), 1, "the picture clip, not its sound: {timeline:?}");
+    let bin_p = format!("project.item.{item}.proxy");
+    assert!(d.ids("project.item.").contains(&bin_p), "the bin shows P: {:?}", d.ids("project.item."));
+    d.snapshot("media-proxy-badges");
+    // list view, where a long name leaves no room after it
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.frames(4);
+    assert!(d.ids("project.item.").contains(&bin_p), "the list shows P: {:?}", d.ids("project.item."));
+    d.snapshot("media-proxy-list");
+
+    let file = root.join("Proxies").join("Christmas Party 12-11-2026 the whole long evening, take number forty seven_Proxy.mp4");
+    assert!(file.is_file());
+    let leftover = file.with_file_name("Christmas Party 12-11-2026 the whole long evening, take number forty seven_Proxy 2.mp4");
+    std::fs::copy(&file, &leftover).unwrap();
+    d.click("timeline.toggle.proxies");
+    d.click("timeline.proxies.delete");
+    let asked = d.app().ui.delete_proxies.clone().expect("it asks first");
+    assert_eq!((asked.clips, asked.files, asked.delete_files, asked.unattached, asked.delete_unattached), (1, 1, true, 1, false));
+    d.snapshot("media-delete-proxies");
+    d.click("deleteProxies.cancel");
+    assert!(file.is_file() && d.app().ui.delete_proxies.is_none());
+    d.click("timeline.toggle.proxies");
+    d.click("timeline.proxies.delete");
+    d.click("deleteProxies.ok");
+    d.frames(4);
+    assert!(!file.exists() && long.is_file() && leftover.is_file(), "the attached proxy goes; the original and the unticked leftover stay");
+    assert!(d.ids("timeline.clip.").iter().all(|i| !i.ends_with(".proxy")) && !d.ids("project.item.").contains(&bin_p));
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -356,6 +356,47 @@ fn source_graphics_share_edits() {
     assert_ne!(item(&s, c3).item.0, item_id);
 }
 
+/// Duplicating a title in the Project panel gives a title of its own: listed, editable, and cleared without touching the
+/// clips of the one it came from.
+#[test]
+fn a_duplicated_title_is_listed_and_independent() {
+    let mut s = demo("gt-duplicate-title");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "End credits"})).unwrap());
+    let id = filmcraft_project::ItemId(s.execute("graphics.upgradeToSourceGraphic", json!({"clip": c.0})).unwrap()["item"].as_u64().unwrap());
+    s.execute("project.select", json!({"items": [id.0]})).unwrap();
+    let copy = filmcraft_project::ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+    assert!(crate::project_panel::listed(&s.project, s.project.item(copy).unwrap()), "the copy shows in the Project panel");
+    assert_eq!(s.project.source_graphics[&copy], s.project.source_graphics[&id]);
+
+    // editing the copy leaves the original and its clip alone
+    let mut layers = s.project.source_graphics[&copy].layers.clone();
+    layers[0].params.insert("text".into(), filmcraft_project::Param::new(ParamValue::Text("Other ending".into())));
+    s.execute("graphics.saveTitle", json!({"name": "Ending 2", "item": copy.0, "layers": layers})).unwrap();
+    assert_eq!(texts(&s, c), vec!["End credits"]);
+
+    // and clearing the copy takes nothing off the timeline
+    let clips = clip_count(&s);
+    s.execute("project.delete", json!({"items": [copy.0]})).unwrap();
+    assert_eq!(clip_count(&s), clips);
+    assert!(s.project.source_graphics.contains_key(&id));
+}
+
+/// An edit of one title's clip stays with that title, however many titles the project has.
+#[test]
+fn an_edit_reaches_only_the_clips_of_its_own_title() {
+    let mut s = demo("gt-many-titles");
+    let mut made = Vec::new();
+    for (n, text) in ["One", "Two", "Three"].into_iter().enumerate() {
+        let at = Tick::from_seconds_f64(700.0 + 10.0 * n as f64).0;
+        let c = clip_of(&s.execute("graphics.newText", json!({"text": text, "seconds": 2, "time": at})).unwrap());
+        s.execute("graphics.upgradeToSourceGraphic", json!({"clip": c.0})).unwrap();
+        made.push(c);
+    }
+    s.execute("graphics.setText", json!({"clip": made[1].0, "text": "Second"})).unwrap();
+    let all: Vec<_> = made.iter().map(|c| texts(&s, *c)).collect();
+    assert_eq!(all, [vec!["One".to_string()], vec!["Second".to_string()], vec!["Three".to_string()]]);
+}
+
 /// The text and shape objects of a graphic clip, as `graphics.saveTitle` takes them.
 fn layers_json(s: &Session, clip: ClipId) -> Value {
     let layers: Vec<_> = item(s, clip).effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).cloned().collect();

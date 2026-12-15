@@ -626,6 +626,8 @@ pub struct UiState {
     /// Make Offline dialog: Some(delete files?) while open.
     #[serde(default)]
     pub make_offline: Option<bool>,
+    /// Clip ▸ Proxy ▸ Delete Proxies… while it is asked.
+    pub delete_proxies: Option<DeleteProxiesDraft>,
     /// Open colour dialog (Interpret Footage ▸ Color Management, Sequence ▸ Color Management).
     #[serde(default)]
     pub color_dialog: Option<ColorDialog>,
@@ -725,7 +727,8 @@ pub struct MaskPenDraft {
 pub struct ClearConfirm {
     pub items: Vec<u64>,
     pub clips: usize,
-    pub uses: Vec<(String, String, usize)>,
+    /// (item name, sequence name, clips, item id, sequence id)
+    pub uses: Vec<(String, String, usize, u64, u64)>,
 }
 
 /// Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
@@ -858,6 +861,29 @@ pub struct ProxyDraft {
     pub attached: usize,
     /// The answer to "replace them?"; None until it has been asked.
     pub replace: Option<bool>,
+}
+
+/// Delete Proxies…: what would go, worked out when the question is opened.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeleteProxiesDraft {
+    pub items: Vec<u64>,
+    /// Clips with a proxy attached.
+    pub clips: usize,
+    /// Attached proxy files that can be deleted, and their size.
+    pub files: usize,
+    pub bytes: u64,
+    /// Proxy files under the same names that are attached to nothing, and their size.
+    pub unattached: usize,
+    pub unattached_bytes: u64,
+    /// Attached files that stay on disk.
+    pub kept: usize,
+    /// Also delete the files.
+    pub delete_files: bool,
+    /// Delete the unattached ones as well.
+    pub delete_unattached: bool,
+    /// The folders the files are in.
+    pub folders: Vec<String>,
 }
 
 /// File ▸ Project Manager….
@@ -1146,6 +1172,7 @@ impl Default for UiState {
             pen_points: vec![],
             link_media: None,
             create_proxies: None,
+            delete_proxies: None,
             project_manager: None,
             make_offline: None,
             color_dialog: None,

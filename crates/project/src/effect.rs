@@ -124,6 +124,11 @@ pub struct EffectInstance {
     pub layer: Option<Box<crate::graphic_design::LayerExtra>>,
 }
 
+/// Whether `param` of `effect` is an audio level in decibels, which moves between keyframes as [`Param::db_at`] does.
+pub fn is_audio_level(effect: &str, param: &str) -> bool {
+    matches!((effect, param), ("volume" | "volume_a", "level") | ("channel_volume", "left" | "right" | "center" | "lfe" | "left_surround" | "right_surround"))
+}
+
 impl EffectInstance {
     /// The name shown in Effect Controls: the effect's own, then the preset it came from in brackets.
     pub fn display_name(&self) -> String {
@@ -144,7 +149,11 @@ impl EffectInstance {
         self.params.get_mut(id)
     }
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
-        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
+        self.params
+            .get(id)
+            .map(|p| if is_audio_level(&self.effect, id) { p.db_at(t) } else { p.f64_at(t) })
+            .or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64()))
+            .unwrap_or(0.0)
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()

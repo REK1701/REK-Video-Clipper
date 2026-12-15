@@ -36,6 +36,8 @@ pub(crate) const TEXT_EDIT_ID: &str = "gfx-text-edit";
 pub(super) fn end_edit(app: &mut FilmcraftApp, ui: &egui::Ui) {
     commit_marked_text(app, ui.ctx());
     app.ui.gfx_edit = None;
+    // what is typed next is an Undo step of its own, also when it is this layer again
+    app.session.history.merge_key = None;
     // Any composition that was in flight belongs to the editor that just ended; a late commit
     // must not be inserted into whatever is edited next.
     app.invalidate_ime_composition();

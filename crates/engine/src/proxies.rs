@@ -524,20 +524,277 @@ pub fn proxy_dir(media: &str, dest: Option<&str>) -> PathBuf {
     }
 }
 
-/// `media.createProxies {items?, preset?, destination?, wait?}`.
-pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
-    let pr = preset(str_p(p, "preset").unwrap_or(DEFAULT_PROXY_PRESET)).ok_or_else(|| bad("media.createProxies", "unknown preset (see media.proxyPresets)"))?;
-    let items = items_param(s, p);
-    // default: Project Settings ▸ Scratch Disks ▸ Captured and Generated, else next to the media
-    // (`nextToMedia`: always `<media folder>/Proxies`, as Auto Proxy does)
+/// Where new proxies go when the caller names no folder: Project Settings ▸ Scratch Disks ▸ Captured and Generated,
+/// else (`None`) next to the media. `nextToMedia` asks for the latter, as Auto Proxy does.
+fn destination(s: &Session, p: &Value) -> Option<String> {
     let next_to_media = bool_p(p, "nextToMedia").unwrap_or(false);
-    let dest = str_p(p, "destination").map(str::to_string).or_else(|| {
+    str_p(p, "destination").filter(|d| !d.is_empty()).map(str::to_string).or_else(|| {
         if next_to_media {
             return None;
         }
         crate::project_tools::trusted_scratch(s.project.settings.scratch.captured.as_deref(), s.path.as_deref(), &s.prefs.auto_save.scratch_folders)
             .map(|d| d.join("Proxies").to_string_lossy().into_owned())
+    })
+}
+
+/// The clip name a proxy file was made from, if the file is named the way proxies are made here:
+/// `<name>_Proxy.mp4` / `.mov`, or `<name>_Proxy 2.…` when that was taken.
+fn proxied_name(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("mp4") && !ext.eq_ignore_ascii_case("mov") {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let stem = match stem.rsplit_once(' ') {
+        Some((head, n)) if n.parse::<u32>().is_ok() && head.ends_with("_Proxy") => head,
+        _ => stem,
+    };
+    stem.strip_suffix("_Proxy").map(str::to_lowercase)
+}
+
+/// A path as it is compared: the same file written with other case or slashes is one file on Windows.
+fn path_key(path: &str) -> String {
+    if cfg!(windows) { path.replace('/', "\\").to_lowercase() } else { path.to_string() }
+}
+
+/// A media file's folder and name without extension: what its proxies are called after.
+fn source_key(media: &str) -> (String, String) {
+    let p = Path::new(media);
+    let dir = p.parent().map(|d| path_key(&d.to_string_lossy())).unwrap_or_default();
+    (dir, p.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default())
+}
+
+/// The proxy files in `dir`, by the clip name they were made from.
+fn proxy_files_in(dir: &Path) -> std::collections::HashMap<String, Vec<PathBuf>> {
+    let mut found: std::collections::HashMap<String, Vec<PathBuf>> = Default::default();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten().take(100_000) {
+        let path = entry.path();
+        if let Some(name) = proxied_name(&path) {
+            found.entry(name).or_default().push(path);
+        }
+    }
+    found
+}
+
+/// A proxy of `item` that is already on disk and fits what would be made now: the same kind of file and picture size,
+/// and the clip's length and frame rate. The newest, when there are several.
+fn existing_proxy(s: &Session, item: ItemId, pr: &Preset, dest: Option<&str>) -> Option<String> {
+    let (clip, path, _) = media_path(&s.project, item)?;
+    let video = clip.info.video.as_ref()?;
+    let file = s.media.follow(&path).ok()?;
+    let key = source_key(&file);
+    // two videos that differ only in their extension would share proxy names: neither takes one over
+    // (a sound file of the same name has no proxies)
+    let shared = s.project.items.iter().any(|(&id, it)| {
+        id != item && it.as_media().is_some_and(|m| m.info.video.is_some() && matches!(&m.media, MediaRef::File { path: other } if source_key(other) == key))
     });
+    if shared {
+        return None;
+    }
+    let want = (video.width as f32 * pr.scale, video.height as f32 * pr.scale);
+    let mut files = proxy_files_in(&proxy_dir(&file, dest)).remove(&key.1).unwrap_or_default();
+    files.retain(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case(pr.extension)));
+    files.sort_by_key(|f| std::cmp::Reverse(f.metadata().and_then(|m| m.modified()).ok()));
+    files.into_iter().take(8).map(|f| f.to_string_lossy().into_owned()).find(|candidate| {
+        let fits = s
+            .media
+            .open_file(candidate, &*s.services)
+            .is_ok_and(|src| src.info().video.as_ref().is_some_and(|v| (v.width as f32 - want.0).abs() <= 4.0 && (v.height as f32 - want.1).abs() <= 4.0));
+        fits && check_proxy(s, item, candidate).is_ok()
+    })
+}
+
+/// What deleting the proxies of some clips would do.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ProxyRemoval {
+    /// Clips with a proxy attached.
+    pub items: Vec<ItemId>,
+    /// The attached proxy files that can be deleted.
+    pub files: Vec<PathBuf>,
+    /// The size of `files`.
+    pub bytes: u64,
+    /// Proxy files left on disk under these clips' names but attached to nothing: replaced or detached ones, or ones
+    /// another program made. Deleted only when asked for by name.
+    pub unattached: Vec<PathBuf>,
+    /// The size of `unattached`.
+    pub unattached_bytes: u64,
+    /// Attached files that stay on disk: not named like a proxy made here, or still used by another clip.
+    pub kept: Vec<PathBuf>,
+    /// Left out: a proxy job is encoding them now.
+    pub encoding: usize,
+}
+
+/// The proxies of `items` (subclips count as the clip they were made from). Only files named like proxies are ever
+/// listed for deletion, never a clip's own file: a project file is not trusted to name what gets deleted.
+pub fn proxy_removal(s: &Session, items: &[ItemId]) -> ProxyRemoval {
+    let busy = being_proxied(s);
+    let mut out = ProxyRemoval::default();
+    let mut chosen = std::collections::BTreeSet::new();
+    for &id in items {
+        let Some((media, m, _)) = s.project.resolve_media(id) else { continue };
+        if !matches!(m.media, MediaRef::File { .. }) {
+            continue;
+        }
+        if busy.contains(&media) {
+            out.encoding += 1;
+        } else {
+            chosen.insert(media);
+        }
+    }
+    // what the clips that are not chosen still need
+    let mut originals = std::collections::HashSet::new();
+    let mut their_proxies = std::collections::HashSet::new();
+    let mut their_names = std::collections::HashSet::new();
+    for (id, it) in s.project.items.iter() {
+        let Some(m) = it.as_media() else { continue };
+        if let MediaRef::File { path } = &m.media {
+            originals.insert(path_key(path));
+            // (a sound file of the same name, as recorded beside a take, has no proxies to claim)
+            if !chosen.contains(id) && m.info.video.is_some() {
+                their_names.insert(source_key(path));
+            }
+        }
+        if !chosen.contains(id)
+            && let Some(MediaRef::File { path }) = &m.proxy
+        {
+            their_proxies.insert(path_key(path));
+        }
+    }
+    let deletable = |file: &Path| {
+        let text = file.to_string_lossy();
+        proxied_name(file).is_some()
+            && !originals.contains(&path_key(&text))
+            && !their_proxies.contains(&path_key(&text))
+            && s.media.follow(&text).is_ok()
+            && std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
+    };
+    let mut folders: std::collections::HashMap<PathBuf, std::collections::HashMap<String, Vec<PathBuf>>> = Default::default();
+    let mut listed = std::collections::HashSet::new();
+    let mut leftovers = Vec::new();
+    for &id in &chosen {
+        let Some(m) = s.project.item(id).and_then(|i| i.as_media()) else { continue };
+        let MediaRef::File { path } = &m.media else { continue };
+        let attached = match &m.proxy {
+            Some(MediaRef::File { path }) => Some(PathBuf::from(path)),
+            _ => None,
+        };
+        if m.proxy.is_some() {
+            out.items.push(id);
+        }
+        if let Some(a) = &attached {
+            if deletable(a) {
+                if listed.insert(path_key(&a.to_string_lossy())) {
+                    out.bytes = out.bytes.saturating_add(a.metadata().map_or(0, |m| m.len()));
+                    out.files.push(a.clone());
+                }
+            } else if a.exists() {
+                out.kept.push(a.clone());
+            }
+        }
+        // others left on disk for this clip: replaced ones, or made and never attached
+        let mut others = Vec::new();
+        let key = source_key(path);
+        if !their_names.contains(&key) {
+            let next_to_media = proxy_dir(path, None);
+            let beside_attached = attached.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+            for dir in std::iter::once(next_to_media).chain(beside_attached) {
+                let found = folders.entry(dir.clone()).or_insert_with(|| proxy_files_in(&dir));
+                others.extend(found.get(&key.1).into_iter().flatten().filter(|f| deletable(f)).cloned());
+            }
+        }
+        leftovers.extend(others);
+    }
+    // after every attached file is listed, so a file one clip uses is never counted as another's leftover
+    for f in leftovers {
+        if listed.insert(path_key(&f.to_string_lossy())) {
+            out.unattached_bytes = out.unattached_bytes.saturating_add(f.metadata().map_or(0, |m| m.len()));
+            out.unattached.push(f);
+        }
+    }
+    out
+}
+
+/// Detach the proxies of `items` (one undo step) and delete the files asked for by `p`: `files` (default true) the
+/// attached ones, `unattached` (default false) the others under the same names. Undo brings the links back but not
+/// deleted files.
+fn remove_proxies(s: &mut Session, items: &[ItemId], p: &Value) -> Result<Value> {
+    let found = proxy_removal(s, items);
+    let attached_files = if bool_p(p, "files").unwrap_or(true) { found.files.as_slice() } else { &[] };
+    let other_files = if bool_p(p, "unattached").unwrap_or(false) { found.unattached.as_slice() } else { &[] };
+    if found.items.is_empty() && other_files.is_empty() {
+        let why = if found.encoding > 0 { "the proxies are still being made (cancel that job first)" } else { "there are no proxies to delete" };
+        return Err(EngineError::Other(why.into()));
+    }
+    if !found.items.is_empty() {
+        s.edit("Delete Proxies", |proj, _| {
+            for i in &found.items {
+                if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
+                    m.proxy = None;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    // Auto Proxy would otherwise make them again at once
+    if s.auto_proxy_tried.0 != s.document_epoch {
+        s.auto_proxy_tried = (s.document_epoch, Default::default());
+    }
+    for &id in items {
+        if let Some((media, _, _)) = s.project.resolve_media(id) {
+            s.auto_proxy_tried.1.insert(media);
+            // close the readers before the files go
+            s.media.remove(media);
+        }
+    }
+    let (mut deleted, mut bytes) = (0usize, 0u64);
+    let mut failed = Vec::new();
+    let mut folders = std::collections::BTreeSet::new();
+    if !attached_files.is_empty() || !other_files.is_empty() {
+        for file in attached_files.iter().chain(other_files) {
+            let size = file.metadata().map_or(0, |m| m.len());
+            match std::fs::remove_file(file) {
+                Ok(()) => {
+                    deleted += 1;
+                    bytes = bytes.saturating_add(size);
+                    folders.extend(file.parent().filter(|d| d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Proxies"))).map(Path::to_path_buf));
+                }
+                Err(e) => failed.push(format!("{}: {e}", file.display())),
+            }
+        }
+        // only an empty folder is removed
+        for dir in folders {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    if let Some(first) = failed.first() {
+        s.error_toast("proxy", format!("{} proxy file(s) could not be deleted. {first}", failed.len()));
+    }
+    Ok(json!({"detached": found.items.len(), "deleted": deleted, "bytes": bytes, "kept": found.kept, "failed": failed, "encoding": found.encoding}))
+}
+
+/// `media.deleteProxies {items?, files?, unattached?}`.
+fn delete_for_items(s: &mut Session, p: &Value) -> Result<Value> {
+    let items = items_param(s, p);
+    remove_proxies(s, &items, p)
+}
+
+/// `sequence.deleteProxies {sequence?, files?, unattached?}`: the proxies of the videos on one timeline. They belong to the clips,
+/// so other timelines using the same clips lose them too.
+fn delete_for_timeline(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "sequence.deleteProxies";
+    let seq = u64_p(p, "sequence").map(ItemId).or(s.state.active_sequence).ok_or_else(|| bad(CMD, "no timeline is open"))?;
+    if s.project.sequence(seq).is_none() {
+        return Err(bad(CMD, format!("item {} is not a sequence", seq.0)));
+    }
+    let items = timeline_media(s, seq);
+    remove_proxies(s, &items, p)
+}
+
+/// `media.createProxies {items?, preset?, destination?, wait?}`.
+pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
+    let pr = preset(str_p(p, "preset").unwrap_or(DEFAULT_PROXY_PRESET)).ok_or_else(|| bad("media.createProxies", "unknown preset (see media.proxyPresets)"))?;
+    let items = items_param(s, p);
+    let dest = destination(s, p);
     let mut work = Vec::new();
     let mut taken = Vec::new();
     let mut skipped = Vec::new();
@@ -606,7 +863,8 @@ fn shows_alpha(m: &MediaClip) -> bool {
     !m.interpret.ignore_alpha && m.info.video.as_ref().is_some_and(|v| v.has_alpha)
 }
 
-pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
+/// The media items a timeline's video uses (what is on its video tracks, nested sequences followed).
+pub fn timeline_media(s: &Session, seq: ItemId) -> Vec<ItemId> {
     let mut media = std::collections::BTreeSet::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut stack = vec![seq];
@@ -623,10 +881,27 @@ pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
             }
         }
     }
-    let busy: std::collections::HashSet<ItemId> =
-        s.media_jobs.iter().filter(|j| j.on_done == OnDone::AttachProxies).flat_map(|j| j.items.iter().copied()).collect();
+    media.into_iter().collect()
+}
+
+/// Clips a proxy job is working on now.
+fn being_proxied(s: &Session) -> std::collections::HashSet<ItemId> {
+    s.media_jobs.iter().filter(|j| j.on_done == OnDone::AttachProxies).flat_map(|j| j.items.iter().copied()).collect()
+}
+
+/// The clip has a proxy attached and its file is there: a link to a file that was deleted is no proxy.
+fn has_proxy_file(s: &Session, m: &MediaClip) -> bool {
+    match &m.proxy {
+        Some(MediaRef::File { path }) => cfg!(target_arch = "wasm32") || s.media.follow(path).is_ok_and(|f| Path::new(&f).is_file()),
+        Some(MediaRef::Generator(_)) => true,
+        None => false,
+    }
+}
+
+pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
+    let busy = being_proxied(s);
     let mut found = TimelineVideos::default();
-    for id in media {
+    for id in timeline_media(s, seq) {
         let Some(m) = s.project.item(id).and_then(|i| i.as_media()) else { continue };
         if !matches!(m.media, MediaRef::File { .. }) || m.info.kind != MediaKind::Movie || m.info.video.is_none() {
             continue;
@@ -635,7 +910,7 @@ pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
             found.offline += 1;
         } else if busy.contains(&id) {
             found.encoding += 1;
-        } else if m.proxy.is_some() {
+        } else if has_proxy_file(s, m) {
             found.with_proxy.push(id);
         } else if shows_alpha(m) {
             found.transparent += 1;
@@ -647,7 +922,8 @@ pub fn timeline_videos(s: &Session, seq: ItemId) -> TimelineVideos {
 }
 
 /// `sequence.createProxies {sequence?, preset?, destination?, replace?, wait?}`: proxies of the videos on one timeline.
-/// Files that already have a proxy are left alone unless `replace` is true (the old proxy file stays on disk).
+/// Files that already have a proxy are left alone unless `replace` is true (the old proxy file stays on disk), and a
+/// fitting proxy file found on disk is attached instead of encoding the clip again.
 pub fn create_for_timeline(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "sequence.createProxies";
     let seq = u64_p(p, "sequence").map(ItemId).or(s.state.active_sequence).ok_or_else(|| bad(CMD, "no timeline is open"))?;
@@ -668,13 +944,25 @@ pub fn create_for_timeline(s: &mut Session, p: &Value) -> Result<Value> {
         items.extend(videos.with_proxy.iter().map(|i| i.0));
     }
     let kept = if replace { 0 } else { videos.with_proxy.len() };
-    let mut out = json!({"job": null, "preset": pr.id, "outputs": [], "keptExisting": kept, "encoding": videos.encoding, "offline": videos.offline, "transparent": videos.transparent});
+    let mut out = json!({"job": null, "preset": pr.id, "outputs": [], "reused": 0, "keptExisting": kept, "encoding": videos.encoding, "offline": videos.offline, "transparent": videos.transparent});
     if items.is_empty() {
         return Ok(out);
     }
-    let made = create(s, &json!({"items": items, "preset": pr.id, "destination": str_p(p, "destination"), "wait": bool_p(p, "wait").unwrap_or(false)}))?;
-    out["job"] = made["job"].clone();
-    out["outputs"] = made["outputs"].clone();
+    // a clip whose proxy file is already on disk (made before, never attached or since detached) is not encoded again
+    if !replace {
+        let dest = destination(s, p);
+        let reuse: Vec<(ItemId, String)> = items.iter().filter_map(|&i| Some((ItemId(i), existing_proxy(s, ItemId(i), pr, dest.as_deref())?))).collect();
+        if !reuse.is_empty() {
+            attach(s, &reuse, false)?;
+            items.retain(|i| !reuse.iter().any(|(r, _)| r.0 == *i));
+            out["reused"] = json!(reuse.len());
+        }
+    }
+    if !items.is_empty() {
+        let made = create(s, &json!({"items": items, "preset": pr.id, "destination": str_p(p, "destination"), "wait": bool_p(p, "wait").unwrap_or(false)}))?;
+        out["job"] = made["job"].clone();
+        out["outputs"] = made["outputs"].clone();
+    }
     // so monitors and playback read the proxies as they appear, as Auto Proxy does
     if !s.prefs.media.enable_proxies {
         let mut next = s.prefs.clone();
@@ -940,6 +1228,26 @@ pub fn commands() -> Vec<CommandSpec> {
                 })?;
                 Ok(json!({"detached": n}))
             },
+            journal: true,
+        },
+        CommandSpec {
+            id: "media.deleteProxies",
+            label: "Delete Proxies…",
+            menu: &["Clip", "Proxy"],
+            shortcut: None,
+            params: r#"{"items":[id]?,"files":bool=true,"unattached":bool=false}"#,
+            enabled: has_file_media,
+            run: delete_for_items,
+            journal: true,
+        },
+        CommandSpec {
+            id: "sequence.deleteProxies",
+            label: "Delete Proxies for Timeline…",
+            menu: &["Sequence"],
+            shortcut: None,
+            params: r#"{"sequence":id?,"files":bool=true,"unattached":bool=false}"#,
+            enabled: has_file_media,
+            run: delete_for_timeline,
             journal: true,
         },
         CommandSpec {
