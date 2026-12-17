@@ -223,6 +223,19 @@ fn plan_matches_reference_renderer() {
 
 #[test]
 fn push_plan_preserves_reference_track_order_and_reverse() {
+    transition_plan_preserves_reference("push");
+}
+
+/// The transitions the GPU draws (besides Push) are planned as layers and, drawn by the CPU from that plan, give the picture the
+/// whole-frame CPU renderer gives.
+#[test]
+fn gpu_drawn_transitions_plan_as_layers_and_match_the_reference() {
+    for id in ["whip", "cross_zoom", "zoom_blur", "directional_blur_transition", "flash", "glitch"] {
+        transition_plan_preserves_reference(id);
+    }
+}
+
+fn transition_plan_preserves_reference(id: &str) {
     let (mut p, red, ocean, seq, map) = setup();
     place(&mut p, seq, 0, ocean, 0, 48);
     let a = place(&mut p, seq, 1, red, 0, 24);
@@ -235,7 +248,7 @@ fn push_plan_preserves_reference_track_order_and_reverse() {
     }
     s.video_tracks[1].transitions.push(filmcraft_project::Transition {
         id: filmcraft_project::TransitionId(999),
-        effect: filmcraft_project::find_effect("push").unwrap().instance(),
+        effect: filmcraft_project::find_effect(id).unwrap().instance(),
         start: rate.tick_of(18),
         duration: rate.tick_of(12),
         from: Some(a),
@@ -256,7 +269,7 @@ fn push_plan_preserves_reference_track_order_and_reverse() {
                     let got = plan::execute_cpu(&plan);
                     let reference = render_sequence(&p, seq, rate.tick_of(f), opts, &map);
                     let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-                    assert!(max < 1e-5, "reverse {reverse}, scale {scale}, missing {missing}, frame {f}: {max}");
+                    assert!(max < 1e-5, "{id}: reverse {reverse}, scale {scale}, missing {missing}, frame {f}: {max}");
                 }
             }
         }

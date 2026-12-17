@@ -30,6 +30,11 @@
 
 // Used by the Windows (and, for `biplanar`, Linux) decoders; compiled everywhere so their tests run
 // on every system.
+/// Pictures of at least this many luma samples (about 1.5 megapixels) are left in the GPU when nobody wants them
+/// ([`filmcraft_codecs::VideoDecoder::skip_before`]); smaller ones are cheap to copy, and keeping them lets a scrub back hit the
+/// cache.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) const SKIP_FROM_PIXELS: u64 = 1_500_000;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod annexb;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]

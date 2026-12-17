@@ -268,6 +268,9 @@ pub struct MediaPrefs {
     pub create_folder_for_imported_projects: bool,
     pub auto_hide_dependent_clips: bool,
     pub import_image_sequences: bool,
+    /// "Find media": which saved path of a media file a project tries first when it opens,
+    /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`]).
+    pub find_media: String,
     pub refresh_growing_files: bool,
     pub resume_growing_playback: bool,
     pub growing_refresh_seconds: u32,
@@ -296,6 +299,7 @@ impl Default for MediaPrefs {
             create_folder_for_imported_projects: false,
             auto_hide_dependent_clips: false,
             import_image_sequences: false,
+            find_media: "relativeFirst".into(),
             refresh_growing_files: true,
             resume_growing_playback: false,
             growing_refresh_seconds: 60,
@@ -650,6 +654,8 @@ pub(crate) struct Sent {
 
 struct Snapshot {
     project: Arc<Project>,
+    /// The session's media pool: which file each of the project's paths is (for the relative paths a saved file holds).
+    media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
 }
@@ -772,8 +778,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, revision: u64, path: Option<String>) {
-        let _ = self.tx.send(Msg::Dirty(Snapshot { project, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
+        let _ = self.tx.send(Msg::Dirty(Snapshot { project, media, revision, path }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -988,7 +994,9 @@ impl Worker {
     fn write_journal(&mut self) {
         let Some(s) = &self.latest else { return };
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
+        // recovery opens the snapshot as the project file, so its paths are stored for that
+        let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
+        let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
         let unix = unix_now();
@@ -1039,10 +1047,13 @@ impl Worker {
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode(&s.project, false);
+        let unix = unix_now();
+        // paths are stored for the folder the version lands in, so it opens with its media from there
+        let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
+        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+        let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let unix = unix_now();
         let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {

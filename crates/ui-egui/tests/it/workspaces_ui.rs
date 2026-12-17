@@ -282,3 +282,31 @@ fn save_rename_and_delete_through_the_dialogs() {
     assert!(d.app().ui.workspace_dialog.is_none(), "Close closes the dialog");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// Panel changes made without Save Changes to this Workspace come back after a restart; Reset to Saved Layout still
+/// returns to the saved layout, and another workspace opens as saved.
+#[test]
+fn the_layout_in_use_at_close_comes_back_without_saving() {
+    let data = data_dir("remember");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.editing", json!({}));
+    assert!(d.shows(PanelKind::Metadata));
+    d.ok("ui.panel.close", json!({"panel": "Metadata"}));
+    // the exit path is what remembers it
+    eframe::App::on_exit(d.harness.state_mut());
+    assert_eq!(saved_file(&data)["last"]["name"], "Editing");
+    assert_eq!(saved_file(&data)["saved"], json!([]), "nothing was saved as a workspace");
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Editing");
+    assert!(!d.shows(PanelKind::Metadata), "the layout in use at close comes back");
+    d.menu("window.workspace.reset", json!({}));
+    assert!(d.shows(PanelKind::Metadata), "Reset to Saved Layout returns to the saved layout");
+
+    d.menu("window.workspace.color", json!({}));
+    d.harness.state_mut().remember_layout();
+    d.menu("window.workspace.editing", json!({}));
+    assert!(d.shows(PanelKind::Metadata), "a layout remembered for another workspace does not apply");
+    let _ = std::fs::remove_dir_all(&data);
+}

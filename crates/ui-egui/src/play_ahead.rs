@@ -110,6 +110,26 @@ impl Ring {
     }
 }
 
+/// The small thread pool the audio mixer runs its parallel work on (a few threads, never more than
+/// a quarter of the cores). The program's main pool is flooded by video frames during playback, and
+/// a mixer job waiting behind them leaves the sound ring empty, which is heard as skips. `None` if
+/// the threads could not be started; the mixer then uses the main pool as before.
+fn audio_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+        let threads = (cores / 4).clamp(2, 4);
+        match rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("filmcraft-audio-pool-{i}")).stack_size(32 << 20).build() {
+            Ok(p) => Some(p),
+            Err(e) => {
+                log::error!("audio thread pool: {e}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
 /// Stops the mixing thread when the device callback that owns it is dropped (stream stopped).
 struct StopOnDrop(Arc<AtomicBool>);
 
@@ -132,6 +152,12 @@ where
     let lead = ((sample_rate as f64 * LEAD_S) as usize).max(BLOCK_FRAMES * 2);
     let ring = Arc::new(Ring::new(lead * ch));
     let mut block = vec![0.0; BLOCK_FRAMES * ch];
+    // Every mix runs inside the audio pool, so the mixer's own parallel work (one job per track)
+    // never queues behind the video frames on the shared pool.
+    let mut mix = move |cursor: i64, buf: &mut [f32], ch: usize| match audio_pool() {
+        Some(pool) => pool.install(|| mix(cursor, buf, ch)),
+        None => mix(cursor, buf, ch),
+    };
     mix(start, &mut block, ch);
     ring.push(&block);
     // Frames the callback played as silence that the mixer has not skipped yet.

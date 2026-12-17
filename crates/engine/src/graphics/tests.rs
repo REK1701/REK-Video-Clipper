@@ -966,3 +966,27 @@ fn a_template_preview_shows_lit_letters() {
     assert!(px.as_chunks::<4>().0.iter().take(w as usize).all(|p| p[3] == 0));
     assert!(std::sync::Arc::ptr_eq(&px, &crate::graphics::preview_3d("chrome", "studio")), "made once");
 }
+
+/// Several titles take one property change together: one undo step, and nothing changes if any of them cannot.
+#[test]
+fn a_property_change_can_go_to_several_titles_at_once() {
+    let mut s = demo();
+    let a = s.execute("graphics.newText", json!({"text": "One"})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("playhead.set", json!({"seconds": 12.0})).unwrap();
+    let b = s.execute("graphics.newText", json!({"text": "Two"})).unwrap()["clip"].as_u64().unwrap();
+    let size = |s: &Session, clip: u64| match &layers(s, ClipId(clip))[0].content {
+        LayerContent::Text(t) => f64::from(t.size),
+        _ => panic!("not a text layer"),
+    };
+    let steps = s.history.undo.len();
+    s.execute("graphics.set", json!({"clips": [a, b, a], "layer": 0, "props": {"size": 55}})).unwrap();
+    assert_eq!((size(&s, a), size(&s, b)), (55.0, 55.0));
+    assert_eq!(s.history.undo.len(), steps + 1);
+    let kept = s.project.clone();
+    assert!(s.execute("graphics.set", json!({"clips": [a, b], "layer": 9, "props": {"size": 70}})).is_err());
+    assert!(s.execute("graphics.set", json!({"clips": [a, 999_999], "layer": 0, "props": {"size": 70}})).is_err());
+    assert!(s.execute("graphics.set", json!({"clip": a, "clips": [b], "props": {"size": 70}})).is_err());
+    assert_eq!(*s.project, *kept, "a refused change touches nothing");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_ne!(size(&s, b), 55.0);
+}

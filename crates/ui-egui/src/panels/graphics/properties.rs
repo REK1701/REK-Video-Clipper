@@ -339,6 +339,22 @@ fn letter_button(ui: &mut egui::Ui, text: &str, tip: &str, on: bool, t: &Tokens,
 }
 
 /// The graphic editor (Properties panel / Essential Graphics ▸ Edit).
+/// The clips a layer property change in the editor goes to: `clip`, the one it shows, then each other selected graphic
+/// clip whose layer `l` is the same kind of layer (text or shape), outside locked tracks. With several titles selected,
+/// a change of font, size, colour and so on sets that value on all of them.
+fn property_targets(app: &FilmcraftApp, clip: ClipId, it: &TrackItem, l: usize) -> Vec<u64> {
+    let mut ids = vec![clip.0];
+    let layer_kind = |it: &TrackItem| layer_indices(&it.effects).get(l).and_then(|&i| it.effects.get(i)).map(|e| e.effect.clone());
+    let (Some(q), Some(kind)) = (app.session.active_sequence(), layer_kind(it)) else { return ids };
+    for &c in &app.session.state.selection {
+        let Some((track, other)) = q.find_item(c) else { continue };
+        if !ids.contains(&c.0) && q.track(track).is_some_and(|t| !t.locked) && is_graphic_clip(app, c) && layer_kind(other).as_ref() == Some(&kind) {
+            ids.push(c.0);
+        }
+    }
+    ids
+}
+
 pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let Some((clip, it)) = selected_graphic(app) else {
@@ -357,6 +373,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
     let idx = layer_indices(&it.effects);
     let sel = app.session.state.graphic_layers.first().copied().filter(|l| *l < idx.len());
+    // the titles a property change of the shown layer goes to
+    let group = sel.map_or_else(Vec::new, |l| property_targets(app, clip, &it, l));
     let mut actions: Vec<(String, Value)> = Vec::new();
     let mut autos: Vec<(String, Rect, String)> = Vec::new();
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 6.0))).id_salt("gfx-props"));
@@ -367,6 +385,9 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let lc = app.session.prefs.labels.rgb(it.label);
         ui.painter().rect_filled(Rect::from_center_size(pos2(hr.min.x + 8.0, hr.center().y), vec2(12.0, 12.0)), 2.0, Color32::from_rgb(lc[0], lc[1], lc[2]));
         ui.painter().text(pos2(hr.min.x + 22.0, hr.center().y), Align2::LEFT_CENTER, &it.name, Tokens::semibold(12.5), t.text);
+        if group.len() > 1 {
+            ui.label(egui::RichText::new(format!("{} {}", tl!("Changes apply to selected titles:"), group.len())).color(t.accent));
+        }
         // ---- layers (front first)
         if section(ui, app, "Layers", &t) {
             ui.horizontal(|ui| {
@@ -682,6 +703,18 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 cx.number(ui, tl!("   Distance"), "shadow_distance", 0.5, (0.0, 1000.0), 0, "");
                 cx.number(ui, tl!("   Size"), "shadow_size", 0.5, (0.0, 1000.0), 0, "");
                 cx.number(ui, tl!("   Blur"), "shadow_blur", 0.5, (0.0, 1000.0), 0, "");
+            }
+        }
+        // a property change goes to that layer of every selected title; character styles of a Type-tool selection
+        // and keyframe buttons stay on their own clip
+        if group.len() > 1 {
+            for (command, params) in &mut cx.actions {
+                if command == "graphics.set"
+                    && let Some(object) = params.as_object_mut()
+                {
+                    object.remove("clip");
+                    object.insert("clips".into(), json!(group));
+                }
             }
         }
         actions.append(&mut cx.actions);

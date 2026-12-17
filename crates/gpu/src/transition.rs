@@ -76,3 +76,82 @@ impl PushStage {
         queue.submit([encoder.finish()]);
     }
 }
+
+/// The transitions drawn by `transition_fx.wgsl`: Whip, Cross Zoom, Zoom Blur, Directional Blur,
+/// Flash and Glitch. The numbers come from [`filmcraft_render::transitions::gpu_transition`].
+pub(crate) struct FxStage {
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl FxStage {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("transition-fx"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("transition_fx.wgsl").into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("transition-fx"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: super::ACCUM_FORMAT,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline }
+    }
+
+    /// Draw `t` at `progress` over `canvas` from the two isolated clip pictures.
+    pub fn draw(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        canvas: &wgpu::TextureView,
+        inputs: [&wgpu::TextureView; 2],
+        size: (u32, u32),
+        t: &filmcraft_render::transitions::GpuTransition,
+        progress: f32,
+    ) {
+        let progress = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
+        let mut bytes: Vec<u8> = Vec::with_capacity(80);
+        for v in [size.0 as f32, size.1 as f32, progress, t.mode as f32].into_iter().chain(t.v) {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [t.seed, 0, 0, 0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("transition-fx-params"),
+            contents: &bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("transition-fx"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(inputs[0]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs[1]) },
+                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transition-fx") });
+        {
+            let mut pass = super::accum_pass(&mut encoder, canvas, wgpu::LoadOp::Load);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+    }
+}

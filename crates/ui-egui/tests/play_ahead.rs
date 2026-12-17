@@ -126,3 +126,45 @@ fn the_ring_keeps_no_more_than_the_lead() {
     let lead_blocks = (SR as f64 * LEAD_S / BLOCK_FRAMES as f64).ceil() as u64;
     assert!(calls.load(Ordering::Relaxed) <= lead_blocks + 1, "mixed {} blocks", calls.load(Ordering::Relaxed));
 }
+
+#[test]
+fn the_mixers_parallel_work_does_not_wait_for_the_programs_busy_main_pool() {
+    use rayon::prelude::*;
+    // video frames keep every thread of the main pool busy ...
+    let busy = rayon::current_num_threads();
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for _ in 0..busy * 2 {
+        let release = release.clone();
+        rayon::spawn(move || {
+            while !release.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+    }
+    // (let go after 2 s whatever happens, so a mixer stuck behind them fails the test instead of hanging it)
+    let let_go = release.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        let_go.store(true, Ordering::Release);
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    // ... and the mixer (one parallel job per track, as `mixer::mix_graph` does) still gets its blocks out
+    let names = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = names.clone();
+    let mix = move |cursor: i64, buf: &mut [f32], ch: usize| {
+        let on: Vec<String> = (0..4).into_par_iter().map(|_| std::thread::current().name().unwrap_or("").to_string()).collect();
+        seen.lock().unwrap().extend(on);
+        for (i, f) in buf.chunks_mut(ch).enumerate() {
+            f.fill((cursor + i as i64) as f32);
+        }
+    };
+    let t0 = Instant::now();
+    let stats = Arc::new(AudioStats::default());
+    // the first block is mixed before `spawn` returns
+    let _fill = spawn(mix, 0, SR, 2, stats);
+    let took = t0.elapsed();
+    release.store(true, Ordering::Release);
+    assert!(took < Duration::from_millis(500), "the first block waited {took:?} behind the main pool");
+    let names = names.lock().unwrap();
+    assert!(!names.is_empty() && names.iter().all(|n| n.starts_with("filmcraft-audio-pool")), "mixed on {names:?}");
+}

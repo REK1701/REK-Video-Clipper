@@ -1,9 +1,11 @@
 //! Text and vector graphics drawn with `filmcraft-text`: the Timecode / Clip Name burn-ins and
 //! (see below) graphic clips' text and shape layers.
 
+use std::sync::Arc;
+
 use filmcraft_color::srgb_to_linear;
 use filmcraft_geom::Vec2;
-use filmcraft_text::{Align, Mask, ParagraphStyle, TextStyle, layout, render};
+use filmcraft_text::{Align, Layout, Mask, ParagraphStyle, TextStyle, layout, render};
 use rayon::prelude::*;
 
 use crate::image::Image;
@@ -73,14 +75,58 @@ pub fn burn_text(img: &mut Image, text: &str, family: &str, pos: Vec2, px: f32, 
     burn_text_colored(img, text, family, pos, px, [1.0; 4], box_alpha);
 }
 
+/// The layout of burned-in text. Every digit takes the same room (that of the widest of the ten), so a running
+/// timecode holds still: many fonts give "1" less room than "0", or pull "11" closer together, and a line centred on
+/// its own width would then shift from one frame to the next. Text without digits is set as usual.
+fn burn_layout(text: &str, family: &str, px: f32) -> Arc<Layout> {
+    let para = ParagraphStyle { align: Align::Center, ..Default::default() };
+    let mut st = TextStyle { family: family.into(), style: "Regular".into(), size: px, ..Default::default() };
+    if !text.bytes().any(|b| b.is_ascii_digit()) {
+        return layout(text, &st, &para);
+    }
+    st.kerning = false;
+    // (a copy to move the glyphs in: the laid-out text itself is shared)
+    let mut l = (*layout(text, &st, &para)).clone();
+    let digits = layout("0123456789", &st, &para);
+    if digits.glyphs.len() != 10 || l.lines.len() != 1 {
+        return Arc::new(l);
+    }
+    // each glyph's room is the distance to the next one; the last one's ends where the line does
+    let room = |xs: &[f32], k: usize, end: f32| xs.get(k + 1).copied().unwrap_or(end) - xs.get(k).copied().unwrap_or(end);
+    let ten: Vec<f32> = digits.glyphs.iter().map(|g| g.x).collect();
+    let slot = (0..ten.len()).map(|k| room(&ten, k, digits.bounds[2])).fold(0.0f32, f32::max);
+    let mut order: Vec<usize> = (0..l.glyphs.len()).collect();
+    order.sort_by(|&a, &b| l.glyphs.get(a).map_or(0.0, |g| g.x).total_cmp(&l.glyphs.get(b).map_or(0.0, |g| g.x)));
+    let xs: Vec<f32> = order.iter().filter_map(|&i| l.glyphs.get(i).map(|g| g.x)).collect();
+    let [x0, y0, x1, y1] = l.bounds;
+    let mut at = xs.first().copied().unwrap_or(x0);
+    for (k, &i) in order.iter().enumerate() {
+        let own = room(&xs, k, x1);
+        let Some(g) = l.glyphs.get_mut(i) else { continue };
+        if text.as_bytes().get(g.cluster).is_some_and(u8::is_ascii_digit) {
+            g.x = at + (slot - own) / 2.0;
+            at += slot;
+        } else {
+            g.x = at;
+            at += own;
+        }
+    }
+    // the line stays centred where it was
+    let shift = (x0 + x1) / 2.0 - (x0 + at) / 2.0;
+    for g in &mut l.glyphs {
+        g.x += shift;
+    }
+    l.bounds = [x0 + shift, y0, at + shift, y1];
+    Arc::new(l)
+}
+
 /// The width and height `text` takes at `px` pixels in `family`, as [`burn_text_colored`] draws it (without its box's
 /// padding); `None` for empty text or a size that cannot be drawn.
 pub fn measure_text(text: &str, family: &str, px: f32) -> Option<(f32, f32)> {
     if text.is_empty() || !px.is_finite() || px <= 0.0 {
         return None;
     }
-    let st = TextStyle { family: family.into(), style: "Regular".into(), size: px, ..Default::default() };
-    let l = layout(text, &st, &ParagraphStyle { align: Align::Center, ..Default::default() });
+    let l = burn_layout(text, family, px);
     let vm = filmcraft_text::fonts::face(filmcraft_text::resolve(family, "Regular").face).metrics(px);
     let (w, h) = (l.bounds[2] - l.bounds[0], vm.cap_height + vm.descent * 0.6);
     (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
@@ -91,8 +137,7 @@ pub fn burn_text_colored(img: &mut Image, text: &str, family: &str, pos: Vec2, p
     if text.is_empty() || !pos.x.is_finite() || !pos.y.is_finite() || !px.is_finite() || px <= 0.0 {
         return;
     }
-    let st = TextStyle { family: family.into(), style: "Regular".into(), size: px, ..Default::default() };
-    let l = layout(text, &st, &ParagraphStyle { align: Align::Center, ..Default::default() });
+    let l = burn_layout(text, family, px);
     let vm = filmcraft_text::fonts::face(filmcraft_text::resolve(family, "Regular").face).metrics(px);
     // centre the cap height on pos
     let (bx, by) = (pos.x as f32, pos.y as f32 + vm.cap_height / 2.0);
@@ -119,6 +164,24 @@ pub fn burn_text_colored(img: &mut Image, text: &str, family: &str, pos: Vec2, p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A running timecode must not move: same width and same place for its separators on every frame, in a font whose
+    /// digits differ in width.
+    #[test]
+    fn a_running_timecode_holds_still() {
+        let frames = (0..1500u32).map(|n| format!("00:{:02}:{:02}:{:02}", n / 1440, (n / 24) % 60, n % 24));
+        for family in [filmcraft_text::fonts::DEFAULT_FAMILY, "Arial", "Impact", "Georgia"] {
+            let at_rest = |text: &str| {
+                let l = burn_layout(text, family, 45.0);
+                let colons: Vec<i64> = l.glyphs.iter().filter(|g| text.as_bytes().get(g.cluster) == Some(&b':')).map(|g| (g.x * 16.0).round() as i64).collect();
+                (measure_text(text, family, 45.0).map(|(w, h)| ((w * 16.0).round() as i64, (h * 16.0).round() as i64)), colons)
+            };
+            let first = at_rest("00:00:00:00");
+            for text in frames.clone() {
+                assert_eq!(at_rest(&text), first, "{family}: {text} moved");
+            }
+        }
+    }
 
     #[test]
     fn burn_in_raster_budget_rejects_huge_and_non_finite_bounds() {

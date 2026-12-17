@@ -173,6 +173,8 @@ const TIMECODE: &[(&str, &str)] = &[("useMediaSource", "Use Media Source"), ("ge
 const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", "Start at 1"), ("timecodeConversion", "Timecode Conversion")];
 
 const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
+/// Settings ▸ Media ▸ Find media ([`crate::doc_path::FindMedia`]).
+const FIND_MEDIA: &[(&str, &str)] = &[("relativeFirst", "Relative to the project first"), ("savedLocationFirst", "At its saved location first")];
 const PROXY_TYPE: &[(&str, &str)] = &[("h264", "H.264 (lightweight)"), ("proresProxy", "ProRes 422 Proxy"), ("proresLt", "ProRes 422 LT")];
 const PROXY_SIZE: &[(&str, &str)] = &[("quarter", "¼ size (smallest)"), ("half", "½ size")];
 const PROXY_QUALITY: &[(&str, &str)] = &[("low", "Low (smallest files)"), ("standard", "Standard"), ("high", "High")];
@@ -436,6 +438,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             f("media.timecode", "Timecode", Kind::Choice(TIMECODE), false),
             f("media.frameCount", "Frame Count", Kind::Choice(FRAME_COUNT), false),
             f("media.defaultMediaScaling", "Default Media Scaling", Kind::Choice(SCALING), true),
+            f("media.findMedia", "Find media", Kind::Choice(FIND_MEDIA), true),
             b("media.writeXmpId", "Write XMP ID to files on import", false),
             b("media.validateContentCredentials", "Validate Content Credentials on import", false),
             b("media.writeClipMarkersToXmp", "Write clip markers to XMP", false),

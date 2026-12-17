@@ -136,8 +136,7 @@ proxies (`media.createProxies`, `media.attachProxies`, `media.toggleProxies`, `p
 (`project.ingestSettings`) and the Project Manager (`file.projectManager`, `pm.*`).
 
 **Moving clips**: `timeline.move {moves: [{clip, track, time}], insert?, linked?, captions?}` → `{moved: [clip ids]}`.
-`time` is ticks or a time object at the sequence rate (`{"seconds": 2}`, `{"frame": 48}`, `{"timecode": "00:00:02:00"}`),
-and an entry without a `clip`, `track` or `time` is refused by its index. With Linked Selection on (the default; `linked` overrides the toggle for one call) the linked
+`time` is whole ticks. An entry without a `clip`, `track` or `time` is refused by its index. With Linked Selection on (the default; `linked` overrides the toggle for one call) the linked
 partners of a listed clip that are not listed themselves move by the same time offset and stay on
 their own tracks, so picture and sound stay in sync. Like a listed clip, a partner overwrites
 what is at its destination (or inserts, with `insert`). A partner on a locked track stays where it
@@ -210,6 +209,12 @@ Annotations, argument checking, errors and export progress / cancellation:
 [agents.md § Conventions](agents.md#conventions).
 
 Time is in ticks (254 016 000 000 per second); commands also accept `seconds`, `frame` or `timecode`.
+A time written in a form the command cannot read is an error that says how to write it, never skipped:
+`{"time": {"seconds": 4}}`, `"time": "4s"` or a decimal `time` is refused (`time`, `delta` where the command
+takes ticks, and `startTime`-style names are whole ticks; `frame` and `deltaFrames` whole frames;
+`seconds` a number; `timecode` text). Give seconds, a frame or a timecode under their own key
+(`{"seconds": 4}`) where the command lists it. `sourceIn` and `duration` of `timeline.place` still take a
+time object.
 
 ## Panel docking commands
 

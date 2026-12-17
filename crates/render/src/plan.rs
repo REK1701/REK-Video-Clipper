@@ -216,6 +216,13 @@ fn simple_transition(id: &str) -> bool {
     matches!(id, "cross_dissolve" | "dip_to_black" | "dip_to_white")
 }
 
+/// The transitions the GPU draws as a [`PlanStep::Transition`] (Push, and those of
+/// [`crate::transitions::is_gpu_transition`]). Every other transition that is not a simple dissolve
+/// is drawn on the CPU, as the whole frame.
+fn gpu_drawn_transition(id: &str) -> bool {
+    id == "push" || crate::transitions::is_gpu_transition(id)
+}
+
 /// The standard effects of a media clip if the GPU can draw it (any blend mode, no opacity masks,
 /// every enabled standard effect unmasked and with a GPU implementation; empty without effects or
 /// with effects off). None: the clip is rendered on the CPU.
@@ -294,7 +301,7 @@ pub(crate) fn layered_at_in(project: &Project, seq: &Sequence, t: Tick, adjust: 
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
-            if !simple_transition(&trn.effect.effect) && trn.effect.effect != "push" {
+            if !simple_transition(&trn.effect.effect) && !gpu_drawn_transition(&trn.effect.effect) {
                 return false;
             }
             if [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(adjustment) {
@@ -384,7 +391,7 @@ fn push_tracks(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, 
             let a = trn.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             let b = trn.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             match trn.effect.effect.as_str() {
-                "push" => {
+                id if gpu_drawn_transition(id) => {
                     let mut inputs = [Vec::new(), Vec::new()];
                     for (slot, item) in inputs.iter_mut().zip([a, b]) {
                         if let Some(item) = item {

@@ -24,6 +24,14 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
         "reset" => {
             let n = app.ui.workspace.clone();
             app.set_workspace(&n);
+            // the remembered layout goes too, should the app not get to close normally
+            if app.workspaces.last.is_some() {
+                let mut next = app.workspaces.clone();
+                next.last = None;
+                if let Err(e) = app.set_workspaces(next) {
+                    app.ui.status = e;
+                }
+            }
             Ok(json!({"workspace": n}))
         }
         "saveChanges" => {

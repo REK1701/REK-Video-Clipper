@@ -63,6 +63,8 @@ pub struct Front<A: Accel> {
     first_picture: bool,
     skip_rasl: bool,
     after_eos: bool,
+    /// Pictures presented before this are not read back ([`filmcraft_codecs::VideoDecoder::skip_before`]).
+    floor: Option<i64>,
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -92,6 +94,7 @@ impl<A: Accel> Front<A> {
             first_picture: true,
             skip_rasl: false,
             after_eos: false,
+            floor: None,
         };
         let mut frames = Vec::new();
         for nal in parameter_sets {
@@ -127,6 +130,11 @@ impl<A: Accel> Front<A> {
         Ok(frames)
     }
 
+    /// See [`filmcraft_codecs::VideoDecoder::skip_before`].
+    pub fn skip_before(&mut self, pts: Option<i64>) {
+        self.floor = pts;
+    }
+
     /// Forget every picture (after a seek).
     pub fn reset(&mut self) {
         self.dpb = Dpb::default();
@@ -140,7 +148,12 @@ impl<A: Accel> Front<A> {
 
     /// Read back the pictures the DPB output, right away: a surface leaving the DPB is reused.
     fn read_out(&mut self, outs: Vec<Output<Surface>>, frames: &mut Vec<DecodedFrame>) -> Result<()> {
+        let big = u64::from(self.size.0) * u64::from(self.size.1) >= crate::SKIP_FROM_PIXELS;
         for o in outs {
+            // a picture nobody wants stays in the GPU: copying it out is most of what a 4K picture costs
+            if big && self.floor.is_some_and(|f| o.meta.pts < f) {
+                continue;
+            }
             let frame = self.accel.read(o.frame.index).map_err(decode_err)?;
             frames.push(DecodedFrame { pts: o.meta.pts, frame, draft: false });
         }

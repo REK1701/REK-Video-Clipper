@@ -256,6 +256,15 @@ impl VideoDecoder for HybridDecoder {
         self.info.is_disposable(sample)
     }
 
+    fn skip_before(&mut self, pts: Option<i64>) {
+        if let Some(hw) = self.hw.as_mut() {
+            hw.skip_before(pts);
+        }
+        if let Some(sw) = self.sw.as_mut() {
+            sw.skip_before(pts);
+        }
+    }
+
     fn set_draft(&mut self, on: bool) {
         self.draft = on;
         if let Some(hw) = self.hw.as_mut() {

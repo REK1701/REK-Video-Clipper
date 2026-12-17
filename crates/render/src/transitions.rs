@@ -13,8 +13,9 @@
 //!
 //! Contract (tested for every transition): `p = 0` is exactly the outgoing frame, `p = 1` exactly
 //! the incoming frame, the output is finite and deterministic, and it changes continuously near
-//! both ends. There is no GPU transition path: the GPU plan pre-renders transition layers on the
-//! CPU (see `plan.rs`), so this module is the only implementation.
+//! both ends. Push, Whip, Cross Zoom, Zoom Blur, Directional Blur, Flash and Glitch also have a GPU draw
+//! (`gpu.rs` works out its numbers, the GPU crate's shader draws it); every other transition is drawn
+//! only here, on the CPU (see `plan.rs`).
 //!
 //! Immersive (VR) transitions are flat approximations on the equirectangular frame: sampling wraps
 //! horizontally and the iris uses great-circle distance, but there is no sphere re-projection.
@@ -29,12 +30,15 @@ use crate::image::Image;
 
 pub mod cards;
 mod dissolve;
+mod gpu;
 mod grunge;
 mod legacy;
 mod lights;
 mod motion;
 mod special;
 pub mod wipe;
+
+pub use gpu::{GpuTransition, gpu_transition, is_gpu_transition};
 
 #[cfg(test)]
 mod tests;

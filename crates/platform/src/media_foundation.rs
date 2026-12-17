@@ -51,6 +51,7 @@ use crate::biplanar::{self, Geometry};
 
 /// Pictures the decoder may hold back (a DPB is at most 16 frames; more means it lost track).
 const MAX_IN_FLIGHT: usize = 64;
+use crate::SKIP_FROM_PIXELS;
 /// Upper bound on the outputs taken per call: a misbehaving MFT cannot make a decode call loop.
 const MAX_OUTPUTS_PER_CALL: usize = 4096;
 
@@ -139,6 +140,8 @@ pub struct MfDecoder {
     /// out (as the software decoder does).
     skip_rasl: bool,
     first: bool,
+    /// Pictures presented before this are not read back ([`VideoDecoder::skip_before`]).
+    floor: Option<i64>,
     /// The size the MFT declares for its pictures was checked against the stream's (VP9 / AV1: the
     /// picture size is in the bitstream, and a decoder that disagrees would show padding or crop).
     size_checked: bool,
@@ -179,6 +182,7 @@ impl MfDecoder {
             need_headers: true,
             skip_rasl: false,
             first: true,
+            floor: None,
             size_checked: false,
             drained: false,
             fail_after: None,
@@ -200,6 +204,13 @@ impl MfDecoder {
     /// Name of the decoder MFT in use (diagnostics and tests).
     pub fn mft_name(&self) -> &str {
         self.mft.as_ref().map_or("", Mft::name)
+    }
+
+    /// Pictures big enough that copying one out of the GPU costs more than the cache gains by keeping
+    /// the frames of a seek (the frames before the wanted one let a backward scrub hit the cache).
+    fn big(&self) -> bool {
+        let (_, _, w, h) = self.geometry.crop;
+        u64::from(w) * u64::from(h) >= SKIP_FROM_PIXELS
     }
 
     /// The submitted presentation time an output stamped `t` belongs to.
@@ -236,6 +247,11 @@ impl MfDecoder {
                     if !self.size_checked {
                         self.check_size()?;
                     }
+                    // a picture nobody wants is left in the GPU: its copy is most of what a 4K picture costs
+                    let pts = self.take_pts(t);
+                    if self.floor.is_some_and(|f| pts < f) && self.big() {
+                        continue;
+                    }
                     let geometry = self.geometry;
                     let (t0, mut convert) = (Instant::now(), Duration::ZERO);
                     let frame = self.readback.read(&self.gpu, &sample, self.format, |b| {
@@ -247,7 +263,6 @@ impl MfDecoder {
                     self.timings.frames += 1;
                     self.timings.convert += convert;
                     self.timings.readback += t0.elapsed().saturating_sub(convert);
-                    let pts = self.take_pts(t);
                     out.push(DecodedFrame { pts, frame, draft: false });
                 }
             }
@@ -361,6 +376,10 @@ impl VideoDecoder for MfDecoder {
 
     fn name(&self) -> &str {
         self.name
+    }
+
+    fn skip_before(&mut self, pts: Option<i64>) {
+        self.floor = pts;
     }
 
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {

@@ -759,7 +759,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
         } else {
             p.send_clean();
         }
@@ -845,6 +845,13 @@ impl Session {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         if self.exec_depth == 0 && spec.journal && self.trim_play.active() {
             self.settle_trim_playback(id);
+        }
+        // a time written in a form the command cannot read is refused, not skipped (the command would act at the playhead)
+        if let Err(e) = commands::check_time_params(spec, &params, self.sequence_rate()) {
+            if self.exec_depth == 0 {
+                self.log.push(panels::Level::Warning, id, e.to_string());
+            }
+            return Err(e);
         }
         if let Err(why) = self.enabled_for(spec, &params) {
             let e = EngineError::Disabled(id.to_string(), why);
@@ -1466,6 +1473,8 @@ mod peak_cache_tests;
 #[cfg(test)]
 mod place_items_tests;
 #[cfg(test)]
+mod portable_tests;
+#[cfg(test)]
 mod presets_tests;
 #[cfg(test)]
 mod previews_tests;
@@ -1507,6 +1516,8 @@ mod stored_paths_tests;
 mod sync_nest_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_params_tests;
 #[cfg(test)]
 mod timeline_move_tests;
 #[cfg(test)]

@@ -173,6 +173,23 @@ pub(crate) fn open_gop_sync(mut i: usize, sync: impl Fn(usize) -> usize, leads: 
 /// `i` is a leading picture of an open GOP (stored after its random-access picture, shown before
 /// it, like the RASL pictures after every HEVC CRA of iPhone video). Those are predicted from the
 /// GOP before, so a decoder starting at their random-access picture leaves them out.
+/// How many frames before the wanted one a decoder still returns when it leaves unwanted pictures out
+/// ([`VideoDecoder::skip_before`]): requests for a clip's frames come from several workers and arrive a little out
+/// of order, so the frames just before the wanted one are likely to be asked for next.
+const KEEP_BEFORE: i64 = 3;
+
+/// The presentation time before which the pictures of a run to sample `i` (shown at `want_pts`) are not wanted by anyone
+/// ([`VideoDecoder::skip_before`]): [`KEEP_BEFORE`] frames before the wanted one. `None` when the frame spacing is not
+/// known (a single-sample track).
+fn skip_floor(s: &dyn VideoSamples, i: usize, want_pts: i64) -> Option<i64> {
+    let last = s.count().checked_sub(1)?;
+    let mut pts: Vec<i64> = (i.saturating_sub(4)..=i.saturating_add(4).min(last)).map(|k| s.pts(k)).collect();
+    pts.sort_unstable();
+    // the shortest step between neighbouring frames around the wanted one
+    let gap = pts.windows(2).filter_map(|w| w[1].checked_sub(w[0])).filter(|g| *g > 0).min()?;
+    want_pts.checked_sub(gap.checked_mul(KEEP_BEFORE)?)
+}
+
 fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
     let mut key = s.sync_before(i);
     while key > 0 && s.pts(i) < s.pts(key) {
@@ -969,6 +986,7 @@ impl GopCache {
             return Err(CodecError::Decode("no video decoder".into()));
         };
         decoder.set_draft(draft);
+        decoder.skip_before(skip_floor(s, i, want_pts));
         st.draft_mode = draft;
         while st.next < limit {
             if filmcraft_media::cancel::cancelled() {

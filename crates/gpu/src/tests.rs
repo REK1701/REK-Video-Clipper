@@ -664,3 +664,102 @@ fn many_threads_create_use_and_drop_devices_at_once() {
         assert!(rx.recv_timeout(left).is_ok(), "only {i} of {THREADS} threads finished within 120 s: device setup deadlocked");
     }
 }
+
+/// Two pictures with smooth gradients, sharp edges and partly transparent regions: what a blur,
+/// a zoom or a split of channels shows differences on.
+fn transition_scene(w: usize, h: usize, side: usize) -> PlanLayer {
+    let px = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            let (mut r, mut g, mut b, mut a) = if side == 0 { (x, y, 0.3, 1.0) } else { (1.0 - y, x * 0.5, 0.8 - x * 0.5, 1.0) };
+            let inside = if side == 0 { (0.3..0.6).contains(&x) && (0.25..0.7).contains(&y) } else { (x - 0.6).powi(2) + (y - 0.4).powi(2) < 0.05 };
+            if inside {
+                (r, g, b) = if side == 0 { (0.9, 0.1, 0.1) } else { (0.1, 0.9, 0.3) };
+            }
+            if x > 0.85 {
+                a = 0.5;
+            }
+            [r * a, g * a, b * a, a]
+        })
+        .collect();
+    PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px)), Affine::IDENTITY, 1.0, Blend::Normal)
+}
+
+#[test]
+fn gpu_transitions_match_cpu() {
+    use filmcraft_project::ParamValue;
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (192usize, 108usize);
+    // (transition, parameters set before drawing)
+    let cases: Vec<(&str, Vec<(&str, ParamValue)>)> = vec![
+        ("whip", vec![("direction", ParamValue::Choice(0))]),
+        ("whip", vec![("direction", ParamValue::Choice(1)), ("blur", ParamValue::Float(100.0))]),
+        ("whip", vec![("direction", ParamValue::Choice(2)), ("blur", ParamValue::Float(30.0))]),
+        ("whip", vec![("direction", ParamValue::Choice(3)), ("blur", ParamValue::Float(0.0))]),
+        ("cross_zoom", vec![]),
+        ("cross_zoom", vec![("strength", ParamValue::Float(100.0)), ("center", ParamValue::Vec2(Vec2::new(60.0, 30.0)))]),
+        ("zoom_blur", vec![]),
+        ("zoom_blur", vec![("strength", ParamValue::Float(100.0)), ("center", ParamValue::Vec2(Vec2::new(150.0, 80.0)))]),
+        ("directional_blur_transition", vec![]),
+        ("directional_blur_transition", vec![("angle", ParamValue::Float(37.0)), ("blur", ParamValue::Float(40.0))]),
+        ("directional_blur_transition", vec![("angle", ParamValue::Float(0.0)), ("blur", ParamValue::Float(300.0))]),
+        ("flash", vec![]),
+        ("flash", vec![("color", ParamValue::Color([1.0, 0.5, 0.1, 1.0])), ("intensity", ParamValue::Float(60.0))]),
+        ("glitch", vec![]),
+        ("glitch", vec![("amount", ParamValue::Float(100.0)), ("seed", ParamValue::Float(7.0))]),
+    ];
+    let mut failures = Vec::new();
+    for (id, params) in &cases {
+        let mut worst = (0u32, 0.0f64);
+        for scale in [1.0f32, 0.5] {
+            for progress in [0.0, 0.1, 0.25, 0.37, 0.5, 0.62, 0.8, 0.95, 1.0] {
+                let mut effect = filmcraft_project::find_effect(id).unwrap().instance();
+                for (name, value) in params {
+                    effect.param_mut(name).unwrap().value = value.clone();
+                }
+                let plan = FramePlan::Composite {
+                    width: w,
+                    height: h,
+                    steps: vec![PlanStep::Transition { inputs: [vec![transition_scene(w, h, 0)], vec![transition_scene(w, h, 1)]], effect, progress, scale }],
+                };
+                let before = (c.gpu_transitions, c.cpu_transitions);
+                c.composite_prepared(&plan, Some(&prepare(&plan)));
+                assert_eq!((c.gpu_transitions, c.cpu_transitions), (before.0 + 1, before.1), "{id} was not drawn on the GPU");
+                let (_, _, gpu) = c.read_output().expect("readback");
+                let cpu = execute_cpu(&plan).over_black_rgba8();
+                let mut diffs: Vec<u32> =
+                    cpu.as_chunks::<4>().0.iter().zip(gpu.as_chunks::<4>().0).map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k]) as u32).max().unwrap()).collect();
+                diffs.sort_unstable();
+                let p99 = diffs[diffs.len() * 99 / 100];
+                let mean = diffs.iter().sum::<u32>() as f64 / diffs.len() as f64;
+                worst = (worst.0.max(p99), worst.1.max(mean));
+                // an export draws the same frame into the linear float accumulator
+                if progress > 0.0 && progress < 1.0 {
+                    let (ew, eh, export) = c.render_export_prepared(&plan, Some(&prepare(&plan))).expect("the export draws this transition on the GPU");
+                    let reference = execute_cpu(&plan).px;
+                    assert_eq!((ew as usize, eh as usize, export.len()), (w, h, reference.len()));
+                    let mut off: Vec<f32> = export.iter().zip(&reference).map(|(a, b)| (a - b).abs()).collect();
+                    off.sort_unstable_by(f32::total_cmp);
+                    let p99 = off[off.len() * 99 / 100];
+                    let mean = off.iter().sum::<f32>() / off.len() as f32;
+                    let limit = if *id == "whip" { 0.08 } else { 0.03 };
+                    if p99 > limit || mean > 0.01 {
+                        failures.push(format!("export of {id} {params:?} scale {scale} progress {progress}: p99 {p99:.4}, mean {mean:.4}"));
+                    }
+                }
+                // The whip blurs a finished picture on the CPU but draws the moving frames at each tap on the GPU, so
+                // the one-pixel soft edge of a frame differs a little in the blur (it is the only one that does).
+                let band = if *id == "whip" { 20 } else { 10 };
+                if p99 > band || mean >= 2.5 {
+                    failures.push(format!("{id} {params:?} scale {scale} progress {progress}: p99 {p99}, mean {mean:.2}"));
+                }
+            }
+        }
+        eprintln!("{id} {params:?}: worst p99 {}, mean {:.2}", worst.0, worst.1);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -25,6 +25,9 @@ struct Samples {
     decodes: Arc<AtomicUsize>,
     /// Decodes wait here until another decode has started (see `intra_frames_decode_side_by_side`).
     rendezvous: Option<Arc<AtomicUsize>>,
+    /// The decoders leave out the pictures before the floor the cache gives them (like a hardware decoder that copies
+    /// its pictures out of a GPU), and every floor they were given is noted here.
+    leaves_out: Option<Arc<Mutex<Vec<Option<i64>>>>>,
 }
 
 /// Outputs each picture `delay` samples late, like a frame-threaded decoder.
@@ -39,6 +42,8 @@ struct Dec {
     resets: Arc<AtomicUsize>,
     decodes: Arc<AtomicUsize>,
     rendezvous: Option<Arc<AtomicUsize>>,
+    leaves_out: Option<Arc<Mutex<Vec<Option<i64>>>>>,
+    floor: Option<i64>,
 }
 
 /// A picture whose pixel encodes its index (and, in blue, whether it is a draft picture).
@@ -64,10 +69,20 @@ impl VideoDecoder for Dec {
         while self.held.len() > self.delay {
             out.push(picture(self.held.pop_front().expect("held")));
         }
+        if self.leaves_out.is_some() {
+            out.retain(|p| self.floor.is_none_or(|f| p.pts >= f));
+        }
         Ok(out)
     }
     fn flush(&mut self) -> Vec<DecodedFrame> {
-        self.held.drain(..).map(picture).collect()
+        let floor = self.floor.filter(|_| self.leaves_out.is_some());
+        self.held.drain(..).map(picture).filter(|p| floor.is_none_or(|f| p.pts >= f)).collect()
+    }
+    fn skip_before(&mut self, pts: Option<i64>) {
+        if let Some(log) = &self.leaves_out {
+            log.lock().unwrap().push(pts);
+            self.floor = pts;
+        }
     }
     fn reset(&mut self) {
         self.resets.fetch_add(1, Ordering::Relaxed);
@@ -118,12 +133,14 @@ impl VideoSamples for Samples {
             resets: self.resets.clone(),
             decodes: self.decodes.clone(),
             rendezvous: self.rendezvous.clone(),
+            leaves_out: self.leaves_out.clone(),
+            floor: None,
         }))
     }
 }
 
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default(), rendezvous: None }
+    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default(), rendezvous: None, leaves_out: None }
 }
 
 /// Playback asks for several frames of one source at once. Frames of an intra-only codec (ProRes) do not
@@ -1087,4 +1104,29 @@ fn release_idle_empties_idle_caches_and_leaves_one_in_use_alone() {
     pool.release_idle();
     assert_eq!(pool.bytes.load(Ordering::Relaxed), 0);
     assert_eq!(pool.decoders.load(Ordering::Relaxed), 0);
+}
+
+/// A seek in a big picture is mostly the copy of every picture out of the GPU: the cache tells the decoder which pictures are
+/// wanted, so those before the wanted frame (all but the last few) are not copied. The wanted frame and the ones after it come
+/// out as they would anyway.
+#[test]
+fn a_seek_tells_the_decoder_which_pictures_nobody_wants() {
+    let log: Arc<Mutex<Vec<Option<i64>>>> = Arc::default();
+    let mut s = samples(300, 100, 4, false);
+    s.leaves_out = Some(log.clone());
+    let c = GopCache::new(None);
+    // frame 150 of a stream with a sync sample at 100: 50 frames to walk through
+    assert_eq!(index_of(&c.frame(&s, 150_000).expect("frame 150")), 150);
+    // three frames before it are still kept (requests arrive a little out of order), the earlier ones were left out
+    assert_eq!(*log.lock().unwrap(), vec![Some(147_000)]);
+    let decodes = s.decodes.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 148_000).expect("frame 148")), 148);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), decodes, "a frame just before the wanted one is still in the cache");
+    // a frame well before it was not kept: it is decoded again from the sync sample
+    assert_eq!(index_of(&c.frame(&s, 120_000).expect("frame 120")), 120);
+    assert!(s.decodes.load(Ordering::Relaxed) > decodes);
+    // playing on from the wanted frame needs nothing new from the floor
+    let decodes = s.decodes.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 125_000).expect("frame 125")), 125);
+    assert!(s.decodes.load(Ordering::Relaxed) <= decodes + 5);
 }

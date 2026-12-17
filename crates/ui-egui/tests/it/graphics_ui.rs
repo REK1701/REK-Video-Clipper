@@ -405,3 +405,40 @@ fn a_graphics_tab_edit_writes_keyframed_text_where_it_is_shown() {
     assert_eq!(at(&mut d, it.start.0), filmcraft_project::ParamValue::Text("Edited".into()), "the shown (start) value changed");
     assert_eq!(at(&mut d, late), filmcraft_project::ParamValue::Text("End".into()), "the end keeps its own");
 }
+
+/// With several titles selected, a property changed in the Properties panel is set on all of them, not only the one the
+/// panel shows. A title on a locked track keeps its value, and one undo restores each title's own size.
+#[test]
+fn a_text_property_change_applies_to_every_selected_title() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clips: Vec<u64> = (0..3).map(|i| d.exec("graphics.newText", json!({"text": format!("Title {i}")}))["clip"].as_u64().unwrap()).collect();
+    for (clip, size) in clips.iter().zip([60, 80, 90]) {
+        d.exec("graphics.set", json!({"clip": clip, "layer": 0, "props": {"size": size}}));
+    }
+    let locked_track = {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        q.video_tracks.iter().position(|t| t.items.iter().any(|it| it.id.0 == clips[2])).unwrap()
+    };
+    d.exec("timeline.setTrack", json!({"track": format!("V{}", locked_track + 1), "locked": true}));
+    d.exec("timeline.select", json!({"clips": clips, "linked": false}));
+    d.frames(4);
+    let size = |d: &mut Driver, clip: u64| text_param(d, clip, "size").and_then(|v| v.as_f64()).unwrap();
+    let before = d.harness.state().session.project.clone();
+    let n = d.harness.state().session.history.undo.len();
+    d.shot("titles-selected");
+    let r = d.rect("graphics.prop.size");
+    d.ok(
+        "ui.drag",
+        json!({"from": {"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0}, "to": {"x": r[0] + r[2] / 2.0 + 80.0, "y": r[1] + r[3] / 2.0}, "steps": 8}),
+    );
+    d.frames(3);
+    let first = size(&mut d, clips[0]);
+    assert_ne!(first, 60.0, "the drag changed the size shown in the panel");
+    assert_eq!(size(&mut d, clips[1]), first, "the other selected title gets the same size");
+    assert_eq!(size(&mut d, clips[2]), 90.0, "a title on a locked track keeps its size");
+    assert_eq!(d.harness.state().session.history.undo.len(), n + 1, "the drag is one undo step for every title");
+    d.shot("titles-changed");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(*d.harness.state().session.project, *before, "one undo restores every title's own size");
+}

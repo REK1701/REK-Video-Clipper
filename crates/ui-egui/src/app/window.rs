@@ -14,6 +14,27 @@ impl FilmcraftApp {
         }
     }
 
+    /// Keep the layout in use as the one to reopen with (called when the app closes). A layout that does not validate,
+    /// or an app closed before its first frame brought the workspace back, writes nothing.
+    pub fn remember_layout(&mut self) {
+        if !self.workspace_restored {
+            return;
+        }
+        let Ok(last) = dock::SavedWorkspace::new(&self.ui.workspace, &self.ui.dock) else { return };
+        let mut next = self.workspaces.clone();
+        next.last = Some(last);
+        if let Err(e) = self.set_workspaces(next) {
+            log::warn!("{e}");
+        }
+    }
+
+    /// Put workspace `name` back as it was when the app last closed, if that is the workspace it closed in.
+    pub(crate) fn restore_layout(&mut self, name: &str) {
+        let Some(last) = self.workspaces.last.clone().filter(|w| w.name == name) else { return };
+        let remembered = dock::WorkspacePrefs { saved: vec![last], ..Default::default() };
+        self.ui.dock = dock::saved_docking(&remembered, name);
+    }
+
     pub fn set_workspace(&mut self, name: &str) {
         // a workspace is a whole layout: panels in windows of their own come back into it
         self.ui.workspace = name.to_string();

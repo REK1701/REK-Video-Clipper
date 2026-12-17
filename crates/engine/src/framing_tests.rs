@@ -498,3 +498,24 @@ fn the_timecode_is_its_own_track_and_it_and_the_scene_labels_start_as_a_pair() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(drawn(&s), 3, "and the eye is one undo step");
 }
+
+/// The burned-in timecode stays where it is while it counts.
+#[test]
+fn the_timecode_does_not_move_as_it_counts() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let mut q = q.clone();
+    let dur = q.settings.frame_rate.frame_duration();
+    for font in ["Arial", "Inter"] {
+        q.framing.timecode.font = font.into();
+        let place = |k: i64| {
+            let o = filmcraft_render::framing::timecode_overlay(&q, filmcraft_time::Tick(dur.0 * k), 1920, 1080).unwrap();
+            (o.x, o.y, o.w, o.h)
+        };
+        let first = place(0);
+        for k in 1..400 {
+            assert_eq!(place(k), first, "{font}: frame {k}");
+        }
+    }
+}

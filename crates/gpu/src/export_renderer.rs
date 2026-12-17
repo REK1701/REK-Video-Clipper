@@ -151,10 +151,13 @@ impl ExportRenderer {
     /// render size), or `None` when this frame must go to the CPU renderer.
     pub fn render(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<Image> {
         let plan = plan_frame(project, seq, t, opts, sources);
-        // layers, with adjustment layers between them, draw here; transitions are left to the CPU
+        // layers, with adjustment layers between them, draw here, and so do the transitions the compositor
+        // draws on its own ([`crate::GpuCompositor::draws_for_export`]); the others are left to the CPU
         let on_gpu = match &plan {
             FramePlan::Layers { .. } => true,
-            FramePlan::Composite { steps, .. } => !steps.iter().any(|s| matches!(s, filmcraft_render::plan::PlanStep::Transition { .. })),
+            FramePlan::Composite { steps, .. } => !steps
+                .iter()
+                .any(|s| matches!(s, filmcraft_render::plan::PlanStep::Transition { effect, .. } if !crate::GpuCompositor::draws_for_export(effect))),
             FramePlan::Image(_) => false,
         };
         match &plan {
@@ -173,7 +176,7 @@ impl ExportRenderer {
                 timing::add_frame();
                 Some(Image { w: w as usize, h: h as usize, px })
             }
-            // Transitions: the export path leaves them to the CPU reference renderer.
+            // Push and the transitions the compositor does not draw: the export path leaves them to the CPU reference renderer.
             FramePlan::Composite { .. } | FramePlan::Layers { .. } => None,
         }
     }

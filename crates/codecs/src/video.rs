@@ -51,6 +51,13 @@ pub trait VideoDecoder: Send {
     fn draft_restarts(&self) -> bool {
         false
     }
+    /// Pictures presented before `pts` are not wanted by whoever feeds the decoder (it is decoding up to a
+    /// frame from a sync sample, and only that frame and the ones after it are shown): a decoder that has to
+    /// copy its pictures out of a GPU may leave the earlier ones out of what it returns, which saves most of
+    /// the cost of a seek in 4K (the copy costs ten times what the decoding does). It decodes them as
+    /// before, so the pictures that follow are the same. `None` returns every picture. Only a hint: a
+    /// decoder may return them anyway.
+    fn skip_before(&mut self, _pts: Option<i64>) {}
     /// Made with fewer worker threads than a decoder for playback gets, because it was made for
     /// background work ([`filmcraft_media::cancel::with_background`]). A request for a monitor
     /// replaces such a decoder.

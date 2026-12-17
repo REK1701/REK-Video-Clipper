@@ -91,6 +91,8 @@ pub struct GpuCompositor {
     /// with effects are then rendered on the CPU here).
     fx: Option<fx::FxStage>,
     transition: transition::PushStage,
+    /// Whip, Cross Zoom, Zoom Blur, Directional Blur, Flash and Glitch.
+    transition_fx: transition::FxStage,
     transition_inputs: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
     pub gpu_transitions: u64,
     pub cpu_transitions: u64,
@@ -454,6 +456,7 @@ impl GpuCompositor {
             dummy,
             fx,
             transition: transition::PushStage::new(device),
+            transition_fx: transition::FxStage::new(device),
             transition_inputs: [None, None],
             gpu_transitions: 0,
             cpu_transitions: 0,
@@ -963,6 +966,12 @@ impl GpuCompositor {
         (if resolve { out_view } else { accum_view }, (w, h))
     }
 
+    /// Whether an export draws transition `effect` on the GPU: the ones drawn by `transition_fx.wgsl` (Push stays on the CPU
+    /// there, as before).
+    pub fn draws_for_export(effect: &filmcraft_project::EffectInstance) -> bool {
+        filmcraft_render::transitions::is_gpu_transition(&effect.effect)
+    }
+
     /// `resolve`: also draw the result to the output texture (playback); without it the result stays in the
     /// linear accumulator (export).
     fn composite_steps(
@@ -973,7 +982,7 @@ impl GpuCompositor {
         prep: Option<&PreparedPlan>,
         resolve: bool,
     ) -> (wgpu::TextureView, (u32, u32)) {
-        if steps.iter().any(|s| matches!(s, PlanStep::Transition { effect, .. } if effect.effect != "push")) {
+        if steps.iter().any(|s| matches!(s, PlanStep::Transition { effect, .. } if effect.effect != "push" && !filmcraft_render::transitions::is_gpu_transition(&effect.effect))) {
             self.cpu_transitions += 1;
             let plan = FramePlan::Composite { width, height, steps: steps.to_vec() };
             return self.composite_prepared(&FramePlan::Image(filmcraft_render::plan::execute_cpu(&plan)), None);
@@ -1006,7 +1015,7 @@ impl GpuCompositor {
                     let p = children.as_mut().and_then(Iterator::next);
                     self.render_plan(&FramePlan::Layers { width, height, layers: layers.clone() }, p, false, false);
                 }
-                PlanStep::Transition { inputs, effect, progress, .. } => {
+                PlanStep::Transition { inputs, effect, progress, scale } => {
                     let mut views = [self.dummy.clone(), self.dummy.clone()];
                     for (index, layers) in inputs.iter().enumerate() {
                         let p = children.as_mut().and_then(Iterator::next);
@@ -1016,7 +1025,10 @@ impl GpuCompositor {
                         std::mem::swap(&mut self.accum, &mut self.transition_inputs[index]);
                         views[index] = view;
                     }
-                    self.transition.draw(&self.device, &self.queue, &canvas, [&views[0], &views[1]], dims, effect, *progress);
+                    match filmcraft_render::transitions::gpu_transition(effect, *progress, *scale, dims.0 as usize, dims.1 as usize) {
+                        Some(t) => self.transition_fx.draw(&self.device, &self.queue, &canvas, [&views[0], &views[1]], dims, &t, *progress),
+                        None => self.transition.draw(&self.device, &self.queue, &canvas, [&views[0], &views[1]], dims, effect, *progress),
+                    }
                     self.gpu_transitions += 1;
                 }
             }
@@ -1094,9 +1106,10 @@ impl GpuCompositor {
     /// premultiplied RGBA f32 (the sRGB resolve is skipped). None for a plan the export path does
     /// not run on the GPU (transitions: the caller renders those on the CPU) or a failed read-back.
     pub fn render_export_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<f32>)> {
-        // layers with adjustment layers between them run here too; transitions are the caller's to render
+        // layers with adjustment layers between them run here too, and the transitions of
+        // `draws_for_export`; the other transitions are the caller's to render
         if let FramePlan::Composite { steps, .. } = plan
-            && steps.iter().any(|s| matches!(s, PlanStep::Transition { .. }))
+            && steps.iter().any(|s| matches!(s, PlanStep::Transition { effect, .. } if !Self::draws_for_export(effect)))
         {
             return None;
         }

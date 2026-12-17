@@ -135,6 +135,7 @@ impl FilmcraftApp {
             self.workspace_restored = true;
             if let Some(w) = dock::find(&self.workspaces, &self.workspaces.current) {
                 self.set_workspace(&w);
+                self.restore_layout(&w);
             } else if self.workspaces.current.is_empty() && self.session.prefs_path.is_some() {
                 // nothing chosen yet (a first start): REK Video Clipper's own arrangement
                 self.set_workspace(dock::DEFAULT_WORKSPACE);

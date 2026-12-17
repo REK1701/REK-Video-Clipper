@@ -318,6 +318,105 @@ pub(crate) fn tick_or_time_p(p: &Value, key: &str, rate: FrameRate, drop_frame: 
     }
 }
 
+/// How a parameter that names a time must be written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimeKind {
+    /// `time`, `delta`, `startTime`…: whole ticks.
+    Ticks,
+    /// `frame`, `deltaFrames`, `endFrame`…: whole frames.
+    Frames,
+    /// `seconds`, `startSeconds`…: a number.
+    Seconds,
+    /// `timecode`, `startTimecode`…: text.
+    Timecode,
+}
+
+/// The kind of time parameter `key` is for the command `spec`, or `None` when it is not one.
+fn time_kind(spec: &CommandSpec, key: &str) -> Option<TimeKind> {
+    for prefix in ["", "start", "end", "reference", "from", "to"] {
+        let Some(rest) = key.strip_prefix(prefix) else { continue };
+        // `startTime` has `Time` after its prefix; a bare key is all lower case
+        let name = if prefix.is_empty() {
+            rest.to_string()
+        } else {
+            let mut chars = rest.chars();
+            match chars.next() {
+                Some(c) if c.is_ascii_uppercase() => c.to_ascii_lowercase().to_string() + chars.as_str(),
+                _ => continue,
+            }
+        };
+        match name.as_str() {
+            "time" => return Some(TimeKind::Ticks),
+            "frame" => return Some(TimeKind::Frames),
+            "seconds" => return Some(TimeKind::Seconds),
+            "timecode" => return Some(TimeKind::Timecode),
+            _ => {}
+        }
+    }
+    match key {
+        "deltaFrames" => Some(TimeKind::Frames),
+        // `delta` is also a distance in pixels or a pair (masks): it is a time only where the command says ticks
+        "delta" if spec.params.contains("\"delta\":ticks") => Some(TimeKind::Ticks),
+        _ => None,
+    }
+}
+
+/// Refuse a time written in a way the command cannot read. `time` and its relatives are read as whole
+/// ticks (254,016,000,000 to the second); an object like `{"seconds": 4}`, a string or a decimal there
+/// used to be skipped without a word, and the command then acted at the playhead. Values the command
+/// reads some other way (`sourceIn`, `duration`) are not touched. `Ok` when nothing is wrong.
+pub(crate) fn check_time_params(spec: &CommandSpec, p: &Value, rate: FrameRate) -> Result<()> {
+    let Some(obj) = p.as_object() else { return Ok(()) };
+    check_time_object(spec, obj, "", rate)?;
+    // `timeline.move` and friends: one object per clip
+    for (i, entry) in p.get("moves").and_then(Value::as_array).into_iter().flatten().take(10_000).enumerate() {
+        if let Some(o) = entry.as_object() {
+            check_time_object(spec, o, &format!("moves[{i}]."), rate)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_time_object(spec: &CommandSpec, obj: &serde_json::Map<String, Value>, at: &str, rate: FrameRate) -> Result<()> {
+    const TICKS: &str = "254016000000";
+    for (key, v) in obj {
+        if v.is_null() {
+            continue;
+        }
+        let Some(kind) = time_kind(spec, key) else { continue };
+        let ok = match kind {
+            TimeKind::Ticks | TimeKind::Frames => v.is_i64() || (v.is_u64() && v.as_i64().is_some()),
+            TimeKind::Seconds => v.is_number(),
+            TimeKind::Timecode => v.is_string(),
+        };
+        if ok {
+            continue;
+        }
+        let name = format!("{at}{key}");
+        let what = match kind {
+            TimeKind::Ticks => {
+                // the common slip: `"time": {"seconds": 4}`. Give the ticks it stands for, which every command that reads ticks accepts
+                let ticks = v.as_object().filter(|o| o.len() == 1).and_then(|o| o.iter().next()).and_then(|(k, inner)| match (k.as_str(), inner) {
+                    ("seconds", n) if n.is_number() => n.as_f64().map(|sec| (Tick::from_seconds_f64(sec).0, format!("{n} seconds"))),
+                    ("frame", n) if n.is_i64() => n.as_i64().map(|f| (rate.tick_of(f).0, format!("frame {n} at the sequence rate"))),
+                    _ => None,
+                });
+                match ticks {
+                    Some((t, said)) => format!("`{name}` must be a whole number of ticks ({TICKS} to the second), not an object. For {said} write `\"{key}\": {t}`."),
+                    None => format!(
+                        "`{name}` must be a whole number of ticks ({TICKS} to the second), without a decimal point or quotes. For seconds, a frame or a timecode use the parameter `seconds`, `frame` or `timecode` where this command lists it."
+                    ),
+                }
+            }
+            TimeKind::Frames => format!("`{name}` must be a whole number of frames"),
+            TimeKind::Seconds => format!("`{name}` must be a number of seconds"),
+            TimeKind::Timecode => format!("`{name}` must be text like \"00:00:04:00\""),
+        };
+        return Err(bad(spec.id, what));
+    }
+    Ok(())
+}
+
 pub(crate) fn clip_p(p: &Value, k: &str) -> Option<ClipId> {
     u64_p(p, k).map(ClipId)
 }
@@ -5256,7 +5355,9 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     }
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
-    let bytes = filmcraft_format::encode_with_view(&s.project, Some(&view), false);
+    // media paths are stored relative to the file when they can be: the session's project keeps its full paths
+    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
         let b = schema_backup_path(path, s.loaded_schema);
@@ -5285,7 +5386,9 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
-fn install_project(s: &mut Session, proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+    // stored paths become the files they name; one that cannot be followed stays as it is and the media pool refuses it
+    crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);

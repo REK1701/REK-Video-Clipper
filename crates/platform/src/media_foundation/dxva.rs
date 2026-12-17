@@ -320,6 +320,10 @@ impl VideoDecoder for DxvaDecoder {
         self.front.reset();
     }
 
+    fn skip_before(&mut self, pts: Option<i64>) {
+        self.front.skip_before(pts);
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
