@@ -17,6 +17,11 @@ pub(super) fn is_clip_item(p: &Project, id: ItemId) -> bool {
     p.item(id).is_some_and(|i| matches!(i.kind, ItemKind::Media(_) | ItemKind::Subclip { .. } | ItemKind::Sequence(_) | ItemKind::AdjustmentLayer { .. }))
 }
 
+/// A clip of the Project panel, or a title in it, which Replace With Clip From Bin can put on the timeline.
+pub(super) fn is_replacement_item(p: &Project, id: ItemId) -> bool {
+    is_clip_item(p, id) || (p.source_graphics.contains_key(&id) && p.item(id).is_some_and(|i| matches!(i.kind, ItemKind::Graphic { .. })))
+}
+
 pub(super) fn has_clip_items(s: &Session) -> std::result::Result<(), String> {
     if s.state.project_selection.iter().any(|i| is_clip_item(&s.project, *i)) { Ok(()) } else { Err("select a clip in the Project panel".into()) }
 }
@@ -98,5 +103,9 @@ pub(super) fn can_replace_from_source(s: &Session) -> std::result::Result<(), St
 
 pub(super) fn can_replace_from_bin(s: &Session) -> std::result::Result<(), String> {
     has_selection(s)?;
-    if s.state.project_selection.iter().any(|i| is_clip_item(&s.project, *i)) { Ok(()) } else { Err("select a clip in the Project panel".into()) }
+    if s.state.project_selection.iter().any(|i| is_replacement_item(&s.project, *i)) {
+        Ok(())
+    } else {
+        Err("select a clip or title in the Project panel".into())
+    }
 }

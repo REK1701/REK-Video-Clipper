@@ -49,7 +49,7 @@ fn replace_from_bin_takes_an_explicit_item_and_clips_without_any_selection() {
     assert!(!s.is_enabled("clip.replaceFromBin"));
     assert_eq!(disabled(s.execute("clip.replaceFromBin", json!({}))), "no clips selected");
     // the clip is named but the replacement is not: still the Project panel's call
-    assert_eq!(disabled(s.execute("clip.replaceFromBin", json!({"clips": [c.id.0]}))), "select a clip in the Project panel");
+    assert_eq!(disabled(s.execute("clip.replaceFromBin", json!({"clips": [c.id.0]}))), "select a clip or title in the Project panel");
     // both named: runs with no timeline and no Project-panel selection
     s.execute("clip.replaceFromBin", json!({"clips": [c.id.0], "item": dunes.0})).unwrap();
     assert_eq!(clip(&s, c.id).unwrap().item, dunes);
@@ -128,7 +128,10 @@ fn naming_nothing_usable_does_not_enable_a_command() {
     assert!(why.starts_with("no clip 987654321 in the active sequence"), "{why}");
     let why = disabled(s.execute("edit.rippleDelete", json!({"clips": [-1, 1.5, null]})));
     assert!(why.starts_with("-1 is not a clip id"), "{why}");
-    assert_eq!(disabled(s.execute("clip.replaceFromBin", json!({"clips": [v1(&s)[0].id.0], "item": 987_654_321u64}))), "select a clip in the Project panel");
+    assert_eq!(
+        disabled(s.execute("clip.replaceFromBin", json!({"clips": [v1(&s)[0].id.0], "item": 987_654_321u64}))),
+        "select a clip or title in the Project panel"
+    );
     // `edit.cut` takes no `clips`: it works on the selection only
     assert_eq!(disabled(s.execute("edit.cut", json!({"clips": [v1(&s)[0].id.0]}))), "no clips or captions selected");
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "nothing was edited");

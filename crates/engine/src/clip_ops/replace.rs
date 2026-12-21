@@ -1,5 +1,5 @@
 use super::common::item_rate;
-use super::enabled::is_clip_item;
+use super::enabled::is_replacement_item;
 use super::file::item_range;
 use super::*;
 
@@ -21,11 +21,16 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
         Replace::Bin => "clip.replaceFromBin",
     };
     let new_item = match how {
-        Replace::Bin => item_p(p, "item").or_else(|| s.state.project_selection.iter().copied().find(|i| is_clip_item(&s.project, *i))),
+        Replace::Bin => item_p(p, "item").or_else(|| s.state.project_selection.iter().copied().find(|i| is_replacement_item(&s.project, *i))),
         _ => s.state.source_item,
     }
     .ok_or_else(|| bad(cmd, "no replacement clip"))?;
     let pi = s.project.item(new_item).ok_or_else(|| bad(cmd, "no such item"))?.clone();
+    // a title of the Project panel: its objects go onto each clip it replaces
+    let new_title = s.project.source_graphics.get(&new_item).cloned();
+    if matches!(pi.kind, ItemKind::Graphic { .. }) && new_title.is_none() {
+        return Err(bad(cmd, "that title is not in the Project panel as a title of its own (use Move All Titles to the Project Panel first)"));
+    }
     let (has_v, has_a) = (pi.has_video(), pi.has_audio());
     // where the replacement starts in its media: Source In (or the subclip / item start)
     let in_point = match how {
@@ -70,6 +75,11 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             if src_in < Tick::ZERO {
                 return Err(EngineError::Other("not enough media before the Source monitor playhead to match the frame".into()));
             }
+            // a title's objects live in its clip: the replacement's take the place of the old ones, and a clip that was a title
+            // and is now something else loses them
+            if new_title.is_some() || it.effects.iter().any(filmcraft_project::graphic::is_layer) {
+                put_title_layers(it, new_title.as_ref());
+            }
             it.item = new_item;
             it.name = pi.name.clone();
             it.label = pi.label;
@@ -93,6 +103,20 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
         result["sourceInClamped"] = json!(clamped);
     }
     Ok(result)
+}
+
+/// Give `it` the objects (text and shapes) of the title `new`, in place of its own; `None` takes them away.
+fn put_title_layers(it: &mut TrackItem, new: Option<&filmcraft_project::graphic_design::SourceGraphic>) {
+    let mut fx: Vec<filmcraft_project::EffectInstance> = it.effects.iter().filter(|e| !filmcraft_project::graphic::is_layer(e)).cloned().collect();
+    // (after the clip's built-in effects, before the ones added to it, as a title is laid out everywhere else)
+    let at = fx.iter().position(|e| !e.def().is_some_and(|d| d.intrinsic)).unwrap_or(fx.len());
+    if let Some(sg) = new {
+        for (k, l) in sg.layers.iter().enumerate() {
+            fx.insert(at.saturating_add(k).min(fx.len()), l.clone());
+        }
+    }
+    it.graphic = new.and_then(|sg| sg.meta.clone()).map(Box::new);
+    it.effects = fx;
 }
 
 /// The clips among `clips` that play past the end of their media, with how many sequence frames

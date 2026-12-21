@@ -12,6 +12,7 @@
 //! (isolated tests, adjustment layers) they leave the image unchanged.
 
 mod blur;
+mod denoise;
 pub(crate) use blur::bokeh;
 pub use blur::{KERNEL_REACH, bokeh_kernel};
 mod color;
@@ -36,6 +37,7 @@ use crate::effects::FxCtx;
 use crate::image::Image;
 use crate::{RenderOptions, SourceProvider};
 
+pub use denoise::{DenoiseBackend, DenoiseFrame, DenoiseRequest, clear_denoise_cache, denoise_cache_stats, denoise_reference, set_denoise_backend};
 pub use temporal::{StabilizerPath, clear_stabilizer_cache, stabilizer_path};
 pub(crate) use text::film_time_format;
 
@@ -44,6 +46,12 @@ pub trait FxEnv: Sync {
     /// The clip's layer `dt` timeline seconds from now, with the effects before `upto` applied,
     /// at the current working size. Temporal effects among those are skipped (no recursion).
     fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image>;
+    /// A key that is equal for two calls only when [`FxEnv::frame`] would return the same picture, or `None` when the
+    /// host can't promise that (the picture then isn't cached). It covers the time, the clip, its source and the effects
+    /// before `upto`, but not the effect `upto` itself, so moving one of its sliders keeps the neighbours cached.
+    fn frame_key(&self, _dt: f64, _upto: &EffectInstance) -> Option<u64> {
+        None
+    }
     /// The clip's raw picture `dt` seconds from now at `scale` × its source size (analysis).
     fn source_frame(&self, dt: f64, scale: f32) -> Option<Image>;
     /// Video track `index` (0 = V1) rendered alone at this time, output-sized.
@@ -99,7 +107,7 @@ fn resize(img: Image, w: usize, h: usize) -> Image {
 
 /// Effects that read other frames (skipped when rendering another frame for one of them).
 pub fn is_temporal(id: &str) -> bool {
-    matches!(id, "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe" | "rolling_shutter")
+    matches!(id, "posterize_time" | "echo" | "warp_stabilizer" | "auto_reframe" | "rolling_shutter" | "video_denoise")
 }
 
 impl FxEnv for ItemEnv<'_> {
@@ -128,6 +136,44 @@ impl FxEnv for ItemEnv<'_> {
             }
         }
         Some(img)
+    }
+    fn frame_key(&self, dt: f64, upto: &EffectInstance) -> Option<u64> {
+        use filmcraft_project::ItemKind;
+        // Only a clip of plain media: a nested sequence, a graphic or an adjustment layer can change with edits this
+        // key can't see.
+        let pi = self.project.item(self.item.item)?;
+        if !matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }) {
+            return None;
+        }
+        let t2 = self.t + Tick::from_seconds_f64(dt);
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |bytes: &[u8]| {
+            for b in bytes {
+                h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+            }
+            // a separator, so that two fields can't run into each other
+            h = (h ^ 0xff).wrapping_mul(0x0100_0000_01b3);
+        };
+        mix(&t2.0.to_le_bytes());
+        mix(&(self.layer_size.0 as u64).to_le_bytes());
+        mix(&(self.layer_size.1 as u64).to_le_bytes());
+        mix(&self.want.to_bits().to_le_bytes());
+        mix(&self.opts.scale.to_bits().to_le_bytes());
+        mix(&[self.opts.effects as u8, self.opts.working_output as u8]);
+        mix(&serde_json::to_vec(&self.seq.settings).ok()?);
+        mix(&serde_json::to_vec(pi).ok()?);
+        // the clip without its effects, then the effects ahead of `upto` in order
+        let mut item = serde_json::to_value(self.item).ok()?;
+        item.as_object_mut()?.remove("effects");
+        mix(&serde_json::to_vec(&item).ok()?);
+        for e in &self.item.effects {
+            if std::ptr::eq(e, upto) {
+                return Some(h);
+            }
+            mix(&serde_json::to_vec(e).ok()?);
+        }
+        // `upto` isn't one of the clip's effects: nothing can be promised
+        None
     }
     fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
         let t2 = self.t + Tick::from_seconds_f64(dt);
@@ -194,6 +240,185 @@ impl FxEnv for ItemEnv<'_> {
             self.item.speed.to_bits(),
             self.item.reverse as u64,
         ] {
+            h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+}
+
+thread_local! {
+    /// How many neighbour-frame renders ([`AdjustEnv::frame`]) this thread is inside.
+    static NEIGHBOUR_RENDERS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks the thread as drawing a neighbouring frame for a temporal effect while it lives.
+struct NeighbourRender;
+
+impl NeighbourRender {
+    fn enter() -> Self {
+        NEIGHBOUR_RENDERS.with(|c| c.set(c.get().saturating_add(1)));
+        NeighbourRender
+    }
+}
+
+impl Drop for NeighbourRender {
+    fn drop(&mut self) {
+        NEIGHBOUR_RENDERS.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
+/// Whether this thread is drawing a neighbouring frame for a temporal effect. Effects that would fetch frames of their own then
+/// stay on the one in hand, so that a denoise on an adjustment layer doesn't start one for every denoise below it.
+pub(crate) fn in_neighbour_render() -> bool {
+    NEIGHBOUR_RENDERS.with(|c| c.get() > 0)
+}
+
+/// The environment of an adjustment layer being drawn by `adjustment_layer`: its picture is the composite of the tracks below it,
+/// so the frame `dt` seconds away is that composite then.
+pub(crate) struct AdjustEnv<'a> {
+    pub project: &'a Project,
+    pub seq: &'a Sequence,
+    pub item: &'a TrackItem,
+    /// The index of the adjustment layer's track.
+    pub ti: usize,
+    pub t: Tick,
+    pub opts: RenderOptions,
+    pub sources: &'a dyn SourceProvider,
+    pub tc: &'a str,
+    /// The size of the picture being adjusted.
+    pub size: (usize, usize),
+}
+
+impl FxEnv for AdjustEnv<'_> {
+    fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+        let t2 = self.t + Tick::from_seconds_f64(dt);
+        // the layer reaches only as far as it is on the timeline
+        if t2 < self.item.start || t2 >= self.item.end() {
+            return None;
+        }
+        let mut img = {
+            let _inside = NeighbourRender::enter();
+            crate::render_below(self.project, self.seq, t2, self.opts, self.sources, self.ti)
+        };
+        // a frame given up half way (playback moved on) is not a picture
+        if filmcraft_media::cancel::cancelled() || (img.w, img.h) != self.size {
+            return None;
+        }
+        let cx = FxCtx {
+            t: self.item.effect_time_at(t2),
+            px_scale: self.opts.scale,
+            seconds: (t2 - self.item.start).seconds(),
+            timecode: self.tc,
+            clip_name: &self.item.name,
+            project: Some(self.project),
+            env: None,
+            frame_rate: self.seq.settings.frame_rate.as_f64(),
+            working: self.seq.settings.color.working,
+        };
+        for e in &self.item.effects {
+            if std::ptr::eq(e, upto) {
+                break;
+            }
+            if e.def().is_some_and(|d| !d.intrinsic) && !is_temporal(&e.effect) {
+                crate::mask::apply_effect(&mut img, e, &cx);
+            }
+        }
+        Some(img)
+    }
+    fn frame_key(&self, dt: f64, upto: &EffectInstance) -> Option<u64> {
+        use filmcraft_project::ItemKind;
+        let t2 = self.t + Tick::from_seconds_f64(dt);
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |bytes: &[u8]| {
+            for b in bytes {
+                h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+            }
+            h = (h ^ 0xff).wrapping_mul(0x0100_0000_01b3);
+        };
+        mix(&t2.0.to_le_bytes());
+        mix(&(self.size.0 as u64).to_le_bytes());
+        mix(&(self.size.1 as u64).to_le_bytes());
+        mix(&self.opts.scale.to_bits().to_le_bytes());
+        mix(&[self.opts.effects as u8, self.opts.working_output as u8]);
+        mix(&(self.ti as u64).to_le_bytes());
+        mix(&serde_json::to_vec(&self.seq.settings).ok()?);
+        // Everything below that decides the picture: each track's clip at that time. Plain media and adjustment layers are
+        // described by their own settings; a nested sequence or a graphic can change by edits this can't see, a transition mixes
+        // two clips, and a temporal effect makes the clip depend on other frames: those frames aren't cached.
+        for (i, track) in self.seq.video_tracks.iter().enumerate().take(self.ti) {
+            mix(&(i as u64).to_le_bytes());
+            mix(&[track.enabled as u8]);
+            if !track.enabled {
+                continue;
+            }
+            if track.transitions.iter().any(|x| x.range().contains(t2)) {
+                return None;
+            }
+            let Some(it) = track.item_at(t2) else {
+                mix(b"none");
+                continue;
+            };
+            let pi = self.project.item(it.item)?;
+            if !matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. })
+                || it.effects.iter().any(|e| is_temporal(&e.effect))
+            {
+                return None;
+            }
+            mix(&serde_json::to_vec(it).ok()?);
+            mix(&serde_json::to_vec(pi).ok()?);
+        }
+        // this layer without its effects, then the effects ahead of `upto` in order
+        let mut item = serde_json::to_value(self.item).ok()?;
+        item.as_object_mut()?.remove("effects");
+        mix(&serde_json::to_vec(&item).ok()?);
+        for e in &self.item.effects {
+            if std::ptr::eq(e, upto) {
+                return Some(h);
+            }
+            mix(&serde_json::to_vec(e).ok()?);
+        }
+        None
+    }
+    fn source_frame(&self, _dt: f64, _scale: f32) -> Option<Image> {
+        None
+    }
+    fn track(&self, index: usize) -> Option<Image> {
+        if index >= self.seq.video_tracks.len() {
+            return None;
+        }
+        let o = RenderOptions { captions: false, working_output: true, depth: self.opts.depth + 1, ..self.opts };
+        Some(crate::render_seq_tracks(self.project, self.seq, self.t, o, self.sources, Some(index)))
+    }
+    fn layer_to_output(&self) -> Affine {
+        Affine::IDENTITY
+    }
+    fn clip_seconds(&self) -> f64 {
+        self.item.duration.seconds()
+    }
+    fn clip_offset(&self) -> f64 {
+        (self.t - self.item.start).seconds()
+    }
+    fn frame_rate(&self) -> f64 {
+        self.seq.settings.frame_rate.as_f64()
+    }
+    fn media_timecode(&self) -> String {
+        self.tc.to_string()
+    }
+    fn file_name(&self) -> String {
+        self.item.name.clone()
+    }
+    fn sequence_name(&self) -> String {
+        String::new()
+    }
+    fn sequence_size(&self) -> (u32, u32) {
+        (self.seq.settings.width, self.seq.settings.height)
+    }
+    fn source_size(&self) -> (u32, u32) {
+        (self.seq.settings.width, self.seq.settings.height)
+    }
+    fn clip_key(&self) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for v in [self.item.item.0, self.item.start.0 as u64, self.item.duration.0 as u64, self.ti as u64] {
             h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
         }
         h
@@ -545,6 +770,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "posterize_time" => temporal::posterize_time(img, e, cx),
         "rolling_shutter" => temporal::rolling_shutter(img, e, cx),
         "echo" => temporal::echo(img, e, cx),
+        "video_denoise" => denoise::denoise(img, e, cx),
         "warp_stabilizer" => temporal::warp_stabilizer(img, e, cx),
         "auto_reframe" => temporal::auto_reframe(img, e, cx),
         // Text

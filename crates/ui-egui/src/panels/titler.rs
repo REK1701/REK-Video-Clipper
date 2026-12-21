@@ -778,12 +778,12 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
     designer_keys(app, ui.ctx());
 
-    // ---- styles: the text styles (applied to the selected text), then the titles the user saved as styles (each starts a new
-    // title like it); the row scrolls with the wheel when it is longer than the window
+    // ---- styles: the text styles, then the titles the user saved as styles; every one puts its look on the selected text, and
+    // none places anything on the timeline. The row scrolls with the wheel when it is longer than the window
     ui.painter().text(
         pos2(styles.min.x, styles.min.y + 4.0),
         Align2::LEFT_TOP,
-        "Title styles: a text style applies to the selected text; a picture is a saved title and starts a new one",
+        "Title styles: click one to put its look on the selected text",
         Tokens::semibold(12.0),
         t.text_dim,
     );
@@ -836,9 +836,12 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if e.template.name.chars().count() > 14 { e.template.name.chars().take(13).chain(['…']).collect() } else { e.template.name.clone() };
         pc.text(pos2(r.center().x, r.max.y - 9.0), Align2::CENTER_CENTER, name, Tokens::ui(10.0), t.text_dim);
         app.auto.add(&format!("titler.savedStyle.{}", filmcraft_project::gtemplate::slug(&e.template.name)), r.intersect(strip), &e.template.name);
-        let resp = resp.on_hover_text("Start a new title like this one");
-        if resp.clicked() {
-            style_action = Some(StyleAction::Start(e.template.id.clone()));
+        let resp = resp.on_hover_text("Put this style's look on the selected text");
+        if resp.clicked()
+            && let Some((clip, it)) = &sel
+            && let Some(l) = app.session.state.graphic_layers.first().copied().filter(|l| *l < layer_indices(&it.effects).len())
+        {
+            actions.push(("graphics.template.applyStyle".into(), json!({"clip": clip.0, "layer": l, "template": e.template.id})));
         }
         resp.context_menu(|ui| {
             let del = ui.button("Delete this style");
@@ -889,7 +892,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             match app.session.execute("graphics.template.export", p) {
                 Ok(_) => {
                     crate::panels::graphics_templates::invalidate(ui.ctx());
-                    app.ui.status = format!("Title style \"{name}\" saved: click its picture in Title styles to start a new title like it.");
+                    app.ui.status = format!("Title style \"{name}\" saved: click its picture in Title styles to put its look on the selected text.");
                 }
                 Err(e) => app.ui.status = e.to_string(),
             }
@@ -934,8 +937,8 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
 
     // ---- act
-    // (in a private copy a new template or style replaces the title being designed, as the title is the only thing in there)
-    if (template.is_some() || matches!(style_action, Some(StyleAction::Start(_))))
+    // (in a private copy a new template replaces the title being designed, as the title is the only thing in there)
+    if template.is_some()
         && let Some(clip) = app.rek.titler.scratch.as_ref().map(|sc| sc.clip)
         && let Err(e) = app.session.execute("edit.clear", json!({"clips": [clip.0]}))
     {
@@ -952,11 +955,6 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         app.ui.status = e;
     }
     match style_action {
-        Some(StyleAction::Start(id)) => {
-            if let Err(e) = run(app, "graphics.template.apply", json!({"template": id})) {
-                app.ui.status = e;
-            }
-        }
         Some(StyleAction::Delete(id)) => match run(app, "graphics.template.remove", json!({"template": id})) {
             Ok(_) => crate::panels::graphics_templates::invalidate(ui.ctx()),
             Err(e) => app.ui.status = e,
@@ -967,8 +965,6 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
 /// What a click on a title style the user saved asks for.
 enum StyleAction {
-    /// Start a new title from the style (template id).
-    Start(String),
     /// Delete the style.
     Delete(String),
 }

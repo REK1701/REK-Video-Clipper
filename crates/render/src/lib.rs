@@ -233,6 +233,24 @@ pub(crate) fn render_seq_tracks(project: &Project, seq: &Sequence, t: Tick, opts
 
 /// [`render_seq_tracks`] before its frame is converted to an image.
 fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, only: Option<usize>) -> Canvas {
+    seq_canvas_to(project, seq, t, opts, sources, only, None)
+}
+
+/// The tracks of `seq` under track `limit` composited at `t`, as the canvas is when the loop of [`seq_canvas`] reaches that
+/// track: before the display conversion and the overlays, which belong to the whole picture.
+pub(crate) fn render_below(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, limit: usize) -> Image {
+    seq_canvas_to(project, seq, t, opts, sources, None, Some(limit)).into_image()
+}
+
+fn seq_canvas_to(
+    project: &Project,
+    seq: &Sequence,
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+    only: Option<usize>,
+    limit: Option<usize>,
+) -> Canvas {
     let (w, h) = output_size(seq, opts.scale);
     let mut canvas = Canvas::new(w, h);
     if opts.depth > MAX_NEST_DEPTH {
@@ -240,8 +258,12 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
     }
     let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
     // the tracks under one that covers the whole frame show nothing: they are not decoded
-    let floor = if only.is_none() { occlusion::first_visible_track(project, seq, t, opts) } else { 0 };
+    // (a covering track above the limit says nothing about the tracks below it)
+    let floor = if only.is_none() && limit.is_none() { occlusion::first_visible_track(project, seq, t, opts) } else { 0 };
     for (ti, track) in seq.video_tracks.iter().enumerate() {
+        if limit.is_some_and(|l| ti >= l) {
+            break;
+        }
         // A cancelled frame job (playback moved on) stops here; its result is discarded.
         if filmcraft_media::cancel::cancelled() {
             return canvas;
@@ -257,7 +279,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             // with its effects, so a dissolve fades the effects in or out.
             let layer = |i: &TrackItem, below: &Image| -> Option<(Image, Blend)> {
                 if is_adjustment(project, i) {
-                    return opts.effects.then(|| adjustment_layer(project, seq, i, t, opts, &tc, below));
+                    return opts.effects.then(|| adjustment_layer(project, seq, i, ti, t, opts, sources, &tc, below));
                 }
                 item_layer(project, seq, i, t, opts, sources, &tc).map(|(img, op, bl)| (with_opacity(img, op), bl))
             };
@@ -292,7 +314,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
                 continue;
             }
             let below = canvas.snapshot();
-            let (adj, bl) = adjustment_layer(project, seq, item, t, opts, &tc, &below);
+            let (adj, bl) = adjustment_layer(project, seq, item, ti, t, opts, sources, &tc, &below);
             if bl == Blend::Normal {
                 // The adjusted picture already replaces the original (see `adjustment_layer`).
                 canvas.set(adj);
@@ -329,6 +351,9 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             None => {}
         }
     }
+    if limit.is_some() {
+        return canvas;
+    }
     if opts.depth == 0 && !opts.working_output && !colorman::display_is_identity(&seq.settings.color) {
         colorman::to_display(canvas.get(), &seq.settings.color);
     }
@@ -346,7 +371,18 @@ pub(crate) fn is_adjustment(project: &Project, item: &TrackItem) -> bool {
 /// An adjustment layer as a layer over `below` (the composite of the tracks under it): `below`
 /// with the layer's effects, faded by its opacity and opacity masks and limited to its
 /// (Motion-transformed) frame, and the blend mode it mixes with.
-fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, opts: RenderOptions, tc: &str, below: &Image) -> (Image, Blend) {
+#[allow(clippy::too_many_arguments)]
+fn adjustment_layer(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    ti: usize,
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+    tc: &str,
+    below: &Image,
+) -> (Image, Blend) {
     let (w, h) = (below.w, below.h);
     let mt = item.effect_time_at(t);
     let mut adj = below.clone();
@@ -362,14 +398,17 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         working: seq.settings.color.working,
     };
     let ss = &seq.settings;
+    // Video Denoise reads the frames around this one, which here are the picture of the tracks below at those times. No other
+    // effect gets an environment on an adjustment layer: a burn-in's Feet + Frames / Frames format comes as the sequence time in
+    // the `timecode` string.
+    let env = vfx::AdjustEnv { project, seq, item, ti, t, opts, sources, tc, size: (w, h) };
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
-        // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
-        // the `timecode` string
         match vfx::film_time_format(e) {
             Some(display) => {
                 let own = format_time(t, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
                 mask::apply_effect(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx });
             }
+            None if e.effect == "video_denoise" => mask::apply_effect(&mut adj, e, &effects::FxCtx { env: Some(&env), ..cx }),
             None => mask::apply_effect(&mut adj, e, &cx),
         }
     }
@@ -840,6 +879,9 @@ mod adjustment_tests;
 #[cfg(test)]
 #[path = "mixer_tests.rs"]
 mod mixer_tests;
+
+#[cfg(test)]
+mod denoise_cache_tests;
 
 #[cfg(test)]
 mod nest_tests;

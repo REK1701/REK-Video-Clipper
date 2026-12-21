@@ -39,6 +39,7 @@ use filmcraft_render::Blend;
 use filmcraft_render::plan::{FramePlan, PlanLayer, PlanStep};
 
 pub mod adapter;
+pub mod denoise;
 pub mod export_renderer;
 pub mod fx;
 pub mod lut;
@@ -284,6 +285,8 @@ fn prepare_layers(layers: &[PlanLayer]) -> PreparedPlan {
 
 impl GpuCompositor {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        // Video Denoise runs its heavy filter on this device too
+        denoise::install(device, queue);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("filmcraft-composite"),
             source: wgpu::ShaderSource::Wgsl(include_str!("composite.wgsl").into()),

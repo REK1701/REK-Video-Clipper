@@ -323,6 +323,50 @@ fn fold_undo(s: &mut Session, before: usize, label: &str) {
     }
 }
 
+/// The properties that make up a title's look: everything in the Appearance group (fill, stroke, background, shadow) and the
+/// font with its style. Text, size, position and the rest of the layout stay with the layer a style is applied to.
+fn is_look(def: &filmcraft_project::ParamDef) -> bool {
+    def.group == Some("Appearance") || matches!(def.id, "font" | "font_style")
+}
+
+/// `graphics.template.applyStyle`: the look of a saved title style goes onto a layer of the title being edited (the look of the
+/// template's first text layer, or its first layer when it has no text), like the built-in text styles. No clip is placed.
+fn apply_style(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.template.applyStyle";
+    let key = str_p(p, "template").or_else(|| str_p(p, "id")).or_else(|| str_p(p, "name")).ok_or_else(|| bad(ID, "need `template`"))?;
+    let t = find_template(s, key)?.template;
+    let from = t.layers.iter().find(|e| e.effect == graphic::TEXT_LAYER).or_else(|| t.layers.first()).ok_or_else(|| bad(ID, "the style has no layers"))?;
+    let look: Vec<(String, ParamValue)> = filmcraft_project::find_effect(&from.effect)
+        .map(|d| d.params.iter().filter(|d| is_look(d)).map(|d| d.id).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|id| from.params.get(id).map(|prm| (id.to_string(), prm.value_at(Tick::ZERO))))
+        .collect();
+    let clip = target_clip(s, p).ok_or_else(|| bad(ID, "no graphic clip"))?;
+    let (layer, ei) = layer_effect_index(s, clip, p)?;
+    let tl = s.playhead();
+    s.edit_sequence_as("Apply Title Style", None, |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+        let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
+        let def = filmcraft_project::find_effect(&e.effect);
+        for (id, v) in look {
+            // (a layer of another kind has no such property)
+            if def.is_none_or(|d| d.param(&id).is_none()) {
+                continue;
+            }
+            match e.params.get_mut(&id) {
+                Some(prm) => prm.set_at(mt, v),
+                None => {
+                    e.params.insert(id, filmcraft_project::Param::new(v));
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"clip": clip.0, "layer": layer, "style": t.name}))
+}
+
 fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
     let key = str_p(p, "template").or_else(|| str_p(p, "id")).or_else(|| str_p(p, "name")).ok_or_else(|| bad("graphics.template.apply", "need `template`"))?;
     let entry = find_template(s, key)?;
@@ -975,6 +1019,45 @@ fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "item": item.0}))
 }
 
+/// `graphics.moveTitlesToBin`: every title that lives only inside its clip on the timeline (made with the Text tool or from a
+/// template) becomes a title of the Project panel, as Upgrade to Source Graphic does for one clip. Each clip gets a title of its own
+/// named like the clip, so their words and looks stay independent; titles already in the Project panel are left alone.
+fn move_titles_to_bin(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.moveTitlesToBin";
+    let all = bool_p(p, "allSequences").unwrap_or(false);
+    let active = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let ids: Vec<ItemId> = if all { s.project.sequences().map(|q| q.id).collect() } else { vec![active] };
+    let mut found: Vec<(ItemId, ClipId, String, ItemKind)> = Vec::new();
+    for sid in ids {
+        let Some(q) = s.project.sequence(sid) else { continue };
+        for it in q.video_tracks.iter().flat_map(|t| t.items.iter()) {
+            let Some(kind) = s.project.item(it.item).map(|x| x.kind.clone()) else { continue };
+            if matches!(kind, ItemKind::Graphic { .. }) && !s.project.source_graphics.contains_key(&it.item) && it.effects.iter().any(graphic::is_layer) {
+                found.push((sid, it.id, it.name.clone(), kind));
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(json!({"moved": 0, "items": []}));
+    }
+    let items = s.edit("Move Titles to the Project Panel", move |pr, st| {
+        let mut made = Vec::with_capacity(found.len());
+        for (sid, clip, name, kind) in found {
+            let item = pr.add_item(&name, Label::Rose, kind, None);
+            let q = pr.sequence_mut(sid).ok_or(EngineError::NoSequence)?;
+            let (_, ti) = q.find_item_mut(clip).ok_or_else(|| bad(ID, "no such clip"))?;
+            ti.item = item;
+            let layers: Vec<EffectInstance> = ti.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect();
+            let meta = ti.graphic.as_deref().cloned();
+            pr.source_graphics.insert(item, SourceGraphic { layers, meta });
+            made.push(item);
+        }
+        st.project_selection = made.clone();
+        Ok(made)
+    })?;
+    Ok(json!({"moved": items.len(), "items": items.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
 /// Make `new` the layers of the source graphic `item`, in its master and in every clip of it.
 fn write_master(p: &mut Project, item: ItemId, new: SourceGraphic) {
     let ids: Vec<ItemId> = p.sequences().map(|q| q.id).collect();
@@ -1240,6 +1323,14 @@ pub fn commands() -> Vec<CommandSpec> {
             apply_template,
         ),
         spec(
+            "graphics.template.applyStyle",
+            "Apply Title Style",
+            &[],
+            r#"{"template":id|name|path (a saved title style),"clip":id?,"layer":n|name? (default: the selected layer)} (puts the style's fill, stroke, shadow, background and font on that layer; the text and layout stay)"#,
+            has_graphic,
+            apply_style,
+        ),
+        spec(
             "graphics.template.export",
             "Export As Motion Graphics Template…",
             G,
@@ -1324,6 +1415,14 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"captions":[id]? (default: the selected captions, else the one under the playhead)}"#,
             has_captions,
             upgrade_caption,
+        ),
+        spec(
+            "graphics.moveTitlesToBin",
+            "Move All Titles to the Project Panel",
+            G,
+            r#"{"allSequences":bool=false (every sequence, not only the open one)} (each title that lives only on the timeline becomes a title of the Project panel, a separate one per clip)"#,
+            has_seq,
+            move_titles_to_bin,
         ),
         spec("graphics.upgradeToSourceGraphic", "Upgrade to Source Graphic", G, r#"{"clip":id?}"#, has_graphic, upgrade_to_source),
         spec(

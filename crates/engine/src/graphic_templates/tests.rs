@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use crate::Session;
 use crate::media_test_util::tmp_dir;
 use filmcraft_project::graphic::LayerContent;
-use filmcraft_project::{ClipId, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, ItemKind, ParamValue, TrackItem};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
 use filmcraft_time::Tick;
 
@@ -614,4 +614,118 @@ fn a_title_style_keeps_the_keyframes_of_its_elements() {
     assert_eq!(keys(&it2, l2), 2, "and so is the new title");
     assert_eq!(texts(&s, c2), vec!["Animated"]);
     assert!(it2.effects[l2].params["opacity"].keyframes[0].time <= Tick::from_seconds_f64(0.1), "relative to the new clip's start");
+}
+
+#[test]
+fn a_saved_title_style_goes_onto_the_selected_text_and_places_no_clip() {
+    let mut s = demo("gt-style-apply");
+    // a title with a look of its own, saved as a style
+    let a = clip_of(&s.execute("graphics.newText", json!({"text": "Styled", "size": 60})).unwrap());
+    s.execute(
+        "graphics.set",
+        json!({"clip": a.0, "props": {"fill_color": "#e3a72f", "font_style": "Bold", "stroke": true, "stroke_color": "#5a3a08", "stroke_width": 9, "shadow": true, "shadow_distance": 21}}),
+    )
+    .unwrap();
+    let dir = tmp_dir("gt-style-apply-out");
+    let path = dir.join("gold.fcgt");
+    s.execute("graphics.template.export", json!({"clip": a.0, "name": "Gold", "category": "Title Styles", "path": path.to_string_lossy()})).unwrap();
+
+    // another title, with its own words, size and place
+    s.execute("playhead.set", json!({"seconds": 700})).unwrap();
+    let b = clip_of(&s.execute("graphics.newText", json!({"text": "My words", "size": 130, "position": [300, 400]})).unwrap());
+    let before = clip_count(&s);
+    let undo = s.history.undo.len();
+    let r = s.execute("graphics.template.applyStyle", json!({"clip": b.0, "template": path.to_string_lossy()})).unwrap();
+    assert_eq!(r["style"], "Gold");
+
+    assert_eq!(clip_count(&s), before, "the style starts no new title on the timeline");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    assert_eq!(texts(&s, b), vec!["My words"], "the words stay");
+    let it = item(&s, b);
+    let e = &it.effects[filmcraft_project::graphic::layer_indices(&it.effects)[0]];
+    let v = |id: &str| e.params[id].value.clone();
+    assert_eq!(v("size"), ParamValue::Float(130.0), "the size stays");
+    assert_eq!(v("position"), ParamValue::Vec2(filmcraft_geom::Vec2::new(300.0, 400.0)), "the place stays");
+    assert_eq!(v("stroke"), ParamValue::Bool(true));
+    assert_eq!(v("stroke_width"), ParamValue::Float(9.0));
+    assert_eq!(v("shadow_distance"), ParamValue::Float(21.0));
+    assert_eq!(v("font_style"), ParamValue::Text("Bold".into()));
+    assert_eq!(v("fill_color"), item(&s, a).effects[filmcraft_project::graphic::layer_indices(&item(&s, a).effects)[0]].params["fill_color"].value);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    let it = item(&s, b);
+    let e = &it.effects[filmcraft_project::graphic::layer_indices(&it.effects)[0]];
+    assert_eq!(e.params["stroke"].value, ParamValue::Bool(false), "undo takes the look off again");
+}
+
+#[test]
+fn move_all_titles_to_the_bin_gives_each_timeline_title_its_own_project_item() {
+    let mut s = demo("gt-move-all");
+    let a = clip_of(&s.execute("graphics.newText", json!({"text": "First"})).unwrap());
+    s.execute("playhead.set", json!({"seconds": 700})).unwrap();
+    let b = clip_of(&s.execute("graphics.newText", json!({"text": "Second"})).unwrap());
+    s.execute("playhead.set", json!({"seconds": 800})).unwrap();
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Third"})).unwrap());
+    // one of them is in the bin already
+    let kept = s.execute("graphics.upgradeToSourceGraphic", json!({"clip": c.0})).unwrap()["item"].as_u64().unwrap();
+    let (n, undo, sources) = (clip_count(&s), s.history.undo.len(), s.project.source_graphics.len());
+
+    let r = s.execute("graphics.moveTitlesToBin", json!({})).unwrap();
+    assert_eq!(r["moved"], 2, "the two titles that lived only on the timeline");
+    assert_eq!(clip_count(&s), n, "no clip is added or removed");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    assert_eq!(s.project.source_graphics.len(), sources + 2);
+    let (ia, ib) = (item(&s, a).item, item(&s, b).item);
+    assert_ne!(ia, ib, "each title has an item of its own");
+    assert!(s.project.source_graphics.contains_key(&ia) && s.project.source_graphics.contains_key(&ib));
+    assert_eq!(item(&s, c).item.0, kept, "the title that was in the bin stays as it was");
+    assert_eq!(texts(&s, a), vec!["First".to_string()], "words are unchanged");
+    assert_eq!(texts(&s, b), vec!["Second".to_string()]);
+
+    let again = s.execute("graphics.moveTitlesToBin", json!({})).unwrap();
+    assert_eq!(again["moved"], 0, "nothing left to move");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.project.source_graphics.contains_key(&item(&s, a).item), "undo puts them back on the timeline");
+}
+
+#[test]
+fn replace_with_clip_from_the_bin_works_for_titles() {
+    let mut s = demo("gt-replace-bin");
+    let a = clip_of(&s.execute("graphics.newText", json!({"text": "Alpha"})).unwrap());
+    s.execute("playhead.set", json!({"seconds": 700})).unwrap();
+    let b = clip_of(&s.execute("graphics.newText", json!({"text": "Beta"})).unwrap());
+    s.execute("graphics.moveTitlesToBin", json!({})).unwrap();
+    let (item_a, item_b) = (item(&s, a).item, item(&s, b).item);
+    let (n, len_a) = (clip_count(&s), item(&s, a).duration);
+
+    // the title of the bin replaces the title on the timeline
+    s.execute("timeline.select", json!({"clips": [a.0]})).unwrap();
+    s.execute("project.select", json!({"items": [item_b.0]})).unwrap();
+    assert!((crate::commands::find("clip.replaceFromBin").unwrap().enabled)(&s).is_ok(), "the command is on with a title selected in the bin");
+    s.execute("clip.replaceFromBin", json!({})).unwrap();
+    let got = item(&s, a);
+    assert_eq!(got.item, item_b, "the clip is now the other title");
+    assert_eq!(got.duration, len_a, "its length is kept");
+    assert_eq!(texts(&s, a), vec!["Beta".to_string()], "and it shows that title's words");
+    assert_eq!(got.effects.iter().filter(|e| filmcraft_project::graphic::is_layer(e)).count(), 1, "the old objects are gone, not added to");
+    assert_eq!(clip_count(&s), n);
+    assert_eq!(texts(&s, b), vec!["Beta".to_string()], "the other clip is untouched");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((item(&s, a).item, texts(&s, a)), (item_a, vec!["Alpha".to_string()]), "undo brings the first title back");
+
+    // a title of the timeline that is not in the bin as a title of its own cannot be used
+    s.execute("playhead.set", json!({"seconds": 800})).unwrap();
+    let loose = clip_of(&s.execute("graphics.newText", json!({"text": "Loose"})).unwrap());
+    assert!(s.execute("clip.replaceFromBin", json!({"clips": [a.0], "item": item(&s, loose).item.0})).is_err());
+
+    // a title clip replaced by a media clip loses the title's objects
+    let media = s.project.items.values().find(|i| matches!(i.kind, ItemKind::Media(_)) && i.has_video()).map(|i| i.id).unwrap();
+    s.execute("timeline.select", json!({"clips": [a.0]})).unwrap();
+    s.execute("clip.replaceFromBin", json!({"item": media.0})).unwrap();
+    let got = item(&s, a);
+    assert_eq!(got.item, media);
+    assert!(!got.effects.iter().any(filmcraft_project::graphic::is_layer), "no text left over on the video clip");
+    assert!(got.graphic.is_none());
 }

@@ -680,6 +680,21 @@ fn build_effects() -> Vec<EffectDef> {
             NOISE,
             vec![f("amount", "Amount of Noise", 0.0, 0.0, 100.0, "%"), b("color", "Use Color Noise", true), b("clip", "Clipping", true)],
         ),
+        video(
+            "video_denoise",
+            "Video Denoise",
+            RETOUCH,
+            vec![
+                f("amount", "Noise Reduction", 0.0, 0.0, 100.0, "%"),
+                f("chroma", "Color Noise Reduction", 50.0, 0.0, 100.0, "%"),
+                f("grain", "Keep Some Grain", 0.0, 0.0, 100.0, "%"),
+                ch("temporal", "Temporal Frames", &["None (this frame only)", "1 frame each side", "2 frames each side"], 1),
+                ch("spatial", "Spatial Search", &["Off (frames only)", "Small", "Medium", "Large"], 2),
+                b("auto_level", "Measure Noise Automatically", true),
+                fs("level", "Noise Level", 4.0, (0.1, 100.0), (0.1, 20.0), "", 1),
+                b("show_noise", "Show Removed Noise", false),
+            ],
+        ),
         video("median", "Median", vfx::OBSOLETE, vec![fs("radius", "Radius", 0.0, (0.0, 100.0), (0.0, 20.0), "", 0)]),
         video(
             "crop",
