@@ -13,3 +13,5 @@ __pycache__/
 /Installer Build Files/
 /_Archive*/
 *.gguf
+# the control channel's password, made on each machine by tools/fc-run.ps1
+/tools/.token

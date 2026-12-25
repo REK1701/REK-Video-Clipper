@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="REK%20Video%20Clipper%20Main%20Graphic.png" alt="REK Video Clipper" width="420">
+</p>
+
 # REK Video Clipper
 
 A video editor for Windows. Cut a film on a multi-track timeline, or pull clips out of long videos by searching
@@ -31,5 +35,5 @@ Only download and publish videos you have the right to use.
 
 The code is under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). REK Video Clipper is built on
 [FilmCraft](https://github.com/storytold/filmcraft); see [NOTICE](NOTICE) and [ATTRIBUTION.md](ATTRIBUTION.md).
-Bundled programs keep their own licences, listed in `THIRD_PARTY_NOTICES.txt` in the install folder. The screenshot
-above is not covered by the code licence.
+Bundled programs keep their own licences, listed in `THIRD_PARTY_NOTICES.txt` in the install folder. The graphic and
+screenshot above are not covered by the code licence.
