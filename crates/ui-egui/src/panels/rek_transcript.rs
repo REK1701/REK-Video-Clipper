@@ -261,6 +261,9 @@ pub fn show_for(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, item: fil
     }
     let mut word_rects: Vec<(usize, Rect)> = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body.shrink2(vec2(12.0, 0.0))));
+    // the rows are painted ROW_H apart, so the list must count them that way too: with the usual gap between items it
+    // thinks they are taller, and a jump far down stops short of its line
+    child.spacing_mut().item_spacing.y = 0.0;
     area.show_rows(&mut child, ROW_H, lines.len(), |ui, range| {
         let painter = ui.painter().clone();
         let left = ui.max_rect().min.x;

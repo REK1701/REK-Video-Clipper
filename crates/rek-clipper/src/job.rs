@@ -41,7 +41,7 @@ pub fn fetch(
     let exe = paths::ytdlp().ok_or("The downloader (yt-dlp) is missing from this installation.")?;
     let ffmpeg = paths::ffmpeg();
     on(0.0, "Reading video information...");
-    let info = ytdlp::analyze(&exe, url).map_err(|e| e.to_string())?;
+    let info = ytdlp::analyze_cancellable(&exe, url, cancel).map_err(|e| e.to_string())?;
     if info.is_live {
         return Err("This is a live stream. Wait until it has ended, then try again.".into());
     }
@@ -150,7 +150,7 @@ fn save_subtitles(
     let mut result = Ok(());
     if opts.embed_subtitles {
         result = match ffmpeg {
-            Some(ff) => embed_subtitles(ff, file, &srt, &track.lang),
+            Some(ff) => embed_subtitles(ff, file, &srt, &track.lang, cancel),
             None => Err("ffmpeg is missing from this installation".to_string()),
         };
     }
@@ -161,7 +161,7 @@ fn save_subtitles(
 }
 
 /// Remux `srt` into `file` as a subtitle track (the video and sound are copied, not re-encoded).
-fn embed_subtitles(ffmpeg: &Path, file: &Path, srt: &Path, lang: &str) -> Result<(), String> {
+fn embed_subtitles(ffmpeg: &Path, file: &Path, srt: &Path, lang: &str, cancel: &Arc<AtomicBool>) -> Result<(), String> {
     // a video that already carries subtitles is left as it is
     if let Some(probe) = paths::ffprobe()
         && crate::subs::probe(&probe, file).map(|t| t.iter().any(|x| x.readable())).unwrap_or(false)
@@ -172,16 +172,22 @@ fn embed_subtitles(ffmpeg: &Path, file: &Path, srt: &Path, lang: &str) -> Result
     let mut c = std::process::Command::new(ffmpeg);
     c.args(["-y", "-v", "error", "-i"]).arg(file).arg("-i").arg(srt);
     c.args(["-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text"]).arg("-metadata:s:s:0").arg(format!("language={}", iso639_2(lang))).arg(&tmp);
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    let out = c.output().map_err(|e| format!("could not run ffmpeg: {e}"))?;
-    if !out.status.success() {
+    // run like the downloads, so that Cancel and quitting end it too
+    let (ok, err) = ytdlp::run_streaming(c, cancel, |_| {}).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("ffmpeg could not embed the subtitles: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")));
+        match e {
+            ytdlp::YtError::Cancelled => e.to_string(),
+            ytdlp::YtError::Msg(m) => format!("could not run ffmpeg: {m}"),
+        }
+    })?;
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("ffmpeg could not embed the subtitles: {}", err.lines().last().unwrap_or("")));
     }
     std::fs::rename(&tmp, file).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);

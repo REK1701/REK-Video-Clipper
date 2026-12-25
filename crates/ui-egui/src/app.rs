@@ -583,6 +583,8 @@ impl eframe::App for FilmcraftApp {
     fn on_exit(&mut self) {
         // Late screenshot callbacks now find a dropped slot and write nothing; clients get one error.
         capture::cancel_all(self);
+        // a download left running would carry on after the window is gone
+        rek_clipper::ytdlp::stop_all();
         self.remember_layout();
         for viewport in self.ime_viewports.drain(..) {
             self.ime_reset.end_viewport(viewport);

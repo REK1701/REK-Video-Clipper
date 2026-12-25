@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -127,16 +127,27 @@ fn with_ffmpeg(c: &mut Command, ffmpeg: Option<&Path>) {
 }
 
 pub fn analyze(exe: &Path, url: &str) -> Result<VideoInfo, YtError> {
+    analyze_cancellable(exe, url, &Arc::new(AtomicBool::new(false)))
+}
+
+/// [`analyze`] as a step of a download, so that the download's Cancel ends it too.
+pub fn analyze_cancellable(exe: &Path, url: &str, cancel: &Arc<AtomicBool>) -> Result<VideoInfo, YtError> {
     if !valid_url(url) {
         return Err(YtError::Msg("That does not look like a web address (it must start with https://).".into()));
     }
     let mut c = base_command(exe);
     c.arg("-J").arg("--skip-download").arg(url.trim());
-    let out = c.output().map_err(|e| YtError::Msg(format!("could not start yt-dlp: {e}")))?;
-    if !out.status.success() {
-        return Err(YtError::Msg(last_error(&String::from_utf8_lossy(&out.stderr))));
+    let mut json = String::new();
+    // -J prints the whole answer as one line; warnings and errors never start with a brace
+    let (ok, err) = run_streaming(c, cancel, |l| {
+        if l.starts_with('{') {
+            json = l.to_string();
+        }
+    })?;
+    if !ok {
+        return Err(YtError::Msg(last_error(&err)));
     }
-    parse_info(&String::from_utf8_lossy(&out.stdout), url)
+    parse_info(&json, url)
 }
 
 pub fn last_error(stderr: &str) -> String {
@@ -287,11 +298,85 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
     })
 }
 
-/// Runs `cmd` to completion, calling `on_line` for every output line (stdout and stderr). Kills the
-/// process when `cancel` becomes true. Returns the exit status success and the stderr tail.
-pub fn run_streaming(mut cmd: Command, cancel: &Arc<AtomicBool>, mut on_line: impl FnMut(&str)) -> Result<(bool, String), YtError> {
+/// The tools running for downloads, so that quitting the app can end them.
+#[derive(Default)]
+struct Tools {
+    pids: Vec<u32>,
+    /// The app is closing: nothing new may start.
+    closing: bool,
+}
+
+static TOOLS: Mutex<Tools> = Mutex::new(Tools { pids: Vec::new(), closing: false });
+
+/// Takes a tool off the list when its run ends, however it ends.
+struct Listed<'a> {
+    tools: &'a Mutex<Tools>,
+    pid: u32,
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        self.tools.lock().unwrap_or_else(PoisonError::into_inner).pids.retain(|p| *p != self.pid);
+    }
+}
+
+/// Ends `pid` and every program it started. The bundled yt-dlp.exe is a launcher that starts a second yt-dlp.exe to do
+/// the work (which in turn starts ffmpeg), so ending only the launcher leaves the download running.
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    let mut c = {
+        // the full path: another taskkill.exe beside the app or on PATH must not be run instead
+        let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32").join("taskkill.exe"));
+        let mut c = Command::new(system.unwrap_or_else(|| PathBuf::from("taskkill.exe")));
+        c.args(["/T", "/F", "/PID"]).arg(pid.to_string()).creation_flags(0x0800_0000);
+        c
+    };
+    // the tool leads its own process group (see `run_listed`), so the negative id reaches all it started
+    #[cfg(not(windows))]
+    let mut c = {
+        let mut c = Command::new("kill");
+        c.args(["-s", "KILL", "--"]).arg(format!("-{pid}"));
+        c
+    };
+    if let Err(e) = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        log::warn!("could not stop the download tool (process {pid}): {e}");
+    }
+}
+
+fn stop_listed(tools: &Mutex<Tools>) {
+    let mut t = tools.lock().unwrap_or_else(PoisonError::into_inner);
+    t.closing = true;
+    // the lock is held: no tool can leave the list (and free its process id) while it is being ended
+    for &pid in &t.pids {
+        kill_tree(pid);
+    }
+}
+
+/// Call when the app quits: ends every download tool still running and lets no new one start.
+pub fn stop_all() {
+    stop_listed(&TOOLS);
+}
+
+/// Runs `cmd` to completion, calling `on_line` for every output line (stdout and stderr). Ends the
+/// process, and everything it started, when `cancel` becomes true. Returns the exit status success and the stderr tail.
+pub fn run_streaming(cmd: Command, cancel: &Arc<AtomicBool>, on_line: impl FnMut(&str)) -> Result<(bool, String), YtError> {
+    run_listed(&TOOLS, cmd, cancel, on_line)
+}
+
+fn run_listed(tools: &Mutex<Tools>, mut cmd: Command, cancel: &Arc<AtomicBool>, mut on_line: impl FnMut(&str)) -> Result<(bool, String), YtError> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| YtError::Msg(format!("could not start the tool: {e}")))?;
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let (mut child, _listed) = {
+        let mut t = tools.lock().unwrap_or_else(PoisonError::into_inner);
+        if t.closing || cancel.load(Ordering::Relaxed) {
+            return Err(YtError::Cancelled);
+        }
+        let child = cmd.spawn().map_err(|e| YtError::Msg(format!("could not start the tool: {e}")))?;
+        let pid = child.id();
+        t.pids.push(pid);
+        (child, Listed { tools, pid })
+    };
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (tx, rx) = std::sync::mpsc::channel::<(bool, String)>();
@@ -329,6 +414,7 @@ pub fn run_streaming(mut cmd: Command, cancel: &Arc<AtomicBool>, mut on_line: im
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if cancel.load(Ordering::Relaxed) {
+            kill_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();
             return Err(YtError::Cancelled);
@@ -483,6 +569,96 @@ mod tests {
         assert!(a.windows(2).any(|w| w[0] == "--merge-output-format" && w[1] == "mp4"));
         assert!(!a.iter().any(|x| x.contains("recode") || x.contains("--postprocessor")));
         assert_eq!(a.last().unwrap(), "https://youtu.be/x");
+    }
+
+    /// Not a test by itself: the programs the two tests below start. The "launcher" starts a "worker" and waits for it, as
+    /// the bundled yt-dlp.exe does; the worker keeps adding to a file while it lives.
+    #[test]
+    fn stand_in() {
+        let (Ok(role), Some(beat)) = (std::env::var("RK_STAND_IN"), std::env::var_os("RK_BEAT")) else { return };
+        if role == "launcher" {
+            println!("launched");
+            let _ = stand_in_command("worker", Path::new(&beat)).status();
+        } else {
+            // ends by itself, so a failing test leaves nothing behind for long
+            for _ in 0..400 {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&beat) {
+                    let _ = f.write_all(b".");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+
+    fn stand_in_command(role: &str, beat: &Path) -> Command {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "ytdlp::tests::stand_in", "--nocapture"]).env("RK_STAND_IN", role).env("RK_BEAT", beat);
+        c
+    }
+
+    fn beats(p: &Path) -> u64 {
+        std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+    }
+
+    fn wait_for_beats(p: &Path) {
+        let start = std::time::Instant::now();
+        while beats(p) < 3 {
+            assert!(start.elapsed().as_secs() < 15, "the stand-in worker never started");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Whether the program writing `p` is still alive.
+    fn still_beating(p: &Path) -> bool {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let before = beats(p);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        beats(p) != before
+    }
+
+    fn beat_file(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("rek-clipper-{name}-{}.beat", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn cancel_ends_the_programs_the_tool_started_and_no_others() {
+        let (ours, other) = (beat_file("cancel"), beat_file("bystander"));
+        let mut bystander = stand_in_command("worker", &other).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (flag, beat) = (cancel.clone(), ours.clone());
+        let run = std::thread::spawn(move || run_streaming(stand_in_command("launcher", &beat), &flag, |_| {}));
+        wait_for_beats(&ours);
+        wait_for_beats(&other);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(matches!(run.join().unwrap(), Err(YtError::Cancelled)));
+        let (worker_alive, bystander_alive) = (still_beating(&ours), still_beating(&other));
+        let _ = bystander.kill();
+        let _ = bystander.wait();
+        assert!(!worker_alive, "the worker carried on after Cancel");
+        assert!(bystander_alive, "Cancel ended a program the download did not start");
+        let _ = std::fs::remove_file(&ours);
+        let _ = std::fs::remove_file(&other);
+    }
+
+    #[test]
+    fn quitting_ends_running_tools_and_starts_no_more() {
+        let beat = beat_file("quit");
+        // its own list: closing the app's list would cancel the other tests' tools
+        let tools = Arc::new(Mutex::new(Tools::default()));
+        let never = Arc::new(AtomicBool::new(false));
+        let (list, flag, b) = (tools.clone(), never.clone(), beat.clone());
+        let run = std::thread::spawn(move || run_listed(&list, stand_in_command("launcher", &b), &flag, |_| {}));
+        wait_for_beats(&beat);
+        stop_listed(&tools);
+        let ended = run.join().unwrap();
+        assert!(!still_beating(&beat), "the worker carried on after quitting");
+        assert!(matches!(ended, Ok((false, _))), "the tool reads as having failed: {ended:?}");
+        assert!(tools.lock().unwrap().pids.is_empty());
+        assert!(matches!(run_listed(&tools, stand_in_command("launcher", &beat), &never, |_| {}), Err(YtError::Cancelled)));
+        let _ = std::fs::remove_file(&beat);
     }
 
     #[test]
