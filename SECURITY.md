@@ -1,37 +1,24 @@
-# Security policy
+# Security
 
-FilmCraft processes untrusted media, projects, interchange files, fonts and presets,
-and provides CLI, control-channel and MCP automation. Security reports about those
-inputs, automation boundaries, dependencies or release artifacts are welcome.
+REK Video Clipper opens video, audio, project and caption files, downloads from YouTube, and can be driven through
+a local control port. If you find a security problem in any of these, please tell me.
 
-## Reporting a vulnerability
+## Reporting a problem
 
-GitHub private vulnerability reporting is not currently enabled for this repository,
-and no dedicated private security address is documented. Contact the maintainers
-through the [project's existing community channels](https://discord.gg/artcraft)
-with a minimal, non-exploitable description and ask for a private transfer method.
-Do not publish a working exploit, malicious attachment, credential, private project,
-or sensitive crash dump in a public issue or chat. Wait for a private channel before
-sharing those details; if none is established, withhold sensitive material.
+Report it privately to the maintainer, [REK1701](https://github.com/REK1701):
 
-A useful report includes the FilmCraft version or commit, operating system and
-architecture, affected component, impact, reproduction steps, and any workaround.
-For media or project parsing problems, initially describe the file format, size,
-cryptographic hash and whether the sample is synthetic or privately owned. Remove
-personal paths, credentials and unrelated project content from logs. Coordinate
-sample transfer with a maintainer instead of uploading a malicious file publicly.
+1. Open the [Security tab](https://github.com/REK1701/REK-Video-Clipper/security) and click **Report a
+   vulnerability**.
+2. If there is no such button, [open an issue](https://github.com/REK1701/REK-Video-Clipper/issues/new) that only
+   says you have a security problem to report, and I will arrange a private way to receive it. Please leave the
+   details out of the issue.
 
-Please allow maintainers time to investigate and coordinate a fix before disclosing
-exploitable details. This policy does not promise a response deadline or a particular
-supported-version window. Include the exact affected version and, when safe to do
-so, whether the problem also occurs on the latest release.
+## What to include
 
-## Regression samples
+- The version of REK Video Clipper and of Windows.
+- What happens, and the steps that make it happen.
+- If a file causes it, a description of the file. Please do not attach it publicly.
 
-A regression fixture must be minimized, legally redistributable, free of private
-content, and documented with the expected safe failure. Follow [AGENTS.md](AGENTS.md)
-for clean-room implementation, asset attribution and the no-crash rules. Large media
-fixtures belong in the project's approved corpus workflow rather than ordinary PRs.
-
-Ordinary feature requests, editing problems and usage questions should use the
-normal issue forms or community help channel.
+Remove passwords and personal folder names from any log you send. Please check that the problem still happens in the
+[latest release](https://github.com/REK1701/REK-Video-Clipper/releases/latest), and give me a chance to fix it
+before describing it in public.
