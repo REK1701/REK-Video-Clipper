@@ -18,6 +18,17 @@ what was said.
 - Finds a section by dragging across the transcript, or by asking a local AI model
 - Opens Adobe Premiere Pro projects (not everything carries over)
 
+## User guides
+
+PDF guides with pictures. Click a name to read it here, or **download** to keep a copy.
+
+| Guide | What it covers | |
+|---|---|---|
+| [Features](User%20guides/REK%20Video%20Clipper%20-%20Features.pdf) | A tour of the whole program | [download](https://github.com/REK1701/REK-Video-Clipper/raw/main/User%20guides/REK%20Video%20Clipper%20-%20Features.pdf) |
+| [Podcast clips](User%20guides/REK%20Video%20Clipper%20-%20Podcast%20Clips%20Guide.pdf) | From a long episode to separate clips, with the AI and the transcript | [download](https://github.com/REK1701/REK-Video-Clipper/raw/main/User%20guides/REK%20Video%20Clipper%20-%20Podcast%20Clips%20Guide.pdf) |
+| [Stereo to 5.1](User%20guides/REK%20Video%20Clipper%20-%20Stereo%20to%205.1%20Guide.pdf) | Converting a timeline you have already cut | [download](https://github.com/REK1701/REK-Video-Clipper/raw/main/User%20guides/REK%20Video%20Clipper%20-%20Stereo%20to%205.1%20Guide.pdf) |
+| [Film grain](User%20guides/REK%20Video%20Clipper%20-%20Film%20Grain%20Guide.pdf) | The built-in film grain filter and its presets | [download](https://github.com/REK1701/REK-Video-Clipper/raw/main/User%20guides/REK%20Video%20Clipper%20-%20Film%20Grain%20Guide.pdf) |
+
 ## Download
 
 Get `REK_Video_Clipper_V<version>_Setup.exe` from the
@@ -36,4 +47,4 @@ Only download and publish videos you have the right to use.
 The code is under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). REK Video Clipper is built on
 [FilmCraft](https://github.com/storytold/filmcraft); see [NOTICE](NOTICE) and [ATTRIBUTION.md](ATTRIBUTION.md).
 Bundled programs keep their own licences, listed in `THIRD_PARTY_NOTICES.txt` in the install folder. The graphic and
-screenshot above are not covered by the code licence.
+screenshot above, and the pictures in the user guides, are not covered by the code licence.
